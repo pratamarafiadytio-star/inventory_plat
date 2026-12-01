@@ -1,0 +1,40 @@
+{
+  "name": "stokruang",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -n WEB,API -c cyan,yellow \"npm run dev:web\" \"npm run dev:api\"",
+    "dev:web": "vite --port 8080 --host",
+    "dev:api": "npm run build:worker && concurrently -n BUNDLE,WORKER -c magenta,green \"npm run watch:worker\" \"wrangler dev --port 8181\"",
+    "watch:worker": "esbuild src/server/index.ts --bundle --format=esm --platform=neutral --target=es2022 --conditions=workerd --conditions=worker --conditions=browser --main-fields=browser,module,main --alias:crypto=node:crypto --external:node:* --outfile=dist/_worker.js --watch",
+    "build:worker": "esbuild src/server/index.ts --bundle --format=esm --platform=neutral --target=es2022 --conditions=workerd --conditions=worker --conditions=browser --main-fields=browser,module,main --alias:crypto=node:crypto --external:node:* --outfile=dist/_worker.js",
+    "build:web": "vite build",
+    "build": "npm run build:web && npm run build:worker",
+    "typecheck": "vue-tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "deploy": "npm run build && wrangler deploy",
+    "deploy:pages": "npm run build && wrangler pages deploy dist"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.1",
+    "bcryptjs": "^3.0.2",
+    "hono": "^4.7.4",
+    "jspdf": "^2.5.2",
+    "jspdf-autotable": "^3.8.4",
+    "leaflet": "^1.9.4",
+    "lucide-vue-next": "^0.475.0",
+    "vue": "^3.5.13",
+    "vue-router": "^4.5.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261127.1",
+    "@types/leaflet": "^1.9.16",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "concurrently": "^9.1.2",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "vue-tsc": "^2.2.4",
+    "wrangler": "^4.0.0"
+  }
+}
