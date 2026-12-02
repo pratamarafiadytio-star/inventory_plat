@@ -400,10 +400,11 @@ code {
   overflow-y: auto;
   overflow-x: hidden;
   scroll-behavior: smooth;
+  margin-bottom: 18px;
 }
 
 .page-content {
-  padding: 22px 28px 44px;
+  padding: 22px 28px 32px;
   max-width: 1440px;
   width: 100%;
   margin: 0 auto;
@@ -2338,8 +2339,11 @@ code {
   .topbar {
     padding: 10px 16px;
   }
+  .page-scroll {
+    margin-bottom: 12px;
+  }
   .page-content {
-    padding: 16px 14px 36px;
+    padding: 16px 14px 28px;
   }
   .grid-2,
   .form-grid,
@@ -3012,10 +3016,11 @@ code {
 .app-footer {
   flex-shrink: 0;
   z-index: 24;
-  padding: 12px 24px;
+  min-height: 52px;
+  padding: 13px 24px 15px;
   background: #f4f3ee;
   border-top: 1px solid var(--border);
-  box-shadow: 0 -3px 12px rgba(17, 34, 28, 0.035);
+  box-shadow: 0 -2px 10px rgba(17, 34, 28, 0.03);
   display: flex;
   align-items: center;
   justify-content: center;
