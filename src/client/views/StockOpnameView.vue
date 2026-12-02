@@ -4,11 +4,14 @@ import {
   Archive,
   CheckCircle2,
   ClipboardCheck,
+  Eye,
   FileDown,
   History,
   Image as ImageIcon,
+  Pencil,
   Save,
   Search,
+  Trash2,
   TrendingDown,
   TrendingUp,
 } from 'lucide-vue-next'
@@ -18,6 +21,8 @@ import { formatDateID, formatDateTimeID, todayISO } from '@/lib/format'
 import { downloadStockOpnameReportPdf } from '@/lib/pdf'
 import { useToast } from '@/composables/useToast'
 import ConfirmModal from '@/components/ConfirmModal.vue'
+import ModalDialog from '@/components/ModalDialog.vue'
+import PhotoLightbox from '@/components/PhotoLightbox.vue'
 
 interface OpnameDraftRow {
   stok_fisik: number
@@ -41,6 +46,98 @@ const historyDateFrom = ref('')
 const historyDateTo = ref('')
 const archiveFilter = ref<'all' | 'surplus' | 'kurang'>('all')
 const drafts = reactive<Record<string, OpnameDraftRow>>({})
+
+// CRUD modals + Lightbox
+const detailRecord = ref<StockOpnameRecord | null>(null)
+const editTarget = ref<StockOpnameRecord | null>(null)
+const returnToDetail = ref(false)
+const editSaving = ref(false)
+const editForm = reactive({
+  tanggal: todayISO(),
+  stok_fisik: 0,
+  catatan: '',
+})
+const deleteTarget = ref<StockOpnameRecord | null>(null)
+const deleting = ref(false)
+const lightbox = ref<{ src: string; title: string; subtitle: string } | null>(null)
+
+const itemMap = computed(() => new Map(items.value.map((i) => [i.id, i])))
+
+function getItemPhoto(itemId: string): string {
+  return itemMap.value.get(itemId)?.foto || ''
+}
+
+function openPhoto(src: string, title: string, subtitle = '') {
+  if (!src) return
+  lightbox.value = { src, title, subtitle }
+}
+
+const editPreviewSelisih = computed(() => {
+  if (!editTarget.value) return 0
+  return Math.max(0, Math.floor(Number(editForm.stok_fisik) || 0)) - editTarget.value.stok_sistem
+})
+
+function openEditRecord(rec: StockOpnameRecord, fromDetail = false) {
+  returnToDetail.value = fromDetail
+  if (fromDetail) detailRecord.value = null
+  editTarget.value = rec
+  editForm.tanggal = rec.tanggal
+  editForm.stok_fisik = rec.stok_fisik
+  editForm.catatan = rec.catatan || ''
+}
+
+function closeEditRecordModal() {
+  const prev = editTarget.value
+  editTarget.value = null
+  if (returnToDetail.value && prev) {
+    detailRecord.value = records.value.find((r) => r.id === prev.id) || prev
+  }
+  returnToDetail.value = false
+}
+
+async function submitEditRecord() {
+  if (!editTarget.value) return
+  editSaving.value = true
+  try {
+    const res = await api.stockOpnames.update(editTarget.value.id, {
+      tanggal: editForm.tanggal,
+      stok_fisik: Math.max(0, Math.floor(Number(editForm.stok_fisik) || 0)),
+      catatan: editForm.catatan,
+    })
+    const shouldReopen = returnToDetail.value
+    editTarget.value = null
+    returnToDetail.value = false
+    toast.success(`Catatan Stock Opname ${res.record.nama_barang} diperbarui & stok otomatis disesuaikan.`)
+    await loadData()
+    if (shouldReopen) {
+      detailRecord.value = records.value.find((r) => r.id === res.record.id) || res.record
+    }
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal memperbarui catatan stock opname.')
+  } finally {
+    editSaving.value = false
+  }
+}
+
+async function confirmDeleteRecord() {
+  if (!deleteTarget.value) return
+  deleting.value = true
+  try {
+    const targetId = deleteTarget.value.id
+    const targetName = deleteTarget.value.nama_barang
+    await api.stockOpnames.delete(targetId)
+    toast.success(`Riwayat Stock Opname "${targetName}" dihapus & penyesuaian stok dikembalikan.`)
+    deleteTarget.value = null
+    if (detailRecord.value?.id === targetId) {
+      detailRecord.value = null
+    }
+    await loadData()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal menghapus catatan stock opname.')
+  } finally {
+    deleting.value = false
+  }
+}
 
 function inDateRange(dateStr: string): boolean {
   const d = (dateStr || '').slice(0, 10)
@@ -307,9 +404,17 @@ onMounted(loadData)
                 <td><code>{{ item.kode }}</code></td>
                 <td>
                   <div class="item-cell">
-                    <div class="item-thumb" style="width: 38px; height: 38px">
-                      <img v-if="item.foto" :src="item.foto" :alt="item.nama" />
-                      <ImageIcon v-else :size="16" />
+                    <button
+                      v-if="item.foto"
+                      type="button"
+                      class="thumb-btn thumb-sm"
+                      title="Klik untuk perbesar foto"
+                      @click="openPhoto(item.foto, `${item.nama} (${item.ukuran})`, `${item.kode} • Stok: ${item.stok} ${item.satuan}`)"
+                    >
+                      <img :src="item.foto" :alt="item.nama" />
+                    </button>
+                    <div v-else class="thumb-empty thumb-sm">
+                      <ImageIcon :size="15" />
                     </div>
                     <div>
                       <div class="font-bold">{{ item.nama }} ({{ item.ukuran }})</div>
@@ -410,6 +515,7 @@ onMounted(loadData)
               <th class="text-right">Selisih &amp; Status</th>
               <th>Catatan Arsip</th>
               <th>PIC &amp; Jam</th>
+              <th class="text-right">Aksi</th>
             </tr>
           </thead>
           <tbody>
@@ -417,8 +523,24 @@ onMounted(loadData)
               <td><code>{{ rec.batch_code || '-' }}</code></td>
               <td class="text-sm">{{ formatDateID(rec.tanggal) }}</td>
               <td>
-                <div class="font-bold">{{ rec.nama_barang }} ({{ rec.ukuran }})</div>
-                <div class="text-xs text-muted">{{ rec.kode_barang }}</div>
+                <div class="item-cell">
+                  <button
+                    v-if="getItemPhoto(rec.item_id)"
+                    type="button"
+                    class="thumb-btn thumb-sm"
+                    title="Klik untuk perbesar foto"
+                    @click="openPhoto(getItemPhoto(rec.item_id), `${rec.nama_barang} (${rec.ukuran})`, `${rec.batch_code || 'SO'} • ${rec.kode_barang}`)"
+                  >
+                    <img :src="getItemPhoto(rec.item_id)" :alt="rec.nama_barang" />
+                  </button>
+                  <div v-else class="thumb-empty thumb-sm">
+                    <ImageIcon :size="14" />
+                  </div>
+                  <div>
+                    <div class="font-bold">{{ rec.nama_barang }} ({{ rec.ukuran }})</div>
+                    <div class="text-xs text-muted">{{ rec.kode_barang }}</div>
+                  </div>
+                </div>
               </td>
               <td class="text-right num">{{ rec.stok_sistem }} {{ rec.satuan }}</td>
               <td class="text-right num font-bold">{{ rec.stok_fisik }} {{ rec.satuan }}</td>
@@ -435,6 +557,34 @@ onMounted(loadData)
                 <div class="pic-cell">
                   <span class="pic-name">{{ rec.created_by_name || '-' }}</span>
                   <span class="pic-time">{{ formatDateTimeID(rec.created_at) }}</span>
+                </div>
+              </td>
+              <td class="text-right">
+                <div style="display: inline-flex; gap: 5px">
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-icon"
+                    title="Lihat detail SO"
+                    @click="detailRecord = rec"
+                  >
+                    <Eye :size="15" />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-icon"
+                    title="Edit hasil SO"
+                    @click="openEditRecord(rec, false)"
+                  >
+                    <Pencil :size="15" />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger-outline btn-icon"
+                    title="Hapus & kembalikan penyesuaian stok"
+                    @click="deleteTarget = rec"
+                  >
+                    <Trash2 :size="15" />
+                  </button>
                 </div>
               </td>
             </tr>
@@ -486,6 +636,7 @@ onMounted(loadData)
               <th class="text-right">Selisih</th>
               <th>Catatan</th>
               <th>PIC &amp; Jam</th>
+              <th class="text-right">Aksi</th>
             </tr>
           </thead>
           <tbody>
@@ -493,8 +644,24 @@ onMounted(loadData)
               <td><code>{{ rec.batch_code || '-' }}</code></td>
               <td class="text-sm">{{ formatDateID(rec.tanggal) }}</td>
               <td>
-                <div class="font-bold">{{ rec.nama_barang }} ({{ rec.ukuran }})</div>
-                <div class="text-xs text-muted">{{ rec.kode_barang }}</div>
+                <div class="item-cell">
+                  <button
+                    v-if="getItemPhoto(rec.item_id)"
+                    type="button"
+                    class="thumb-btn thumb-sm"
+                    title="Klik untuk perbesar foto"
+                    @click="openPhoto(getItemPhoto(rec.item_id), `${rec.nama_barang} (${rec.ukuran})`, `${rec.batch_code || 'SO'} • ${rec.kode_barang}`)"
+                  >
+                    <img :src="getItemPhoto(rec.item_id)" :alt="rec.nama_barang" />
+                  </button>
+                  <div v-else class="thumb-empty thumb-sm">
+                    <ImageIcon :size="14" />
+                  </div>
+                  <div>
+                    <div class="font-bold">{{ rec.nama_barang }} ({{ rec.ukuran }})</div>
+                    <div class="text-xs text-muted">{{ rec.kode_barang }}</div>
+                  </div>
+                </div>
               </td>
               <td class="text-right num">{{ rec.stok_sistem }} {{ rec.satuan }}</td>
               <td class="text-right num font-bold">{{ rec.stok_fisik }} {{ rec.satuan }}</td>
@@ -511,6 +678,34 @@ onMounted(loadData)
                 <div class="pic-cell">
                   <span class="pic-name">{{ rec.created_by_name || '-' }}</span>
                   <span class="pic-time">{{ formatDateTimeID(rec.created_at) }}</span>
+                </div>
+              </td>
+              <td class="text-right">
+                <div style="display: inline-flex; gap: 5px">
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-icon"
+                    title="Lihat detail SO"
+                    @click="detailRecord = rec"
+                  >
+                    <Eye :size="15" />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-icon"
+                    title="Edit hasil SO"
+                    @click="openEditRecord(rec, false)"
+                  >
+                    <Pencil :size="15" />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger-outline btn-icon"
+                    title="Hapus & kembalikan penyesuaian stok"
+                    @click="deleteTarget = rec"
+                  >
+                    <Trash2 :size="15" />
+                  </button>
                 </div>
               </td>
             </tr>
@@ -530,6 +725,203 @@ onMounted(loadData)
       :loading="saving"
       @confirm="submitBatchOpname"
       @close="confirmOpen = false"
+    />
+
+    <!-- Detail Stock Opname Modal -->
+    <ModalDialog
+      :open="Boolean(detailRecord)"
+      :title="detailRecord ? `Detail Stock Opname — ${detailRecord.batch_code || 'SO'}` : 'Detail Stock Opname'"
+      :subtitle="detailRecord ? `Dicatat ${formatDateTimeID(detailRecord.created_at)}` : ''"
+      size="md"
+      accent="emerald"
+      @close="detailRecord = null"
+    >
+      <template #icon>
+        <ClipboardCheck :size="20" />
+      </template>
+
+      <template v-if="detailRecord">
+        <div style="display: flex; align-items: center; gap: 14px; margin-bottom: 16px">
+          <button
+            v-if="getItemPhoto(detailRecord.item_id)"
+            type="button"
+            class="thumb-btn thumb-lg"
+            title="Klik untuk perbesar foto"
+            @click="
+              openPhoto(
+                getItemPhoto(detailRecord.item_id),
+                `${detailRecord.nama_barang} (${detailRecord.ukuran})`,
+                `${detailRecord.batch_code || 'SO'} • ${detailRecord.kode_barang}`,
+              )
+            "
+          >
+            <img :src="getItemPhoto(detailRecord.item_id)" :alt="detailRecord.nama_barang" />
+          </button>
+          <div v-else class="thumb-empty thumb-lg">
+            <ImageIcon :size="24" />
+          </div>
+          <div>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+              <code>{{ detailRecord.batch_code || '-' }}</code>
+              <span
+                class="badge"
+                :class="
+                  detailRecord.selisih === 0
+                    ? 'badge-neutral'
+                    : detailRecord.selisih > 0
+                      ? 'badge-success'
+                      : 'badge-danger'
+                "
+              >
+                {{
+                  detailRecord.selisih > 0
+                    ? `+${detailRecord.selisih} ${detailRecord.satuan} (Surplus)`
+                    : detailRecord.selisih < 0
+                      ? `${detailRecord.selisih} ${detailRecord.satuan} (Kurang)`
+                      : 'Sesuai (0)'
+                }}
+              </span>
+            </div>
+            <div class="font-bold" style="font-size: 16px; margin-top: 4px">
+              {{ detailRecord.nama_barang }} ({{ detailRecord.ukuran }})
+            </div>
+            <div class="text-xs text-muted">Kode Barang: {{ detailRecord.kode_barang }}</div>
+          </div>
+        </div>
+
+        <div class="detail-kv-grid">
+          <div class="detail-kv-box">
+            <div class="detail-kv-label">Tanggal Opname</div>
+            <div class="detail-kv-value">{{ formatDateID(detailRecord.tanggal) }}</div>
+          </div>
+          <div class="detail-kv-box">
+            <div class="detail-kv-label">PIC Petugas</div>
+            <div class="detail-kv-value">{{ detailRecord.created_by_name || '-' }}</div>
+          </div>
+          <div class="detail-kv-box">
+            <div class="detail-kv-label">Stok Sistem Saat SO</div>
+            <div class="detail-kv-value num">{{ detailRecord.stok_sistem }} {{ detailRecord.satuan }}</div>
+          </div>
+          <div class="detail-kv-box">
+            <div class="detail-kv-label">Stok Aktual (Fisik)</div>
+            <div class="detail-kv-value num">{{ detailRecord.stok_fisik }} {{ detailRecord.satuan }}</div>
+          </div>
+          <div class="detail-kv-box" style="grid-column: 1 / -1">
+            <div class="detail-kv-label">Catatan / Keterangan Arsip</div>
+            <div class="detail-kv-value">{{ detailRecord.catatan || 'Tidak ada catatan.' }}</div>
+          </div>
+        </div>
+      </template>
+
+      <template #footer>
+        <button
+          v-if="detailRecord"
+          type="button"
+          class="btn btn-danger-outline"
+          style="margin-right: auto"
+          @click="deleteTarget = detailRecord"
+        >
+          <Trash2 :size="15" />
+          Hapus
+        </button>
+        <button type="button" class="btn btn-secondary" @click="detailRecord = null">Tutup</button>
+        <button
+          v-if="detailRecord"
+          type="button"
+          class="btn btn-primary"
+          @click="openEditRecord(detailRecord, true)"
+        >
+          <Pencil :size="15" />
+          Edit SO
+        </button>
+      </template>
+    </ModalDialog>
+
+    <!-- Edit Stock Opname Modal -->
+    <ModalDialog
+      :open="Boolean(editTarget)"
+      :title="editTarget ? `Edit Stock Opname — ${editTarget.nama_barang}` : 'Edit Stock Opname'"
+      subtitle="Perubahan stok aktual otomatis menyesuaikan selisih dan stok gudang saat ini"
+      size="md"
+      accent="emerald"
+      @close="closeEditRecordModal"
+    >
+      <template #icon>
+        <Pencil :size="20" />
+      </template>
+
+      <form v-if="editTarget" id="edit-so-form" @submit.prevent="submitEditRecord">
+        <div class="summary-strip" style="margin-bottom: 14px">
+          <div>
+            <div class="summary-cell-label">Barang</div>
+            <div class="summary-cell-val" style="font-size: 14px">{{ editTarget.nama_barang }} ({{ editTarget.ukuran }})</div>
+          </div>
+          <div>
+            <div class="summary-cell-label">Stok Sistem Saat SO</div>
+            <div class="summary-cell-val num" style="font-size: 15px">{{ editTarget.stok_sistem }} {{ editTarget.satuan }}</div>
+          </div>
+          <div>
+            <div class="summary-cell-label">Selisih Baru</div>
+            <div
+              class="summary-cell-val num"
+              style="font-size: 15px"
+              :class="editPreviewSelisih > 0 ? 'text-success' : editPreviewSelisih < 0 ? 'text-danger' : ''"
+            >
+              {{ editPreviewSelisih > 0 ? '+' : '' }}{{ editPreviewSelisih }} {{ editTarget.satuan }}
+            </div>
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-group">
+            <label class="form-label">Tanggal Stock Opname <span class="req">*</span></label>
+            <input v-model="editForm.tanggal" type="date" class="input" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Stok Aktual (Fisik) <span class="req">*</span></label>
+            <div class="input-addon-wrap">
+              <input v-model.number="editForm.stok_fisik" type="number" min="0" step="1" class="num font-bold" required />
+              <span class="input-addon">{{ editTarget.satuan }}</span>
+            </div>
+          </div>
+          <div class="form-group full">
+            <label class="form-label">Catatan Arsip</label>
+            <input v-model="editForm.catatan" type="text" class="input" placeholder="Keterangan surplus / hilang..." />
+          </div>
+        </div>
+      </form>
+
+      <template #footer>
+        <button type="button" class="btn btn-secondary" @click="closeEditRecordModal">Batal</button>
+        <button type="submit" form="edit-so-form" class="btn btn-primary" :disabled="editSaving">
+          {{ editSaving ? 'Menyimpan...' : 'Simpan Perubahan' }}
+        </button>
+      </template>
+    </ModalDialog>
+
+    <!-- Konfirmasi Hapus Stock Opname -->
+    <ConfirmModal
+      :open="Boolean(deleteTarget)"
+      title="Hapus Riwayat Stock Opname"
+      :message="
+        deleteTarget
+          ? `Yakin ingin menghapus catatan SO ${deleteTarget.nama_barang} (${deleteTarget.ukuran}) pada ${formatDateID(deleteTarget.tanggal)}? Penyesuaian stok sebesar ${deleteTarget.selisih > 0 ? '+' : ''}${deleteTarget.selisih} ${deleteTarget.satuan} akan dikembalikan ke stok gudang.`
+          : ''
+      "
+      confirm-text="Ya, Hapus & Kembalikan Stok"
+      variant="danger"
+      :loading="deleting"
+      @confirm="confirmDeleteRecord"
+      @close="deleteTarget = null"
+    />
+
+    <!-- Lightbox Foto Barang -->
+    <PhotoLightbox
+      :open="Boolean(lightbox)"
+      :src="lightbox?.src || ''"
+      :title="lightbox?.title || ''"
+      :subtitle="lightbox?.subtitle || ''"
+      @close="lightbox = null"
     />
   </div>
 </template>

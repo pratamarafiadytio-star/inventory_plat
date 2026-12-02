@@ -93,6 +93,11 @@ const userInitials = computed(() => {
     .join('')
 })
 
+function isNavActive(item: NavItem): boolean {
+  if (item.exact) return route.path === '/'
+  return route.path === item.to || route.path.startsWith(`${item.to}/`)
+}
+
 async function handleLogout() {
   await logout()
   info('Anda telah keluar dari sesi.')
@@ -122,8 +127,10 @@ async function handleLogout() {
             v-for="item in group.items"
             :key="item.to"
             :to="item.to"
+            active-class=""
+            exact-active-class=""
             class="nav-link"
-            :class="{ 'router-link-active': item.exact ? route.path === '/' : route.path.startsWith(item.to) }"
+            :class="{ 'nav-active': isNavActive(item) }"
             @click="mobileOpen = false"
           >
             <component :is="item.icon" :size="18" class="nav-icon" />

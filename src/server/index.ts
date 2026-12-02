@@ -459,6 +459,21 @@ app.post('/api/stock-in', async (c) => {
   return c.json(result, 201)
 })
 
+app.put('/api/stock-in/:id', async (c) => {
+  const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
+  const body = await c.req.json()
+  const record = await store.updateStockIn(c.req.param('id'), body, actor)
+  return c.json({ record })
+})
+
+app.delete('/api/stock-in/:id', async (c) => {
+  const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
+  await store.deleteStockIn(c.req.param('id'), actor)
+  return c.json({ ok: true })
+})
+
 // Barang Keluar (Batch Multi-item + Manual / Resep Atasan + PO)
 app.get('/api/stock-out', async (c) => {
   const store = createStore(c.env)
@@ -472,6 +487,21 @@ app.post('/api/stock-out', async (c) => {
   const body = await c.req.json()
   const result = await store.createStockOutBatch(body, actor)
   return c.json(result, 201)
+})
+
+app.put('/api/stock-out/:id', async (c) => {
+  const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
+  const body = await c.req.json()
+  const record = await store.updateStockOut(c.req.param('id'), body, actor)
+  return c.json({ record })
+})
+
+app.delete('/api/stock-out/:id', async (c) => {
+  const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
+  await store.deleteStockOut(c.req.param('id'), actor)
+  return c.json({ ok: true })
 })
 
 // Pesanan / PO
@@ -493,6 +523,21 @@ app.post('/api/pos', async (c) => {
   const body = await c.req.json()
   const po = await store.createPO(body, actor)
   return c.json({ po }, 201)
+})
+
+app.put('/api/pos/:id', async (c) => {
+  const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
+  const body = await c.req.json()
+  const po = await store.updatePO(c.req.param('id'), body, actor)
+  return c.json({ po })
+})
+
+app.delete('/api/pos/:id', async (c) => {
+  const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
+  await store.deletePO(c.req.param('id'), actor)
+  return c.json({ ok: true })
 })
 
 app.post('/api/pos/:id/items', async (c) => {
@@ -524,6 +569,21 @@ app.post('/api/stock-opnames', async (c) => {
   const body = await c.req.json()
   const result = await store.createStockOpnameBatch(body, actor)
   return c.json(result, 201)
+})
+
+app.put('/api/stock-opnames/:id', async (c) => {
+  const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
+  const body = await c.req.json()
+  const record = await store.updateStockOpname(c.req.param('id'), body, actor)
+  return c.json({ record })
+})
+
+app.delete('/api/stock-opnames/:id', async (c) => {
+  const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
+  await store.deleteStockOpname(c.req.param('id'), actor)
+  return c.json({ ok: true })
 })
 
 // Riwayat Aktivitas / Audit Log

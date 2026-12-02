@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   Calendar,
+  Eye,
   FileDown,
   FileSpreadsheet,
   Filter,
@@ -18,12 +19,13 @@ import {
 } from 'lucide-vue-next'
 import type { AppSettings, Item, StockInRecord, StockOutRecord } from '@shared/types'
 import { api } from '@/lib/api'
-import { formatQtySummary, formatRupiah, todayISO } from '@/lib/format'
+import { formatDateTimeID, formatQtySummary, formatRupiah, todayISO } from '@/lib/format'
 import { downloadStockMovementReportPdf } from '@/lib/pdf'
 import { exportStockMovementCsv } from '@/lib/export'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
+import PhotoLightbox from '@/components/PhotoLightbox.vue'
 
 const toast = useToast()
 
@@ -62,7 +64,9 @@ const form = reactive({
 const deleteTarget = ref<Item | null>(null)
 const deleting = ref(false)
 
-// Photo Lightbox Modal
+// Detail & Photo Lightbox Modal
+const detailItem = ref<Item | null>(null)
+const returnToDetailAfterEdit = ref(false)
 const previewItem = ref<Item | null>(null)
 
 // PDF Filter Modal (Filter Nama Barang + Rentang Tanggal + Stok Saat Ini)
@@ -201,8 +205,10 @@ function openCreate() {
   modalOpen.value = true
 }
 
-function openEdit(item: Item) {
+function openEdit(item: Item, fromDetail = false) {
   editingId.value = item.id
+  returnToDetailAfterEdit.value = fromDetail
+  if (fromDetail) detailItem.value = null
   const inMaster = itemNameOptions.value.some((n) => n.toLowerCase() === item.nama.toLowerCase())
   nameInputMode.value = inMaster ? 'select' : 'manual'
   form.kode = item.kode
@@ -213,6 +219,17 @@ function openEdit(item: Item) {
   form.foto = item.foto || ''
   form.stok_awal = item.stok_awal
   modalOpen.value = true
+}
+
+function closeItemModal() {
+  const prevId = editingId.value
+  const shouldReturn = returnToDetailAfterEdit.value
+  modalOpen.value = false
+  returnToDetailAfterEdit.value = false
+  if (shouldReturn && prevId) {
+    const found = items.value.find((x) => x.id === prevId)
+    if (found) detailItem.value = found
+  }
 }
 
 function switchNameMode(mode: 'select' | 'manual') {
@@ -568,10 +585,18 @@ onMounted(loadData)
                 </span>
               </td>
               <td class="text-right">
-                <div style="display: inline-flex; gap: 8px">
+                <div style="display: inline-flex; gap: 6px">
                   <button
                     type="button"
                     class="btn btn-secondary btn-sm btn-icon"
+                    title="Lihat detail barang"
+                    @click="detailItem = item"
+                  >
+                    <Eye :size="14" />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-outline-brand btn-sm btn-icon"
                     title="Edit barang"
                     @click="openEdit(item)"
                   >
@@ -625,8 +650,16 @@ onMounted(loadData)
             <div class="font-bold num text-brand" style="font-size: 16px; margin-top: 4px">
               {{ formatRupiah(item.harga) }} <span class="text-xs text-muted font-semibold">/ {{ item.satuan }}</span>
             </div>
-            <div style="display: flex; gap: 8px; margin-top: auto; padding-top: 10px; border-top: 1px solid #f0f1ed">
-              <button type="button" class="btn btn-secondary btn-sm" style="flex: 1" @click="openEdit(item)">
+            <div style="display: flex; gap: 6px; margin-top: auto; padding-top: 10px; border-top: 1px solid #f0f1ed">
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm btn-icon"
+                title="Lihat detail"
+                @click="detailItem = item"
+              >
+                <Eye :size="14" />
+              </button>
+              <button type="button" class="btn btn-outline-brand btn-sm" style="flex: 1" @click="openEdit(item)">
                 <Pencil :size="14" />
                 Ubah
               </button>
@@ -655,7 +688,7 @@ onMounted(loadData)
       "
       size="md"
       accent="emerald"
-      @close="modalOpen = false"
+      @close="closeItemModal"
     >
       <template #icon>
         <Package :size="20" />
@@ -875,33 +908,104 @@ onMounted(loadData)
       </form>
 
       <template #footer>
-        <button type="button" class="btn btn-secondary" @click="modalOpen = false">Batal</button>
+        <button type="button" class="btn btn-secondary" @click="closeItemModal">Batal</button>
         <button type="submit" form="item-form" class="btn btn-primary" :disabled="saving || uploadingPhoto">
           {{ saving ? 'Menyimpan...' : 'Simpan Barang' }}
         </button>
       </template>
     </ModalDialog>
 
-    <!-- Photo Preview Modal -->
+    <!-- Detail Barang Modal (Mata / Eye) -->
     <ModalDialog
-      :open="Boolean(previewItem)"
-      :title="previewItem ? `${previewItem.nama} (${previewItem.ukuran})` : 'Foto Barang'"
-      :subtitle="previewItem ? `Kode: ${previewItem.kode} • ${formatRupiah(previewItem.harga)} / ${previewItem.satuan}` : ''"
+      :open="Boolean(detailItem)"
+      :title="detailItem ? `${detailItem.nama} (${detailItem.ukuran})` : 'Detail Barang'"
+      :subtitle="detailItem ? `Kode: ${detailItem.kode} • Satuan: ${detailItem.satuan}` : ''"
       size="md"
-      accent="brand"
-      @close="previewItem = null"
+      accent="emerald"
+      @close="detailItem = null"
     >
       <template #icon>
-        <ImageIcon :size="18" />
+        <Eye :size="18" />
       </template>
-      <div v-if="previewItem?.foto" style="text-align: center">
-        <img
-          :src="previewItem.foto"
-          :alt="previewItem.nama"
-          style="max-width: 100%; max-height: 60vh; border-radius: 14px; object-fit: contain; border: 1px solid var(--border)"
-        />
+
+      <div v-if="detailItem" style="display: flex; flex-direction: column; gap: 16px">
+        <div style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap">
+          <button
+            v-if="detailItem.foto"
+            type="button"
+            class="thumb-btn thumb-lg"
+            title="Klik untuk perbesar foto"
+            @click="previewItem = detailItem"
+          >
+            <img :src="detailItem.foto" :alt="detailItem.nama" />
+          </button>
+          <div v-else class="thumb-empty thumb-lg">
+            <ImageIcon :size="28" />
+          </div>
+          <div style="flex: 1; min-width: 180px">
+            <div style="font-size: 18px; font-weight: 800; color: var(--text-primary)">{{ detailItem.nama }}</div>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px">
+              <code>{{ detailItem.kode }}</code>
+              <span class="badge badge-neutral">Ukuran {{ detailItem.ukuran }}</span>
+              <span
+                class="badge"
+                :class="detailItem.stok <= lowStockThreshold ? 'badge-danger' : 'badge-success'"
+              >
+                {{ detailItem.stok <= lowStockThreshold ? 'Stok Menipis' : 'Stok Aman' }}
+              </span>
+            </div>
+            <div v-if="detailItem.foto" class="text-xs text-muted" style="margin-top: 6px">
+              Klik foto di kiri untuk melihat ukuran penuh.
+            </div>
+          </div>
+        </div>
+
+        <div class="detail-kv-grid">
+          <div class="detail-kv-box">
+            <div class="detail-kv-label">Harga Satuan</div>
+            <div class="detail-kv-value num text-brand">{{ formatRupiah(detailItem.harga) }} / {{ detailItem.satuan }}</div>
+          </div>
+          <div class="detail-kv-box">
+            <div class="detail-kv-label">Stok Saat Ini</div>
+            <div class="detail-kv-value num">{{ detailItem.stok }} {{ detailItem.satuan }}</div>
+          </div>
+          <div class="detail-kv-box">
+            <div class="detail-kv-label">Stok Awal</div>
+            <div class="detail-kv-value num">{{ detailItem.stok_awal }} {{ detailItem.satuan }}</div>
+          </div>
+          <div class="detail-kv-box">
+            <div class="detail-kv-label">Estimasi Nilai Stok</div>
+            <div class="detail-kv-value num">{{ formatRupiah(detailItem.harga * detailItem.stok) }}</div>
+          </div>
+        </div>
+
+        <div class="text-xs text-muted">
+          Terakhir diperbarui: <strong>{{ formatDateTimeID(detailItem.updated_at || detailItem.created_at) }}</strong>
+        </div>
       </div>
+
+      <template #footer>
+        <button type="button" class="btn btn-secondary" @click="detailItem = null">Tutup</button>
+        <button
+          v-if="detailItem"
+          type="button"
+          class="btn btn-outline-brand"
+          @click="openEdit(detailItem, true)"
+        >
+          <Pencil :size="14" />
+          Edit Barang
+        </button>
+      </template>
     </ModalDialog>
+
+    <!-- Photo Lightbox -->
+    <PhotoLightbox
+      :open="Boolean(previewItem?.foto)"
+      :src="previewItem?.foto || ''"
+      :title="previewItem ? `${previewItem.nama} (${previewItem.ukuran})` : ''"
+      :subtitle="previewItem ? `Kode: ${previewItem.kode} • ${formatRupiah(previewItem.harga)} / ${previewItem.satuan}` : ''"
+      @close="previewItem = null"
+    />
 
     <!-- Modal Filter Unduh Laporan PDF (Nama Barang + Rentang Tanggal + Stok Saat Ini) -->
     <ModalDialog

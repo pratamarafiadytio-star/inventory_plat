@@ -24,6 +24,7 @@ import { useAuth } from '@/composables/useAuth'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
+import PhotoLightbox from '@/components/PhotoLightbox.vue'
 
 interface RecipeLineDraft {
   item_id: string
@@ -68,15 +69,39 @@ const editForm = reactive({
 // Detail / Process Modal
 const detailModalOpen = ref(false)
 const activeRecipe = ref<RecipeRecord | null>(null)
-const processDate = ref(todayISO())
 const processNotes = ref('')
 const processing = ref(false)
+const returnToDetailOnCancel = ref(false)
+
+// Photo Lightbox
+const lightbox = ref<{ src: string; title: string; subtitle: string } | null>(null)
 
 // Confirm Cancel / Delete Modal
 const confirmAction = ref<{ type: 'cancel' | 'delete'; recipe: RecipeRecord } | null>(null)
 const actionLoading = ref(false)
 
 const itemMap = computed(() => new Map(items.value.map((i) => [i.id, i])))
+const itemByCodeSizeMap = computed(
+  () => new Map(items.value.map((i) => [`${i.kode.toLowerCase()}::${i.ukuran.toLowerCase()}`, i])),
+)
+
+function getRecipeItemPhoto(it: { item_id?: string | null; kode_barang: string; ukuran: string }): string {
+  if (it.item_id) {
+    const byId = itemMap.value.get(it.item_id)
+    if (byId?.foto) return byId.foto
+  }
+  return itemByCodeSizeMap.value.get(`${it.kode_barang.toLowerCase()}::${it.ukuran.toLowerCase()}`)?.foto || ''
+}
+
+function openPhotoLightbox(it: { item_id?: string | null; kode_barang: string; nama_barang: string; ukuran: string; satuan: string }) {
+  const src = getRecipeItemPhoto(it)
+  if (!src) return
+  lightbox.value = {
+    src,
+    title: `${it.nama_barang} (${it.ukuran})`,
+    subtitle: `Kode: ${it.kode_barang} • Satuan: ${it.satuan}`,
+  }
+}
 
 const editedCount = computed(() => recipes.value.filter((r) => r.is_edited).length)
 
@@ -171,11 +196,12 @@ async function submitCreateRecipe() {
 }
 
 /* ---------- Edit Recipe (Admin & Master — Tracked!) ---------- */
-function openEditModal(recipe: RecipeRecord) {
+function openEditModal(recipe: RecipeRecord, fromDetail = false) {
   if (recipe.status !== 'pending') {
     toast.error('Hanya resep berstatus Menunggu ACC yang dapat diubah.')
     return
   }
+  returnToDetailOnCancel.value = fromDetail
   editTarget.value = recipe
   editForm.recipe_code = recipe.recipe_code
   editForm.recipe_type = recipe.recipe_type
@@ -191,6 +217,14 @@ function openEditModal(recipe: RecipeRecord) {
       : [{ item_id: items.value[0]?.id || '', qty: 1 }]
   detailModalOpen.value = false
   editModalOpen.value = true
+}
+
+function closeEditModal() {
+  editModalOpen.value = false
+  if (returnToDetailOnCancel.value && activeRecipe.value) {
+    detailModalOpen.value = true
+  }
+  returnToDetailOnCancel.value = false
 }
 
 function addEditLine() {
@@ -229,7 +263,6 @@ async function submitEditRecipe() {
 /* ---------- Detail & Process ---------- */
 function openDetailModal(recipe: RecipeRecord) {
   activeRecipe.value = recipe
-  processDate.value = todayISO()
   processNotes.value = recipe.notes || ''
   detailModalOpen.value = true
 }
@@ -238,9 +271,10 @@ async function handleProcessRecipe() {
   if (!activeRecipe.value) return
   processing.value = true
   try {
+    const tanggal = todayISO()
     if (activeRecipe.value.recipe_type === 'in') {
       await api.stockIn.createBatch({
-        tanggal: processDate.value,
+        tanggal,
         source: 'recipe',
         recipe_id: activeRecipe.value.id,
         catatan: processNotes.value,
@@ -248,7 +282,7 @@ async function handleProcessRecipe() {
       toast.success(`Resep ${activeRecipe.value.recipe_code} diterima dan ditambahkan ke stok.`)
     } else {
       await api.stockOut.createBatch({
-        tanggal: processDate.value,
+        tanggal,
         source: 'recipe',
         recipe_id: activeRecipe.value.id,
         catatan: processNotes.value,
@@ -596,7 +630,7 @@ onMounted(loadAll)
       size="lg"
       :icon="Pencil"
       accent="amber"
-      @close="editModalOpen = false"
+      @close="closeEditModal"
     >
       <form id="recipe-edit-form" @submit.prevent="submitEditRecipe">
         <div class="alert alert-warning">
@@ -694,7 +728,7 @@ onMounted(loadAll)
       </form>
 
       <template #footer>
-        <button type="button" class="btn btn-secondary" @click="editModalOpen = false">Batal</button>
+        <button type="button" class="btn btn-secondary" @click="closeEditModal">Batal</button>
         <button type="submit" form="recipe-edit-form" class="btn btn-amber" :disabled="editSaving">
           <Pencil :size="15" />
           {{ editSaving ? 'Menyimpan Perubahan...' : 'Simpan Perubahan Resep' }}
@@ -750,6 +784,7 @@ onMounted(loadAll)
           <table class="table">
             <thead>
               <tr>
+                <th style="width: 60px">Foto</th>
                 <th>Kode</th>
                 <th>Nama Barang</th>
                 <th>Ukuran</th>
@@ -759,8 +794,25 @@ onMounted(loadAll)
             </thead>
             <tbody>
               <tr v-for="it in activeRecipe.items" :key="it.id">
+                <td>
+                  <button
+                    v-if="getRecipeItemPhoto(it)"
+                    type="button"
+                    class="thumb-btn thumb-md"
+                    title="Klik untuk perbesar foto barang"
+                    @click="openPhotoLightbox(it)"
+                  >
+                    <img :src="getRecipeItemPhoto(it)" :alt="it.nama_barang" />
+                  </button>
+                  <div v-else class="thumb-empty thumb-md" title="Belum ada foto">
+                    <ImageIcon :size="16" />
+                  </div>
+                </td>
                 <td><code>{{ it.kode_barang }}</code></td>
-                <td class="font-bold">{{ it.nama_barang }}</td>
+                <td>
+                  <div class="font-bold">{{ it.nama_barang }}</div>
+                  <div v-if="getRecipeItemPhoto(it)" class="text-xs text-muted">Klik foto untuk perbesar</div>
+                </td>
                 <td><span class="badge badge-neutral">{{ it.ukuran }}</span></td>
                 <td>{{ it.satuan }}</td>
                 <td class="text-right num font-bold">{{ it.qty }} {{ it.satuan }}</td>
@@ -820,20 +872,14 @@ onMounted(loadAll)
           </div>
         </div>
 
-        <!-- Konfirmasi Proses ke Stok Gudang (Khusus Admin — stok tidak berubah sebelum di-ACC Admin!) -->
+        <!-- Konfirmasi Proses ke Stok Gudang (Khusus Admin — tanggal otomatis hari input!) -->
         <div v-if="!isMaster && activeRecipe.status === 'pending'" class="section-block section-block-order">
           <div class="section-block-header">
             <span class="section-tag order">ACC &amp; Proses ke Stok Gudang (Administrator)</span>
           </div>
-          <div class="form-grid">
-            <div class="form-group">
-              <label class="form-label">Tanggal Eksekusi Stok *</label>
-              <input v-model="processDate" type="date" class="input" required />
-            </div>
-            <div class="form-group">
-              <label class="form-label">Catatan Pelaksanaan</label>
-              <input v-model="processNotes" type="text" class="input" placeholder="Opsional" />
-            </div>
+          <div class="form-group" style="margin-bottom: 0">
+            <label class="form-label">Catatan Pelaksanaan (opsional)</label>
+            <input v-model="processNotes" type="text" class="input" placeholder="Opsional — tanggal tercatat otomatis saat ACC" />
           </div>
         </div>
         <div v-else-if="isMaster && activeRecipe.status === 'pending'" class="alert alert-info" style="margin-bottom: 0">
@@ -850,7 +896,7 @@ onMounted(loadAll)
           v-if="activeRecipe?.status === 'pending'"
           type="button"
           class="btn btn-amber"
-          @click="openEditModal(activeRecipe)"
+          @click="openEditModal(activeRecipe, true)"
         >
           <Pencil :size="15" />
           Edit Data Resep
@@ -873,6 +919,15 @@ onMounted(loadAll)
         </button>
       </template>
     </ModalDialog>
+
+    <!-- Photo Lightbox (Menutup lightbox otomatis kembali ke Rincian Resep) -->
+    <PhotoLightbox
+      :open="Boolean(lightbox)"
+      :src="lightbox?.src || ''"
+      :title="lightbox?.title"
+      :subtitle="lightbox?.subtitle"
+      @close="lightbox = null"
+    />
 
     <!-- Confirm Cancel / Delete Modal -->
     <ConfirmModal

@@ -51,11 +51,54 @@ function drawHeader(doc: jsPDF, settings: AppSettings | null, title: string, doc
   doc.setTextColor(15, 23, 42)
 }
 
-export function downloadInvoicePdf(
+async function loadImageAsJpegDataUrl(url: string): Promise<string | null> {
+  if (!url) return null
+  try {
+    const res = await fetch(url, { credentials: 'include' })
+    if (!res.ok) return null
+    const blob = await res.blob()
+    const objUrl = URL.createObjectURL(blob)
+    try {
+      const dataUrl = await new Promise<string | null>((resolve) => {
+        const img = new Image()
+        img.crossOrigin = 'anonymous'
+        img.onload = () => {
+          try {
+            const size = 128
+            const canvas = document.createElement('canvas')
+            canvas.width = size
+            canvas.height = size
+            const ctx = canvas.getContext('2d')
+            if (!ctx) return resolve(null)
+            ctx.fillStyle = '#ffffff'
+            ctx.fillRect(0, 0, size, size)
+            const scale = Math.min(size / img.width, size / img.height)
+            const w = img.width * scale
+            const h = img.height * scale
+            ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h)
+            resolve(canvas.toDataURL('image/jpeg', 0.85))
+          } catch {
+            resolve(null)
+          }
+        }
+        img.onerror = () => resolve(null)
+        img.src = objUrl
+      })
+      return dataUrl
+    } finally {
+      URL.revokeObjectURL(objUrl)
+    }
+  } catch {
+    return null
+  }
+}
+
+export async function downloadInvoicePdf(
   po: PurchaseOrderDetail,
   invoice: POInvoiceSummary,
   settings: AppSettings | null,
-): void {
+  itemsList?: Item[],
+): Promise<void> {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable
   drawHeader(doc, settings, 'INVOICE', invoice.invoice_number)
 
@@ -80,16 +123,33 @@ export function downloadInvoicePdf(
   doc.setFontSize(8.5)
   doc.setFont('helvetica', 'normal')
   doc.setTextColor(71, 85, 105)
-  if (po.delivery_address) {
-    doc.text(`Alamat: ${po.delivery_address}`, 18, 59)
-  } else {
-    doc.text(`Tanggal PO: ${formatDateID(po.order_date)}`, 18, 59)
-  }
+  doc.text(`Tanggal PO: ${formatDateID(po.order_date)}`, 18, 59)
   doc.text(`Dicetak: ${formatDateID(new Date().toISOString().slice(0, 10))}`, 150, 59)
+
+  // Map foto barang per baris invoice
+  const photoById = new Map<string, string>()
+  const photoByKey = new Map<string, string>()
+  for (const it of itemsList || []) {
+    if (it.foto) {
+      photoById.set(it.id, it.foto)
+      photoByKey.set(`${it.kode.toLowerCase()}::${it.ukuran.toLowerCase()}`, it.foto)
+    }
+  }
+  const rowPhotos = await Promise.all(
+    invoice.items.map((it) => {
+      const url =
+        photoById.get(it.item_id) ||
+        photoByKey.get(`${(it.kode_barang || '').toLowerCase()}::${(it.ukuran || '').toLowerCase()}`) ||
+        ''
+      return loadImageAsJpegDataUrl(url)
+    }),
+  )
+  const hasAnyPhoto = rowPhotos.some(Boolean)
 
   // Items table sorted ascending by order date
   const rows = invoice.items.map((it, idx) => [
     String(idx + 1),
+    rowPhotos[idx] ? '' : '-',
     formatDateID(it.order_date),
     `${it.nama_barang} (${it.ukuran})\n[${it.kode_barang}]`,
     `${it.qty} ${it.satuan}`,
@@ -99,18 +159,41 @@ export function downloadInvoicePdf(
 
   autoTable(doc, {
     startY: 70,
-    head: [['No', 'Tgl Pesan', 'Barang & Ukuran', 'Jumlah', 'Harga Satuan', 'Subtotal']],
+    head: [['No', 'Foto', 'Tgl Pesan', 'Barang & Ukuran', 'Jumlah', 'Harga Satuan', 'Subtotal']],
     body: rows,
     theme: 'grid',
-    headStyles: { fillColor: [13, 148, 136], textColor: 255, fontSize: 9 },
-    bodyStyles: { fontSize: 9, textColor: [15, 23, 42] },
+    headStyles: { fillColor: [10, 99, 75], textColor: 255, fontSize: 8.5 },
+    bodyStyles: {
+      fontSize: 8.5,
+      textColor: [15, 23, 42],
+      valign: 'middle',
+      minCellHeight: hasAnyPhoto ? 16 : 9,
+    },
     columnStyles: {
-      0: { cellWidth: 10, halign: 'center' },
-      1: { cellWidth: 30 },
-      2: { cellWidth: 64 },
-      3: { cellWidth: 22, halign: 'right' },
-      4: { cellWidth: 28, halign: 'right' },
+      0: { cellWidth: 9, halign: 'center' },
+      1: { cellWidth: 16, halign: 'center' },
+      2: { cellWidth: 26 },
+      3: { cellWidth: 53 },
+      4: { cellWidth: 22, halign: 'right' },
       5: { cellWidth: 28, halign: 'right' },
+      6: { cellWidth: 28, halign: 'right' },
+    },
+    didDrawCell: (data) => {
+      if (data.section === 'body' && data.column.index === 1) {
+        const imgData = rowPhotos[data.row.index]
+        if (imgData) {
+          const imgSize = 12
+          const x = data.cell.x + (data.cell.width - imgSize) / 2
+          const y = data.cell.y + (data.cell.height - imgSize) / 2
+          try {
+            doc.addImage(imgData, 'JPEG', x, y, imgSize, imgSize)
+            doc.setDrawColor(226, 232, 240)
+            doc.rect(x, y, imgSize, imgSize)
+          } catch {
+            // abaikan jika gambar gagal digambar
+          }
+        }
+      }
     },
   })
 

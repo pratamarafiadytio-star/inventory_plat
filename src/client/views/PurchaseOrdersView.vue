@@ -7,6 +7,7 @@ import {
   FileDown,
   Image as ImageIcon,
   Info,
+  Pencil,
   Plus,
   Receipt,
   Search,
@@ -27,6 +28,8 @@ import { formatDateID, formatDateTimeID, formatRupiah, todayISO } from '@/lib/fo
 import { downloadInvoicePdf, downloadReceiptPdf } from '@/lib/pdf'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
+import ConfirmModal from '@/components/ConfirmModal.vue'
+import PhotoLightbox from '@/components/PhotoLightbox.vue'
 
 interface OrderLineDraft {
   item_id: string
@@ -83,7 +86,70 @@ const paymentForm = reactive({
   notes: '',
 })
 
+// Edit PO modal
+const editModalOpen = ref(false)
+const editSaving = ref(false)
+const editTargetPo = ref<PurchaseOrderDetail | null>(null)
+const returnToDetailAfterSub = ref(false)
+const editForm = reactive({
+  customer_name: '',
+  order_date: todayISO(),
+  notes: '',
+  items: [] as Array<{
+    id: string
+    item_id: string
+    invoice_number: string
+    kode_barang: string
+    nama_barang: string
+    ukuran: string
+    satuan: string
+    qty: number
+    unit_price: number
+  }>,
+})
+
+// Delete PO ConfirmModal
+const deletePoTarget = ref<PurchaseOrderSummary | PurchaseOrderDetail | null>(null)
+const deletingPo = ref(false)
+
+// Photo Lightbox & PDF loading
+const lightbox = ref<{ src: string; title: string; subtitle: string } | null>(null)
+const downloadingInvoiceId = ref<string | null>(null)
+
 const itemMap = computed(() => new Map(items.value.map((i) => [i.id, i])))
+const itemByCodeSizeMap = computed(
+  () => new Map(items.value.map((i) => [`${i.kode.toLowerCase()}::${i.ukuran.toLowerCase()}`, i])),
+)
+
+function getItemPhoto(itemId?: string | null, kode?: string, ukuran?: string): string {
+  if (itemId) {
+    const found = itemMap.value.get(itemId)
+    if (found?.foto) return found.foto
+  }
+  if (kode && ukuran) {
+    return itemByCodeSizeMap.value.get(`${kode.toLowerCase()}::${ukuran.toLowerCase()}`)?.foto || ''
+  }
+  return ''
+}
+
+function openPhotoLightbox(src: string, title: string, subtitle = '') {
+  if (!src) return
+  lightbox.value = { src, title, subtitle }
+}
+
+function getPoPreviewItems(po: PurchaseOrderSummary): Item[] {
+  const ids = po.item_ids || []
+  const out: Item[] = []
+  for (const id of ids) {
+    const it = itemMap.value.get(id)
+    if (it) out.push(it)
+  }
+  return out
+}
+
+const editEstimatedTotal = computed(() =>
+  editForm.items.reduce((s, l) => s + Math.max(0, Number(l.unit_price) || 0) * Math.max(0, Number(l.qty) || 0), 0),
+)
 
 const filteredPos = computed(() => {
   const q = search.value.trim().toLowerCase()
@@ -245,8 +311,95 @@ async function openDetailModal(poId: string) {
   }
 }
 
+/* ---------- Edit & Delete PO ---------- */
+async function openEditModal(poId: string, fromDetail = false) {
+  try {
+    const res = await api.pos.get(poId)
+    const po = res.po
+    returnToDetailAfterSub.value = fromDetail
+    if (fromDetail) detailModalOpen.value = false
+    editTargetPo.value = po
+    editForm.customer_name = po.customer_name
+    editForm.order_date = po.order_date
+    editForm.notes = po.notes || ''
+    editForm.items = po.items.map((l) => ({
+      id: l.id,
+      item_id: l.item_id,
+      invoice_number: l.invoice_number,
+      kode_barang: l.kode_barang,
+      nama_barang: l.nama_barang,
+      ukuran: l.ukuran,
+      satuan: l.satuan,
+      qty: l.qty,
+      unit_price: l.unit_price,
+    }))
+    editModalOpen.value = true
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal membuka form edit PO.')
+  }
+}
+
+function closeEditModal() {
+  editModalOpen.value = false
+  if (returnToDetailAfterSub.value && activePo.value) {
+    detailModalOpen.value = true
+  }
+  returnToDetailAfterSub.value = false
+}
+
+async function submitEditPO() {
+  if (!editTargetPo.value) return
+  editSaving.value = true
+  try {
+    const res = await api.pos.update(editTargetPo.value.id, {
+      customer_name: editForm.customer_name,
+      order_date: editForm.order_date,
+      notes: editForm.notes,
+      items: editForm.items.map((l) => ({
+        id: l.id,
+        qty: Number(l.qty),
+        unit_price: Math.max(0, Number(l.unit_price) || 0),
+      })),
+    })
+    const shouldReopen = returnToDetailAfterSub.value
+    editModalOpen.value = false
+    returnToDetailAfterSub.value = false
+    toast.success(`PO ${res.po.po_number} berhasil diperbarui & stok otomatis disesuaikan.`)
+    await loadAll()
+    if (shouldReopen || activePo.value?.id === res.po.id) {
+      activePo.value = res.po
+      if (shouldReopen) detailModalOpen.value = true
+    }
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal menyimpan perubahan PO.')
+  } finally {
+    editSaving.value = false
+  }
+}
+
+async function confirmDeletePO() {
+  if (!deletePoTarget.value) return
+  deletingPo.value = true
+  try {
+    const targetId = deletePoTarget.value.id
+    const targetNo = deletePoTarget.value.po_number
+    await api.pos.delete(targetId)
+    toast.success(`PO ${targetNo} berhasil dihapus & stok barang dikembalikan.`)
+    deletePoTarget.value = null
+    if (activePo.value?.id === targetId) {
+      detailModalOpen.value = false
+      activePo.value = null
+    }
+    await loadAll()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal menghapus PO.')
+  } finally {
+    deletingPo.value = false
+  }
+}
+
 /* ---------- Add Order to Existing PO ---------- */
-async function openAddOrderModal(poId: string) {
+async function openAddOrderModal(poId: string, fromDetail = false) {
   if (!poId) {
     toast.error('Pilih PO terlebih dahulu.')
     return
@@ -255,6 +408,8 @@ async function openAddOrderModal(poId: string) {
     const [poRes, itemsRes] = await Promise.all([api.pos.get(poId), api.items.list()])
     items.value = itemsRes.items
     const first = items.value[0]
+    returnToDetailAfterSub.value = fromDetail
+    if (fromDetail) detailModalOpen.value = false
     addTargetPo.value = poRes.po
     addForm.order_date = todayISO()
     addForm.invoice_id = poRes.po.invoices[0]?.id || 'new'
@@ -263,6 +418,14 @@ async function openAddOrderModal(poId: string) {
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal membuka form tambah pesanan.')
   }
+}
+
+function closeAddOrderModal() {
+  addModalOpen.value = false
+  if (returnToDetailAfterSub.value && activePo.value) {
+    detailModalOpen.value = true
+  }
+  returnToDetailAfterSub.value = false
 }
 
 function addExtraLine() {
@@ -288,11 +451,14 @@ async function submitAddOrder() {
         unit_price: Math.max(0, Number(l.unit_price) || 0),
       })),
     })
+    const shouldReopen = returnToDetailAfterSub.value
     addModalOpen.value = false
+    returnToDetailAfterSub.value = false
     toast.success(`Tambahan pesanan berhasil disimpan ke ${res.po.po_number}.`)
     await loadAll()
-    if (activePo.value?.id === res.po.id) {
+    if (activePo.value?.id === res.po.id || shouldReopen) {
       activePo.value = res.po
+      if (shouldReopen) detailModalOpen.value = true
     }
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal menambah pesanan.')
@@ -331,9 +497,17 @@ async function submitPayment() {
   }
 }
 
-function printInvoice(invoice: POInvoiceSummary) {
+async function printInvoice(invoice: POInvoiceSummary) {
   if (!activePo.value) return
-  downloadInvoicePdf(activePo.value, invoice, settings.value)
+  downloadingInvoiceId.value = invoice.id
+  try {
+    await downloadInvoicePdf(activePo.value, invoice, settings.value, items.value)
+    toast.success(`Invoice ${invoice.invoice_number} (dengan foto barang) berhasil diunduh.`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal mengunduh invoice PDF.')
+  } finally {
+    downloadingInvoiceId.value = null
+  }
 }
 
 function printReceipt(payment: POPaymentRecord) {
@@ -390,6 +564,7 @@ onMounted(loadAll)
           <thead>
             <tr>
               <th>Nomor PO</th>
+              <th>Foto Barang</th>
               <th>Pemesan &amp; Tanggal</th>
               <th class="text-center">Invoice</th>
               <th class="text-right">Total Tagihan</th>
@@ -403,6 +578,30 @@ onMounted(loadAll)
           <tbody>
             <tr v-for="po in filteredPos" :key="po.id">
               <td><code>{{ po.po_number }}</code></td>
+              <td>
+                <div v-if="getPoPreviewItems(po).length > 0" class="thumb-stack">
+                  <template v-for="it in getPoPreviewItems(po).slice(0, 3)" :key="it.id">
+                    <button
+                      v-if="it.foto"
+                      type="button"
+                      class="thumb-btn thumb-sm"
+                      :title="`Lihat foto ${it.nama} (${it.ukuran})`"
+                      @click="openPhotoLightbox(it.foto, `${it.nama} (${it.ukuran})`, `${po.po_number} • ${it.kode}`)"
+                    >
+                      <img :src="it.foto" :alt="it.nama" />
+                    </button>
+                    <div v-else class="thumb-empty thumb-sm" :title="`${it.nama} (${it.ukuran}) — belum ada foto`">
+                      <ImageIcon :size="14" />
+                    </div>
+                  </template>
+                  <span v-if="getPoPreviewItems(po).length > 3" class="thumb-more">
+                    +{{ getPoPreviewItems(po).length - 3 }}
+                  </span>
+                </div>
+                <div v-else class="thumb-empty thumb-sm" title="Belum ada foto">
+                  <ImageIcon :size="14" />
+                </div>
+              </td>
               <td>
                 <div class="font-bold">{{ po.customer_name }}</div>
                 <div class="text-xs text-muted">{{ formatDateID(po.order_date) }}</div>
@@ -425,23 +624,38 @@ onMounted(loadAll)
                 </div>
               </td>
               <td class="text-right">
-                <div style="display: inline-flex; gap: 6px">
+                <div style="display: inline-flex; gap: 5px">
                   <button
                     type="button"
-                    class="btn btn-secondary btn-sm"
+                    class="btn btn-secondary btn-icon"
                     title="Lihat rincian PO & pembayaran"
                     @click="openDetailModal(po.id)"
                   >
                     <Eye :size="15" />
-                    Rincian
                   </button>
                   <button
                     type="button"
-                    class="btn btn-outline-brand btn-sm"
-                    title="Tambah pesanan ke PO ini"
-                    @click="openAddOrderModal(po.id)"
+                    class="btn btn-secondary btn-icon"
+                    title="Edit PO & rincian pesanan"
+                    @click="openEditModal(po.id, false)"
                   >
-                    <Plus :size="14" />
+                    <Pencil :size="15" />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-outline-brand btn-icon"
+                    title="Tambah pesanan ke PO ini"
+                    @click="openAddOrderModal(po.id, false)"
+                  >
+                    <Plus :size="15" />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger-outline btn-icon"
+                    title="Hapus PO & kembalikan stok"
+                    @click="deletePoTarget = po"
+                  >
+                    <Trash2 :size="15" />
                   </button>
                 </div>
               </td>
@@ -521,13 +735,26 @@ onMounted(loadAll)
                 <tr v-for="(line, idx) in createForm.lines" :key="idx">
                   <td>
                     <div class="item-select-wrap">
-                      <div class="item-select-thumb">
+                      <button
+                        v-if="getLineItem(line.item_id)?.foto"
+                        type="button"
+                        class="thumb-btn thumb-sm"
+                        title="Klik untuk perbesar foto"
+                        @click="
+                          openPhotoLightbox(
+                            getLineItem(line.item_id)!.foto,
+                            `${getLineItem(line.item_id)!.nama} (${getLineItem(line.item_id)!.ukuran})`,
+                            getLineItem(line.item_id)!.kode,
+                          )
+                        "
+                      >
                         <img
-                          v-if="getLineItem(line.item_id)?.foto"
                           :src="getLineItem(line.item_id)?.foto"
                           :alt="getLineItem(line.item_id)?.nama"
                         />
-                        <ImageIcon v-else :size="16" />
+                      </button>
+                      <div v-else class="thumb-empty thumb-sm">
+                        <ImageIcon :size="15" />
                       </div>
                       <div style="flex: 1; min-width: 0">
                         <select v-model="line.item_id" class="select select-sm" required @change="onLineItemChange(line)">
@@ -699,10 +926,24 @@ onMounted(loadAll)
               <span class="badge" :class="statusBadge(activePo.status)">{{ activePo.status }}</span>
               <span class="text-sm text-muted">Pemesan: <strong style="color: var(--text-primary)">{{ activePo.customer_name }}</strong></span>
             </div>
-            <button type="button" class="btn btn-primary btn-sm" @click="openAddOrderModal(activePo.id)">
-              <Plus :size="15" />
-              Tambah Pesanan
-            </button>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+              <button type="button" class="btn btn-secondary btn-sm" @click="openEditModal(activePo.id, true)">
+                <Pencil :size="14" />
+                Edit PO
+              </button>
+              <button type="button" class="btn btn-primary btn-sm" @click="openAddOrderModal(activePo.id, true)">
+                <Plus :size="15" />
+                Tambah Pesanan
+              </button>
+              <button
+                type="button"
+                class="btn btn-danger-outline btn-icon"
+                title="Hapus PO"
+                @click="deletePoTarget = activePo"
+              >
+                <Trash2 :size="15" />
+              </button>
+            </div>
           </div>
 
           <div class="summary-strip" style="background: #ffffff; margin-bottom: 12px">
@@ -793,8 +1034,30 @@ onMounted(loadAll)
                   <td class="text-sm">{{ formatDateID(line.order_date) }}</td>
                   <td><code>{{ line.invoice_number }}</code></td>
                   <td>
-                    <span class="font-bold">{{ line.nama_barang }}</span> ({{ line.ukuran }})
-                    <span class="text-xs text-muted">[{{ line.kode_barang }}]</span>
+                    <div class="item-cell">
+                      <button
+                        v-if="getItemPhoto(line.item_id, line.kode_barang, line.ukuran)"
+                        type="button"
+                        class="thumb-btn thumb-sm"
+                        title="Klik untuk perbesar foto"
+                        @click="
+                          openPhotoLightbox(
+                            getItemPhoto(line.item_id, line.kode_barang, line.ukuran),
+                            `${line.nama_barang} (${line.ukuran})`,
+                            `${line.invoice_number} • ${line.kode_barang}`,
+                          )
+                        "
+                      >
+                        <img :src="getItemPhoto(line.item_id, line.kode_barang, line.ukuran)" :alt="line.nama_barang" />
+                      </button>
+                      <div v-else class="thumb-empty thumb-sm">
+                        <ImageIcon :size="14" />
+                      </div>
+                      <div>
+                        <div class="font-bold">{{ line.nama_barang }} ({{ line.ukuran }})</div>
+                        <div class="text-xs text-muted">{{ line.kode_barang }}</div>
+                      </div>
+                    </div>
                   </td>
                   <td class="text-right num font-semibold">{{ line.qty }} {{ line.satuan }}</td>
                   <td class="text-right num">{{ formatRupiah(line.unit_price) }}</td>
@@ -843,7 +1106,34 @@ onMounted(loadAll)
                     <span class="badge" :class="statusBadge(inv.status)">{{ inv.status }}</span>
                     <span class="text-xs text-muted">{{ inv.items.length }} baris barang</span>
                   </div>
-                  <div class="text-sm" style="margin-top: 5px; display: flex; gap: 12px; flex-wrap: wrap">
+                  <div v-if="inv.items.length > 0" class="thumb-stack" style="margin-top: 8px">
+                    <template v-for="line in inv.items.slice(0, 4)" :key="line.id">
+                      <button
+                        v-if="getItemPhoto(line.item_id, line.kode_barang, line.ukuran)"
+                        type="button"
+                        class="thumb-btn thumb-sm"
+                        :title="`${line.nama_barang} (${line.ukuran}) × ${line.qty} ${line.satuan}`"
+                        @click="
+                          openPhotoLightbox(
+                            getItemPhoto(line.item_id, line.kode_barang, line.ukuran),
+                            `${line.nama_barang} (${line.ukuran})`,
+                            `${inv.invoice_number} • ${line.qty} ${line.satuan} • ${formatRupiah(line.unit_price)}`,
+                          )
+                        "
+                      >
+                        <img :src="getItemPhoto(line.item_id, line.kode_barang, line.ukuran)" :alt="line.nama_barang" />
+                      </button>
+                      <div
+                        v-else
+                        class="thumb-empty thumb-sm"
+                        :title="`${line.nama_barang} (${line.ukuran}) — belum ada foto`"
+                      >
+                        <ImageIcon :size="14" />
+                      </div>
+                    </template>
+                    <span v-if="inv.items.length > 4" class="thumb-more">+{{ inv.items.length - 4 }}</span>
+                  </div>
+                  <div class="text-sm" style="margin-top: 7px; display: flex; gap: 12px; flex-wrap: wrap">
                     <span>Total: <strong class="num">{{ formatRupiah(inv.total_amount) }}</strong></span>
                     <span class="text-success">Dibayar: <strong class="num">{{ formatRupiah(inv.paid_amount) }}</strong></span>
                     <span :class="inv.remaining_amount > 0 ? 'text-danger' : 'text-success'">
@@ -853,9 +1143,14 @@ onMounted(loadAll)
                 </div>
 
                 <div style="display: flex; gap: 8px; flex-wrap: wrap">
-                  <button type="button" class="btn btn-secondary btn-sm" @click="printInvoice(inv)">
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    :disabled="downloadingInvoiceId === inv.id"
+                    @click="printInvoice(inv)"
+                  >
                     <FileDown :size="14" />
-                    Unduh Invoice
+                    {{ downloadingInvoiceId === inv.id ? 'Membuat PDF...' : 'Unduh Invoice' }}
                   </button>
                   <button
                     v-if="inv.remaining_amount > 0"
@@ -931,7 +1226,7 @@ onMounted(loadAll)
       :subtitle="addTargetPo ? `Pemesan: ${addTargetPo.customer_name}` : ''"
       size="lg"
       accent="emerald"
-      @close="addModalOpen = false"
+      @close="closeAddOrderModal"
     >
       <template #icon>
         <ClipboardList :size="20" />
@@ -977,13 +1272,26 @@ onMounted(loadAll)
                 <tr v-for="(line, idx) in addForm.lines" :key="idx">
                   <td>
                     <div class="item-select-wrap">
-                      <div class="item-select-thumb">
+                      <button
+                        v-if="getLineItem(line.item_id)?.foto"
+                        type="button"
+                        class="thumb-btn thumb-sm"
+                        title="Klik untuk perbesar foto"
+                        @click="
+                          openPhotoLightbox(
+                            getLineItem(line.item_id)!.foto,
+                            `${getLineItem(line.item_id)!.nama} (${getLineItem(line.item_id)!.ukuran})`,
+                            getLineItem(line.item_id)!.kode,
+                          )
+                        "
+                      >
                         <img
-                          v-if="getLineItem(line.item_id)?.foto"
                           :src="getLineItem(line.item_id)?.foto"
                           :alt="getLineItem(line.item_id)?.nama"
                         />
-                        <ImageIcon v-else :size="16" />
+                      </button>
+                      <div v-else class="thumb-empty thumb-sm">
+                        <ImageIcon :size="15" />
                       </div>
                       <select v-model="line.item_id" class="select select-sm" required @change="onLineItemChange(line)">
                         <option v-for="it in items" :key="it.id" :value="it.id">
@@ -1038,7 +1346,7 @@ onMounted(loadAll)
       </form>
 
       <template #footer>
-        <button type="button" class="btn btn-secondary" @click="addModalOpen = false">Batal</button>
+        <button type="button" class="btn btn-secondary" @click="closeAddOrderModal">Batal</button>
         <button type="submit" form="add-po-items-form" class="btn btn-primary" :disabled="addSaving">
           {{ addSaving ? 'Menyimpan...' : 'Simpan Tambahan Pesanan' }}
         </button>
@@ -1102,5 +1410,164 @@ onMounted(loadAll)
         </button>
       </template>
     </ModalDialog>
+
+    <!-- MODAL 5: EDIT PESANAN / PO -->
+    <ModalDialog
+      :open="editModalOpen"
+      :title="editTargetPo ? `Edit Pesanan ${editTargetPo.po_number}` : 'Edit PO'"
+      subtitle="Perubahan jumlah barang otomatis menyesuaikan stok gudang & total tagihan invoice"
+      size="lg"
+      accent="emerald"
+      @close="closeEditModal"
+    >
+      <template #icon>
+        <Pencil :size="20" />
+      </template>
+
+      <form id="edit-po-form" @submit.prevent="submitEditPO">
+        <div class="section-card order-theme">
+          <div class="section-card-head">
+            <h4 class="section-card-title">
+              <ClipboardList :size="16" />
+              Informasi Pemesan
+            </h4>
+            <span v-if="editTargetPo" class="badge badge-success">{{ editTargetPo.po_number }}</span>
+          </div>
+          <div class="section-card-body">
+            <div class="form-grid">
+              <div class="form-group">
+                <label class="form-label">Nama Pemesan <span class="req">*</span></label>
+                <input v-model="editForm.customer_name" type="text" class="input" required />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Tanggal Pesan <span class="req">*</span></label>
+                <input v-model="editForm.order_date" type="date" class="input" required />
+              </div>
+              <div class="form-group full">
+                <label class="form-label">Catatan PO</label>
+                <input v-model="editForm.notes" type="text" class="input" placeholder="Keterangan tambahan pesanan" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="section-card order-theme" style="margin-bottom: 0">
+          <div class="section-card-head">
+            <h4 class="section-card-title">Rincian Barang Dipesan ({{ editForm.items.length }})</h4>
+            <span class="badge badge-neutral">Stok &amp; Tagihan Auto-Sync</span>
+          </div>
+          <div class="section-card-body">
+            <table class="line-items-table">
+              <thead>
+                <tr>
+                  <th>Barang &amp; Invoice</th>
+                  <th style="width: 155px">Harga (Rp.)</th>
+                  <th style="width: 125px">Jumlah</th>
+                  <th style="width: 130px" class="text-right">Subtotal</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="line in editForm.items" :key="line.id">
+                  <td>
+                    <div class="item-cell">
+                      <button
+                        v-if="getItemPhoto(line.item_id, line.kode_barang, line.ukuran)"
+                        type="button"
+                        class="thumb-btn thumb-sm"
+                        title="Klik untuk perbesar foto"
+                        @click="
+                          openPhotoLightbox(
+                            getItemPhoto(line.item_id, line.kode_barang, line.ukuran),
+                            `${line.nama_barang} (${line.ukuran})`,
+                            `${line.invoice_number} • ${line.kode_barang}`,
+                          )
+                        "
+                      >
+                        <img :src="getItemPhoto(line.item_id, line.kode_barang, line.ukuran)" :alt="line.nama_barang" />
+                      </button>
+                      <div v-else class="thumb-empty thumb-sm">
+                        <ImageIcon :size="14" />
+                      </div>
+                      <div>
+                        <div class="font-bold">{{ line.nama_barang }} ({{ line.ukuran }})</div>
+                        <div class="text-xs text-muted">
+                          <code>{{ line.invoice_number }}</code> &bull; {{ line.kode_barang }}
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+                  <td>
+                    <div class="input-addon-group">
+                      <span class="input-addon left" style="padding: 0 8px; font-size: 11.5px">Rp.</span>
+                      <input
+                        v-model.number="line.unit_price"
+                        type="number"
+                        min="0"
+                        step="1"
+                        class="input input-sm num"
+                        required
+                      />
+                    </div>
+                  </td>
+                  <td>
+                    <div class="input-addon-group">
+                      <input
+                        v-model.number="line.qty"
+                        type="number"
+                        min="1"
+                        step="1"
+                        class="input input-sm num"
+                        required
+                      />
+                      <span class="input-addon-suffix">{{ line.satuan }}</span>
+                    </div>
+                  </td>
+                  <td class="text-right num font-bold" style="padding-top: 10px">
+                    {{ formatRupiah(Math.max(0, Number(line.unit_price) || 0) * Math.max(0, Number(line.qty) || 0)) }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div class="summary-total-bar">
+              <span class="font-bold text-brand">Total Tagihan PO Setelah Edit</span>
+              <span class="font-bold num text-brand" style="font-size: 17px">{{ formatRupiah(editEstimatedTotal) }}</span>
+            </div>
+          </div>
+        </div>
+      </form>
+
+      <template #footer>
+        <button type="button" class="btn btn-secondary" @click="closeEditModal">Batal</button>
+        <button type="submit" form="edit-po-form" class="btn btn-primary" :disabled="editSaving">
+          {{ editSaving ? 'Menyimpan...' : 'Simpan Perubahan PO' }}
+        </button>
+      </template>
+    </ModalDialog>
+
+    <!-- KONFIRMASI HAPUS PO -->
+    <ConfirmModal
+      :open="Boolean(deletePoTarget)"
+      title="Hapus Pesanan / PO"
+      :message="
+        deletePoTarget
+          ? `Yakin ingin menghapus ${deletePoTarget.po_number} (${deletePoTarget.customer_name})? Seluruh invoice, kwitansi pembayaran terkait akan dihapus, dan stok barang pesanan akan dikembalikan ke gudang.`
+          : ''
+      "
+      confirm-text="Ya, Hapus PO & Kembalikan Stok"
+      variant="danger"
+      :loading="deletingPo"
+      @confirm="confirmDeletePO"
+      @close="deletePoTarget = null"
+    />
+
+    <!-- LIGHTBOX FOTO BARANG -->
+    <PhotoLightbox
+      :open="Boolean(lightbox)"
+      :src="lightbox?.src || ''"
+      :title="lightbox?.title || ''"
+      :subtitle="lightbox?.subtitle || ''"
+      @close="lightbox = null"
+    />
   </div>
 </template>

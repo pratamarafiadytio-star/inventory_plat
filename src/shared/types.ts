@@ -221,6 +221,7 @@ export interface PurchaseOrderSummary {
   created_at: string
   invoice_count: number
   item_line_count: number
+  item_ids?: string[]
   total_amount: number
   paid_amount: number
   remaining_amount: number

@@ -7,6 +7,7 @@ import {
   Ban,
   CheckCircle2,
   Crown,
+  Eye,
   FileDown,
   FileSpreadsheet,
   History,
@@ -25,6 +26,8 @@ import { formatDateID, formatDateTimeID, formatQtySummary, todayISO } from '@/li
 import { downloadStockOutReportPdf } from '@/lib/pdf'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
+import ConfirmModal from '@/components/ConfirmModal.vue'
+import PhotoLightbox from '@/components/PhotoLightbox.vue'
 
 interface StockOutLineDraft {
   item_id: string
@@ -41,7 +44,8 @@ const pendingRecipes = ref<RecipeRecord[]>([])
 const settings = ref<AppSettings | null>(null)
 const loading = ref(true)
 const search = ref('')
-const sourceFilter = ref<'all' | 'manual' | 'recipe' | 'po'>('all')
+const activeTab = ref<'manual' | 'atasan'>('manual')
+const manualSubFilter = ref<'all' | 'manual' | 'po'>('all')
 
 // Modal Catat Barang Keluar (Manual Non-PO / ACC Resep Atasan — TANPA upload foto)
 const modalOpen = ref(false)
@@ -56,15 +60,15 @@ const manualForm = reactive({
 
 const recipeForm = reactive({
   recipe_id: '',
-  tanggal: todayISO(),
   catatan: '',
 })
 
 // Modal Edit Resep Pending sebelum ACC
-const editModalOpen = ref(false)
-const editSaving = ref(false)
-const editTarget = ref<RecipeRecord | null>(null)
-const editForm = reactive({
+const editRecipeModalOpen = ref(false)
+const editRecipeSaving = ref(false)
+const editRecipeTarget = ref<RecipeRecord | null>(null)
+const returnToCatatModal = ref(false)
+const editRecipeForm = reactive({
   order_date: todayISO(),
   notes: '',
   reason: '',
@@ -77,8 +81,35 @@ const rejectSaving = ref(false)
 const rejectTarget = ref<RecipeRecord | null>(null)
 const rejectReason = ref('')
 
+// CRUD Riwayat Barang Keluar: Detail (Eye), Edit (Pencil), Delete (Trash2)
+const detailRecord = ref<StockOutRecord | null>(null)
+const editRecordTarget = ref<StockOutRecord | null>(null)
+const returnToDetailRecord = ref(false)
+const editRecordSaving = ref(false)
+const editRecordForm = reactive({
+  tanggal: todayISO(),
+  jumlah: 1,
+  catatan: '',
+})
+const deleteRecordTarget = ref<StockOutRecord | null>(null)
+const deletingRecord = ref(false)
+
+// Photo Lightbox
+const lightbox = ref<{ src: string; title: string; subtitle: string } | null>(null)
+
 const itemMap = computed(() => new Map(items.value.map((i) => [i.id, i])))
 const selectedRecipe = computed(() => pendingRecipes.value.find((r) => r.id === recipeForm.recipe_id) || null)
+
+function getItemPhoto(itemId?: string | null): string {
+  if (!itemId) return ''
+  return itemMap.value.get(itemId)?.foto || ''
+}
+
+function openPhoto(itemId: string | null | undefined, nama: string, kode: string, ukuran: string) {
+  const src = getItemPhoto(itemId)
+  if (!src) return
+  lightbox.value = { src, title: `${nama} (${ukuran})`, subtitle: `Kode: ${kode}` }
+}
 
 const totalManualSummary = computed(() =>
   formatQtySummary(
@@ -111,24 +142,52 @@ const hasInsufficientRecipe = computed(() => {
   return false
 })
 
-const filteredRecords = computed(() => {
+const manualAndPoRecords = computed(() => records.value.filter((r) => r.source !== 'recipe'))
+const atasanRecords = computed(() => records.value.filter((r) => r.source === 'recipe'))
+
+function matchesSearch(r: StockOutRecord, q: string): boolean {
+  if (!q) return true
+  return (
+    r.nama_barang.toLowerCase().includes(q) ||
+    r.kode_barang.toLowerCase().includes(q) ||
+    r.ukuran.toLowerCase().includes(q) ||
+    (r.batch_code || '').toLowerCase().includes(q) ||
+    (r.po_number || '').toLowerCase().includes(q) ||
+    (r.recipe_code || '').toLowerCase().includes(q) ||
+    (r.customer_name || '').toLowerCase().includes(q) ||
+    (r.created_by_name || '').toLowerCase().includes(q) ||
+    (r.catatan || '').toLowerCase().includes(q)
+  )
+}
+
+const filteredManualRecords = computed(() => {
   const q = search.value.trim().toLowerCase()
-  return records.value.filter((r) => {
-    if (sourceFilter.value !== 'all' && r.source !== sourceFilter.value) return false
-    if (!q) return true
-    return (
-      r.nama_barang.toLowerCase().includes(q) ||
-      r.kode_barang.toLowerCase().includes(q) ||
-      r.ukuran.toLowerCase().includes(q) ||
-      (r.batch_code || '').toLowerCase().includes(q) ||
-      (r.po_number || '').toLowerCase().includes(q) ||
-      (r.recipe_code || '').toLowerCase().includes(q) ||
-      (r.customer_name || '').toLowerCase().includes(q) ||
-      (r.created_by_name || '').toLowerCase().includes(q) ||
-      r.catatan.toLowerCase().includes(q)
-    )
+  return manualAndPoRecords.value.filter((r) => {
+    if (manualSubFilter.value !== 'all' && r.source !== manualSubFilter.value) return false
+    return matchesSearch(r, q)
   })
 })
+
+const filteredAtasanRecords = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  return atasanRecords.value.filter((r) => matchesSearch(r, q))
+})
+
+const filteredPendingRecipes = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  if (!q) return pendingRecipes.value
+  return pendingRecipes.value.filter(
+    (r) =>
+      r.recipe_code.toLowerCase().includes(q) ||
+      (r.notes || '').toLowerCase().includes(q) ||
+      (r.created_by_name || '').toLowerCase().includes(q) ||
+      r.items.some((it) => it.nama_barang.toLowerCase().includes(q) || it.kode_barang.toLowerCase().includes(q)),
+  )
+})
+
+const currentTabRecords = computed(() =>
+  activeTab.value === 'manual' ? filteredManualRecords.value : filteredAtasanRecords.value,
+)
 
 async function loadData() {
   loading.value = true
@@ -146,6 +205,7 @@ async function loadData() {
 
     const recipeQuery = String(route.query.recipe || '')
     if (recipeQuery && pendingRecipes.value.some((r) => r.id === recipeQuery)) {
+      activeTab.value = 'atasan'
       openModal('recipe', recipeQuery)
       router.replace({ path: '/barang-keluar' })
     }
@@ -161,7 +221,6 @@ function openModal(mode: 'manual' | 'recipe' = 'manual', recipeId = '') {
   manualForm.tanggal = todayISO()
   manualForm.catatan = ''
   manualForm.lines = [{ item_id: items.value[0]?.id || '', jumlah: 1 }]
-  recipeForm.tanggal = todayISO()
   recipeForm.catatan = ''
   recipeForm.recipe_id = recipeId || pendingRecipes.value[0]?.id || ''
   modalOpen.value = true
@@ -192,7 +251,7 @@ async function handleSubmit() {
             items: manualForm.lines.map((l) => ({ item_id: l.item_id, jumlah: Number(l.jumlah) })),
           })
         : await api.stockOut.createBatch({
-            tanggal: recipeForm.tanggal,
+            tanggal: todayISO(),
             source: 'recipe',
             recipe_id: recipeForm.recipe_id,
             catatan: recipeForm.catatan,
@@ -208,54 +267,79 @@ async function handleSubmit() {
 }
 
 /* ---------- Edit Pending Recipe before ACC ---------- */
-function openEditRecipe(rec: RecipeRecord) {
-  editTarget.value = rec
-  editForm.order_date = rec.order_date
-  editForm.notes = rec.notes || ''
-  editForm.reason = ''
-  editForm.lines =
+function openEditRecipe(rec: RecipeRecord, fromCatat = false) {
+  returnToCatatModal.value = fromCatat
+  editRecipeTarget.value = rec
+  editRecipeForm.order_date = rec.order_date
+  editRecipeForm.notes = rec.notes || ''
+  editRecipeForm.reason = ''
+  editRecipeForm.lines =
     rec.items.length > 0
       ? rec.items.map((it) => ({ item_id: it.item_id || items.value[0]?.id || '', qty: it.qty }))
       : [{ item_id: items.value[0]?.id || '', qty: 1 }]
-  modalOpen.value = false
-  editModalOpen.value = true
+  if (fromCatat) modalOpen.value = false
+  editRecipeModalOpen.value = true
+}
+
+function closeEditRecipeModal() {
+  editRecipeModalOpen.value = false
+  if (returnToCatatModal.value) {
+    modalOpen.value = true
+  }
+  returnToCatatModal.value = false
 }
 
 function addEditLine() {
-  editForm.lines.push({ item_id: items.value[0]?.id || '', qty: 1 })
+  editRecipeForm.lines.push({ item_id: items.value[0]?.id || '', qty: 1 })
 }
 
 function removeEditLine(idx: number) {
-  if (editForm.lines.length <= 1) return
-  editForm.lines.splice(idx, 1)
+  if (editRecipeForm.lines.length <= 1) return
+  editRecipeForm.lines.splice(idx, 1)
 }
 
 async function submitEditRecipe() {
-  if (!editTarget.value) return
-  editSaving.value = true
+  if (!editRecipeTarget.value) return
+  editRecipeSaving.value = true
   try {
-    const res = await api.recipes.update(editTarget.value.id, {
-      order_date: editForm.order_date,
-      notes: editForm.notes,
-      reason: editForm.reason,
-      items: editForm.lines.map((l) => ({ item_id: l.item_id, qty: Number(l.qty) })),
+    const res = await api.recipes.update(editRecipeTarget.value.id, {
+      order_date: editRecipeForm.order_date,
+      notes: editRecipeForm.notes,
+      reason: editRecipeForm.reason,
+      items: editRecipeForm.lines.map((l) => ({ item_id: l.item_id, qty: Number(l.qty) })),
     })
-    editModalOpen.value = false
+    const shouldReopen = returnToCatatModal.value
+    editRecipeModalOpen.value = false
+    returnToCatatModal.value = false
     toast.success(`Resep ${res.recipe.recipe_code} diubah & ter-tracking di Atasan. Silakan ACC untuk memotong stok.`)
     await loadData()
+    if (shouldReopen) {
+      recipeForm.recipe_id = res.recipe.id
+      entryMode.value = 'recipe'
+      modalOpen.value = true
+    }
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal mengubah resep.')
   } finally {
-    editSaving.value = false
+    editRecipeSaving.value = false
   }
 }
 
 /* ---------- Reject (Tidak ACC) Pending Recipe ---------- */
-function openRejectRecipe(rec: RecipeRecord) {
+function openRejectRecipe(rec: RecipeRecord, fromCatat = false) {
+  returnToCatatModal.value = fromCatat
   rejectTarget.value = rec
   rejectReason.value = ''
-  modalOpen.value = false
+  if (fromCatat) modalOpen.value = false
   rejectModalOpen.value = true
+}
+
+function closeRejectModal() {
+  rejectModalOpen.value = false
+  if (returnToCatatModal.value) {
+    modalOpen.value = true
+  }
+  returnToCatatModal.value = false
 }
 
 async function submitRejectRecipe() {
@@ -265,6 +349,7 @@ async function submitRejectRecipe() {
     await api.recipes.cancel(rejectTarget.value.id, rejectReason.value)
     toast.success(`Resep ${rejectTarget.value.recipe_code} ditolak (tidak di-ACC). Stok tetap aman tidak terpotong.`)
     rejectModalOpen.value = false
+    returnToCatatModal.value = false
     rejectTarget.value = null
     await loadData()
   } catch (err) {
@@ -274,122 +359,146 @@ async function submitRejectRecipe() {
   }
 }
 
+/* ---------- CRUD Riwayat Barang Keluar (Detail / Edit / Delete) ---------- */
+function openEditRecord(rec: StockOutRecord, fromDetail = false) {
+  if (rec.source === 'po' || rec.po_id) {
+    toast.info('Barang keluar dari Pesanan / PO diubah melalui menu Pesanan / PO.')
+    return
+  }
+  returnToDetailRecord.value = fromDetail
+  if (fromDetail) detailRecord.value = null
+  editRecordTarget.value = rec
+  editRecordForm.tanggal = rec.tanggal
+  editRecordForm.jumlah = rec.jumlah
+  editRecordForm.catatan = rec.catatan || ''
+}
+
+function closeEditRecordModal() {
+  const prev = editRecordTarget.value
+  const shouldReturn = returnToDetailRecord.value
+  editRecordTarget.value = null
+  returnToDetailRecord.value = false
+  if (shouldReturn && prev) {
+    detailRecord.value = records.value.find((r) => r.id === prev.id) || prev
+  }
+}
+
+async function submitEditRecord() {
+  if (!editRecordTarget.value) return
+  editRecordSaving.value = true
+  try {
+    const res = await api.stockOut.update(editRecordTarget.value.id, {
+      tanggal: editRecordForm.tanggal,
+      jumlah: Number(editRecordForm.jumlah),
+      catatan: editRecordForm.catatan,
+    })
+    const shouldReturn = returnToDetailRecord.value
+    editRecordTarget.value = null
+    returnToDetailRecord.value = false
+    toast.success('Catatan barang keluar berhasil diperbarui dan stok disesuaikan.')
+    await loadData()
+    if (shouldReturn) detailRecord.value = res.record
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal memperbarui catatan barang keluar.')
+  } finally {
+    editRecordSaving.value = false
+  }
+}
+
+function requestDeleteRecord(rec: StockOutRecord) {
+  if (rec.source === 'po' || rec.po_id) {
+    toast.info('Barang keluar dari Pesanan / PO dihapus melalui menu Pesanan / PO.')
+    return
+  }
+  deleteRecordTarget.value = rec
+}
+
+async function confirmDeleteRecord() {
+  if (!deleteRecordTarget.value) return
+  deletingRecord.value = true
+  try {
+    await api.stockOut.delete(deleteRecordTarget.value.id)
+    toast.success('Catatan barang keluar dihapus & stok barang dikembalikan.')
+    deleteRecordTarget.value = null
+    await loadData()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal menghapus catatan barang keluar.')
+  } finally {
+    deletingRecord.value = false
+  }
+}
+
 onMounted(loadData)
 </script>
 
 <template>
   <div>
-    <!-- Antrean Resep Barang Keluar dari Atasan (Stok belum terpotong sebelum ACC!) -->
-    <section v-if="pendingRecipes.length > 0" class="section-card out-theme" style="margin-bottom: 18px">
-      <div class="section-card-head">
-        <h3 class="section-card-title">
-          <Crown :size="17" />
-          Resep Barang Keluar dari Atasan — Menunggu ACC ({{ pendingRecipes.length }})
-        </h3>
-        <span class="badge badge-danger">Stok belum terpotong — pilih ACC, Edit, atau Tolak</span>
-      </div>
-      <div class="table-wrap">
-        <table class="table">
-          <thead>
-            <tr>
-              <th>Kode Resep</th>
-              <th>Tanggal Pesan</th>
-              <th>Rincian Barang</th>
-              <th>Diajukan Oleh</th>
-              <th class="text-right">Aksi Admin</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="r in pendingRecipes" :key="r.id">
-              <td>
-                <code class="font-bold">{{ r.recipe_code }}</code>
-                <div v-if="r.is_edited" style="margin-top: 4px">
-                  <span class="badge badge-master" style="font-size: 10.5px">
-                    <History :size="10" />
-                    Diedit {{ r.edit_count }}x
-                  </span>
-                </div>
-              </td>
-              <td class="text-sm">{{ formatDateID(r.order_date) }}</td>
-              <td>
-                <div class="font-semibold text-sm">{{ r.items.length }} jenis barang</div>
-                <div class="text-xs text-muted">
-                  {{ r.items.slice(0, 2).map((x) => `${x.nama_barang} (${x.qty} ${x.satuan})`).join(', ') }}
-                  <span v-if="r.items.length > 2"> +{{ r.items.length - 2 }} lainnya</span>
-                </div>
-              </td>
-              <td class="text-xs">
-                <div class="font-bold">{{ r.created_by_name }}</div>
-                <div class="text-muted">{{ formatDateTimeID(r.created_at) }}</div>
-              </td>
-              <td class="text-right">
-                <div style="display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end">
-                  <button type="button" class="btn btn-danger btn-sm" @click="openModal('recipe', r.id)">
-                    <CheckCircle2 :size="14" />
-                    ACC Keluar
-                  </button>
-                  <button type="button" class="btn btn-amber btn-sm" @click="openEditRecipe(r)">
-                    <Pencil :size="14" />
-                    Edit
-                  </button>
-                  <button type="button" class="btn btn-danger-outline btn-sm" @click="openRejectRecipe(r)">
-                    <Ban :size="14" />
-                    Tolak
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
+    <!-- 2 Tampilan Terpisah: Barang Keluar Manual/PO vs Barang Keluar dari Atasan (Resep) -->
     <div class="toolbar">
-      <div class="toolbar-group" style="flex: 1; min-width: 240px">
-        <div class="input-icon-wrap" style="flex: 1; max-width: 320px">
-          <Search :size="16" class="input-icon-left" />
-          <input
-            v-model="search"
-            type="text"
-            class="input input-with-icon"
-            placeholder="Cari kode keluar, PO, resep, barang, PIC..."
-          />
-        </div>
-        <select v-model="sourceFilter" class="select select-sm" style="width: auto">
-          <option value="all">Semua Sumber</option>
-          <option value="manual">Manual (Di Luar PO)</option>
-          <option value="recipe">Resep Atasan</option>
-          <option value="po">Otomatis PO</option>
-        </select>
+      <div class="tabs" style="margin-bottom: 0">
+        <button type="button" class="tab-btn" :class="{ active: activeTab === 'manual' }" @click="activeTab = 'manual'">
+          <PackageMinus :size="15" />
+          Barang Keluar Manual &amp; PO ({{ manualAndPoRecords.length }})
+        </button>
+        <button type="button" class="tab-btn" :class="{ active: activeTab === 'atasan' }" @click="activeTab = 'atasan'">
+          <Crown :size="15" />
+          Barang Keluar dari Atasan
+          <span v-if="pendingRecipes.length > 0" class="tab-count-pill">{{ pendingRecipes.length }}</span>
+        </button>
       </div>
 
       <div class="toolbar-group">
         <button
           type="button"
           class="btn btn-secondary"
-          :disabled="filteredRecords.length === 0"
-          @click="downloadStockOutReportPdf(filteredRecords, settings)"
+          :disabled="currentTabRecords.length === 0"
+          @click="downloadStockOutReportPdf(currentTabRecords, settings)"
         >
           <FileDown :size="16" />
           Laporan PDF
         </button>
-        <button type="button" class="btn btn-danger" :disabled="items.length === 0" @click="openModal('manual')">
+        <button
+          type="button"
+          class="btn btn-danger"
+          :disabled="items.length === 0"
+          @click="openModal(activeTab === 'atasan' && pendingRecipes.length > 0 ? 'recipe' : 'manual')"
+        >
           <Plus :size="16" />
           Catat Barang Keluar
         </button>
       </div>
     </div>
 
-    <section class="card">
+    <div class="toolbar" style="margin-top: -6px">
+      <div class="toolbar-group" style="flex: 1; min-width: 240px">
+        <div class="input-icon-wrap" style="flex: 1; max-width: 360px">
+          <Search :size="16" class="input-icon-left" />
+          <input
+            v-model="search"
+            type="text"
+            class="input input-with-icon"
+            placeholder="Cari kode keluar, PO, resep, barang, atau PIC..."
+          />
+        </div>
+        <select v-if="activeTab === 'manual'" v-model="manualSubFilter" class="select select-sm" style="width: auto">
+          <option value="all">Manual &amp; PO</option>
+          <option value="manual">Manual (Di Luar PO)</option>
+          <option value="po">Otomatis PO</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- TAB 1: BARANG KELUAR MANUAL & PO -->
+    <section v-if="activeTab === 'manual'" class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Riwayat Barang Keluar</h2>
-          <p class="card-subtitle">Mencakup pengeluaran manual di luar PO, ACC Resep Atasan, dan otomatis dari PO</p>
+          <h2 class="card-title">Riwayat Barang Keluar Manual &amp; PO</h2>
+          <p class="card-subtitle">{{ filteredManualRecords.length }} baris pengeluaran (Manual di luar PO &amp; Otomatis PO)</p>
         </div>
       </div>
 
       <div class="table-wrap">
-        <table v-if="!loading && filteredRecords.length > 0" class="table">
+        <table v-if="!loading && filteredManualRecords.length > 0" class="table">
           <thead>
             <tr>
               <th>Kode / Ref</th>
@@ -399,43 +508,32 @@ onMounted(loadData)
               <th class="text-right">Jumlah Keluar</th>
               <th>Keterangan / Referensi</th>
               <th>PIC &amp; Jam</th>
+              <th class="text-right">Aksi</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="rec in filteredRecords" :key="rec.id">
+            <tr v-for="rec in filteredManualRecords" :key="rec.id">
               <td><code>{{ rec.batch_code || rec.po_number || '-' }}</code></td>
               <td class="text-sm">{{ formatDateID(rec.tanggal) }}</td>
               <td>
-                <span
-                  class="badge"
-                  :class="
-                    rec.source === 'po'
-                      ? 'badge-info'
-                      : rec.source === 'recipe'
-                        ? 'badge-indigo'
-                        : 'badge-neutral'
-                  "
-                >
+                <span class="badge" :class="rec.source === 'po' ? 'badge-info' : 'badge-neutral'">
                   <ShoppingBag v-if="rec.source === 'po'" :size="11" />
-                  <Crown v-else-if="rec.source === 'recipe'" :size="11" />
-                  {{
-                    rec.source === 'po'
-                      ? 'Otomatis PO'
-                      : rec.source === 'recipe'
-                        ? 'Resep Atasan'
-                        : 'Manual (Non-PO)'
-                  }}
+                  {{ rec.source === 'po' ? 'Otomatis PO' : 'Manual (Non-PO)' }}
                 </span>
               </td>
               <td>
                 <div class="item-cell">
-                  <div class="item-thumb" style="width: 36px; height: 36px">
-                    <img
-                      v-if="itemMap.get(rec.item_id)?.foto"
-                      :src="itemMap.get(rec.item_id)?.foto"
-                      :alt="rec.nama_barang"
-                    />
-                    <ImageIcon v-else :size="15" />
+                  <button
+                    v-if="getItemPhoto(rec.item_id)"
+                    type="button"
+                    class="thumb-btn thumb-sm"
+                    title="Klik perbesar foto"
+                    @click="openPhoto(rec.item_id, rec.nama_barang, rec.kode_barang, rec.ukuran)"
+                  >
+                    <img :src="getItemPhoto(rec.item_id)" :alt="rec.nama_barang" />
+                  </button>
+                  <div v-else class="thumb-empty thumb-sm">
+                    <ImageIcon :size="15" />
                   </div>
                   <div>
                     <div class="font-bold">{{ rec.nama_barang }} ({{ rec.ukuran }})</div>
@@ -459,13 +557,217 @@ onMounted(loadData)
                   <span class="pic-time">{{ formatDateTimeID(rec.created_at) }}</span>
                 </div>
               </td>
+              <td class="text-right">
+                <div style="display: inline-flex; gap: 6px">
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm btn-icon"
+                    title="Lihat detail"
+                    @click="detailRecord = rec"
+                  >
+                    <Eye :size="14" />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-outline-brand btn-sm btn-icon"
+                    :title="rec.source === 'po' ? 'Ubah lewat menu Pesanan / PO' : 'Edit barang keluar'"
+                    @click="openEditRecord(rec)"
+                  >
+                    <Pencil :size="14" />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger-outline btn-sm btn-icon"
+                    :title="rec.source === 'po' ? 'Hapus lewat menu Pesanan / PO' : 'Hapus barang keluar'"
+                    @click="requestDeleteRecord(rec)"
+                  >
+                    <Trash2 :size="14" />
+                  </button>
+                </div>
+              </td>
             </tr>
           </tbody>
         </table>
         <div v-else-if="loading" class="empty-state">Memuat riwayat barang keluar...</div>
-        <div v-else class="empty-state">Belum ada catatan barang keluar.</div>
+        <div v-else class="empty-state">Belum ada catatan barang keluar manual / PO.</div>
       </div>
     </section>
+
+    <!-- TAB 2: BARANG KELUAR DARI ATASAN (RESEP PENDING + RIWAYAT ACC) -->
+    <template v-else>
+      <section class="section-card out-theme" style="margin-bottom: 18px">
+        <div class="section-card-head">
+          <h3 class="section-card-title">
+            <Crown :size="17" />
+            Resep Barang Keluar dari Atasan — Menunggu ACC ({{ filteredPendingRecipes.length }})
+          </h3>
+          <span class="badge badge-danger">Stok belum terpotong — pilih ACC, Edit, atau Tolak</span>
+        </div>
+        <div class="table-wrap">
+          <table v-if="filteredPendingRecipes.length > 0" class="table">
+            <thead>
+              <tr>
+                <th>Kode Resep</th>
+                <th>Tanggal Pesan</th>
+                <th>Rincian Barang</th>
+                <th>Diajukan Oleh</th>
+                <th class="text-right">Aksi Admin</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in filteredPendingRecipes" :key="r.id">
+                <td>
+                  <code class="font-bold">{{ r.recipe_code }}</code>
+                  <div v-if="r.is_edited" style="margin-top: 4px">
+                    <span class="badge badge-master" style="font-size: 10.5px">
+                      <History :size="10" />
+                      Diedit {{ r.edit_count }}x
+                    </span>
+                  </div>
+                </td>
+                <td class="text-sm">{{ formatDateID(r.order_date) }}</td>
+                <td>
+                  <div style="display: flex; align-items: center; gap: 10px">
+                    <div class="thumb-stack">
+                      <template v-for="it in r.items.slice(0, 2)" :key="it.id">
+                        <button
+                          v-if="getItemPhoto(it.item_id)"
+                          type="button"
+                          class="thumb-btn thumb-sm"
+                          title="Klik perbesar foto"
+                          @click="openPhoto(it.item_id, it.nama_barang, it.kode_barang, it.ukuran)"
+                        >
+                          <img :src="getItemPhoto(it.item_id)" :alt="it.nama_barang" />
+                        </button>
+                      </template>
+                    </div>
+                    <div>
+                      <div class="font-semibold text-sm">{{ r.items.length }} jenis barang</div>
+                      <div class="text-xs text-muted">
+                        {{ r.items.slice(0, 2).map((x) => `${x.nama_barang} (${x.qty} ${x.satuan})`).join(', ') }}
+                        <span v-if="r.items.length > 2"> +{{ r.items.length - 2 }} lainnya</span>
+                      </div>
+                    </div>
+                  </div>
+                </td>
+                <td class="text-xs">
+                  <div class="font-bold">{{ r.created_by_name }}</div>
+                  <div class="text-muted">{{ formatDateTimeID(r.created_at) }}</div>
+                </td>
+                <td class="text-right">
+                  <div style="display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end">
+                    <button type="button" class="btn btn-danger btn-sm" @click="openModal('recipe', r.id)">
+                      <CheckCircle2 :size="14" />
+                      ACC Keluar
+                    </button>
+                    <button type="button" class="btn btn-amber btn-sm" @click="openEditRecipe(r)">
+                      <Pencil :size="14" />
+                      Edit
+                    </button>
+                    <button type="button" class="btn btn-danger-outline btn-sm" @click="openRejectRecipe(r)">
+                      <Ban :size="14" />
+                      Tolak
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-else class="empty-state">Tidak ada Resep Barang Keluar dari Atasan yang menunggu ACC.</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Riwayat Barang Keluar dari Resep Atasan</h2>
+            <p class="card-subtitle">{{ filteredAtasanRecords.length }} baris resep keluar yang sudah di-ACC &amp; memotong stok</p>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table v-if="!loading && filteredAtasanRecords.length > 0" class="table">
+            <thead>
+              <tr>
+                <th>Kode Resep</th>
+                <th>Tanggal ACC</th>
+                <th>Barang &amp; Ukuran</th>
+                <th class="text-right">Jumlah Keluar</th>
+                <th>Catatan</th>
+                <th>PIC &amp; Jam</th>
+                <th class="text-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="rec in filteredAtasanRecords" :key="rec.id">
+                <td><code>{{ rec.recipe_code || rec.batch_code || '-' }}</code></td>
+                <td class="text-sm">{{ formatDateID(rec.tanggal) }}</td>
+                <td>
+                  <div class="item-cell">
+                    <button
+                      v-if="getItemPhoto(rec.item_id)"
+                      type="button"
+                      class="thumb-btn thumb-sm"
+                      title="Klik perbesar foto"
+                      @click="openPhoto(rec.item_id, rec.nama_barang, rec.kode_barang, rec.ukuran)"
+                    >
+                      <img :src="getItemPhoto(rec.item_id)" :alt="rec.nama_barang" />
+                    </button>
+                    <div v-else class="thumb-empty thumb-sm">
+                      <ImageIcon :size="15" />
+                    </div>
+                    <div>
+                      <div class="font-bold">{{ rec.nama_barang }} ({{ rec.ukuran }})</div>
+                      <div class="text-xs text-muted">{{ rec.kode_barang }}</div>
+                    </div>
+                  </div>
+                </td>
+                <td class="text-right num">
+                  <span class="badge badge-danger">-{{ rec.jumlah }} {{ rec.satuan }}</span>
+                </td>
+                <td class="text-sm text-muted">{{ rec.catatan || '-' }}</td>
+                <td>
+                  <div class="pic-cell">
+                    <span class="pic-name">{{ rec.created_by_name || '-' }}</span>
+                    <span class="pic-time">{{ formatDateTimeID(rec.created_at) }}</span>
+                  </div>
+                </td>
+                <td class="text-right">
+                  <div style="display: inline-flex; gap: 6px">
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-sm btn-icon"
+                      title="Lihat detail"
+                      @click="detailRecord = rec"
+                    >
+                      <Eye :size="14" />
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-outline-brand btn-sm btn-icon"
+                      title="Edit barang keluar"
+                      @click="openEditRecord(rec)"
+                    >
+                      <Pencil :size="14" />
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-danger-outline btn-sm btn-icon"
+                      title="Hapus barang keluar"
+                      @click="requestDeleteRecord(rec)"
+                    >
+                      <Trash2 :size="14" />
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-else-if="loading" class="empty-state">Memuat riwayat resep keluar...</div>
+          <div v-else class="empty-state">Belum ada resep barang keluar dari Atasan yang diproses.</div>
+        </div>
+      </section>
+    </template>
 
     <!-- Modal 1: Catat Barang Keluar (Manual Non-PO / ACC Resep Atasan — TANPA Upload Foto) -->
     <ModalDialog
@@ -577,7 +879,7 @@ onMounted(loadData)
           </div>
         </template>
 
-        <!-- MODE 2: ACC / EDIT / TOLAK RESEP ATASAN -->
+        <!-- MODE 2: ACC / EDIT / TOLAK RESEP ATASAN (Tanggal otomatis hari input!) -->
         <template v-else>
           <div v-if="pendingRecipes.length === 0" class="alert alert-info" style="margin-bottom: 0">
             <Info :size="16" style="flex-shrink: 0" />
@@ -595,13 +897,14 @@ onMounted(loadData)
                   </option>
                 </select>
               </div>
-              <div class="form-group">
-                <label class="form-label">Tanggal Pengeluaran <span class="req">*</span></label>
-                <input v-model="recipeForm.tanggal" type="date" class="input" required />
-              </div>
-              <div class="form-group">
-                <label class="form-label">Catatan Pengeluaran</label>
-                <input v-model="recipeForm.catatan" type="text" class="input" placeholder="Opsional" />
+              <div class="form-group full">
+                <label class="form-label">Catatan Pengeluaran (opsional)</label>
+                <input
+                  v-model="recipeForm.catatan"
+                  type="text"
+                  class="input"
+                  placeholder="Opsional — tanggal keluar otomatis mengikuti waktu input ACC"
+                />
               </div>
             </div>
 
@@ -618,11 +921,11 @@ onMounted(loadData)
               >
                 <span class="text-sm font-bold">Rincian Resep {{ selectedRecipe.recipe_code }}</span>
                 <div style="display: flex; gap: 6px">
-                  <button type="button" class="btn btn-amber btn-sm" @click="openEditRecipe(selectedRecipe)">
+                  <button type="button" class="btn btn-amber btn-sm" @click="openEditRecipe(selectedRecipe, true)">
                     <Pencil :size="13" />
                     Edit Sebelum ACC
                   </button>
-                  <button type="button" class="btn btn-danger-outline btn-sm" @click="openRejectRecipe(selectedRecipe)">
+                  <button type="button" class="btn btn-danger-outline btn-sm" @click="openRejectRecipe(selectedRecipe, true)">
                     <Ban :size="13" />
                     Tolak Resep
                   </button>
@@ -642,13 +945,17 @@ onMounted(loadData)
                     <tr v-for="ri in selectedRecipe.items" :key="ri.id">
                       <td>
                         <div class="item-cell">
-                          <div class="item-thumb" style="width: 34px; height: 34px">
-                            <img
-                              v-if="ri.item_id && itemMap.get(ri.item_id)?.foto"
-                              :src="itemMap.get(ri.item_id)?.foto"
-                              :alt="ri.nama_barang"
-                            />
-                            <ImageIcon v-else :size="14" />
+                          <button
+                            v-if="getItemPhoto(ri.item_id)"
+                            type="button"
+                            class="thumb-btn thumb-sm"
+                            title="Klik perbesar foto"
+                            @click="openPhoto(ri.item_id, ri.nama_barang, ri.kode_barang, ri.ukuran)"
+                          >
+                            <img :src="getItemPhoto(ri.item_id)" :alt="ri.nama_barang" />
+                          </button>
+                          <div v-else class="thumb-empty thumb-sm">
+                            <ImageIcon :size="14" />
                           </div>
                           <div>
                             <div class="font-bold">{{ ri.nama_barang }} ({{ ri.ukuran }})</div>
@@ -659,12 +966,12 @@ onMounted(loadData)
                       <td class="text-right num font-bold text-danger">-{{ ri.qty }} {{ ri.satuan }}</td>
                       <td class="text-right num text-sm">
                         <template v-if="ri.item_id && itemMap.get(ri.item_id)">
-                          <span :class="itemMap.get(ri.item_id)!.stok < ri.qty ? 'text-danger font-bold' : ''">
-                            {{ itemMap.get(ri.item_id)!.stok }} &rarr;
+                          {{ itemMap.get(ri.item_id)!.stok }} &rarr;
+                          <strong :class="itemMap.get(ri.item_id)!.stok - ri.qty < 0 ? 'text-danger' : 'text-brand'">
                             {{ itemMap.get(ri.item_id)!.stok - ri.qty }} {{ ri.satuan }}
-                          </span>
+                          </strong>
                         </template>
-                        <span v-else class="text-danger">Barang tidak ditemukan</span>
+                        <span v-else class="text-danger">Barang tidak ada</span>
                       </td>
                     </tr>
                   </tbody>
@@ -673,7 +980,7 @@ onMounted(loadData)
 
               <div v-if="hasInsufficientRecipe" class="alert alert-danger" style="margin-top: 10px; margin-bottom: 0">
                 <AlertTriangle :size="16" style="flex-shrink: 0" />
-                <span>Stok tidak mencukupi. Anda bisa klik "Edit Sebelum ACC" untuk menyesuaikan qty atau "Tolak Resep".</span>
+                <span>Stok tidak mencukupi untuk memproses resep ini. Edit jumlah barang atau tambah stok dulu.</span>
               </div>
             </div>
           </template>
@@ -698,54 +1005,56 @@ onMounted(loadData)
             saving
               ? 'Memproses...'
               : entryMode === 'recipe'
-                ? 'ACC & Potong Stok'
+                ? 'ACC & Kurangi Stok'
                 : 'Simpan Barang Keluar'
           }}
         </button>
       </template>
     </ModalDialog>
 
-    <!-- Modal 2: Edit Resep Keluar sebelum ACC -->
+    <!-- Modal 2: Edit Resep Pending sebelum ACC -->
     <ModalDialog
-      :open="editModalOpen"
-      :title="editTarget ? `Edit Resep Keluar ${editTarget.recipe_code}` : 'Edit Resep'"
-      subtitle="Perubahan barang atau jumlah sebelum ACC otomatis ter-tracking di akun Atasan"
+      :open="editRecipeModalOpen"
+      :title="editRecipeTarget ? `Edit Resep Keluar ${editRecipeTarget.recipe_code}` : 'Edit Resep'"
+      subtitle="Perubahan barang atau jumlah sebelum ACC akan otomatis ter-tracking di akun Atasan"
       size="lg"
       :icon="Pencil"
       accent="amber"
-      @close="editModalOpen = false"
+      @close="closeEditRecipeModal"
     >
       <form id="stockout-edit-recipe-form" @submit.prevent="submitEditRecipe">
         <div class="form-grid" style="margin-bottom: 14px">
           <div class="form-group">
             <label class="form-label">Tanggal Pesan <span class="req">*</span></label>
-            <input v-model="editForm.order_date" type="date" class="input" required />
+            <input v-model="editRecipeForm.order_date" type="date" class="input" required />
           </div>
           <div class="form-group">
             <label class="form-label">Catatan Resep</label>
-            <input v-model="editForm.notes" type="text" class="input" />
+            <input v-model="editRecipeForm.notes" type="text" class="input" />
           </div>
           <div class="form-group full">
             <label class="form-label">Alasan Perubahan (terlihat di Atasan)</label>
             <input
-              v-model="editForm.reason"
+              v-model="editRecipeForm.reason"
               type="text"
               class="input"
-              placeholder="Mis. Stok gudang tersisa 4 lembar / penyesuaian kebutuhan lapangan"
+              placeholder="Mis. Penyesuaian jumlah stok keluar di lapangan"
             />
           </div>
         </div>
 
         <div class="line-items-box">
-          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px">
-            <span class="font-bold text-sm">Rincian Barang</span>
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px">
+            <span class="font-bold text-sm">Rincian Barang Resep</span>
             <button type="button" class="btn btn-outline-brand btn-sm" @click="addEditLine">
               <Plus :size="14" />
               Tambah Baris
             </button>
           </div>
-          <div v-for="(line, idx) in editForm.lines" :key="idx" class="line-item-row no-price">
+
+          <div v-for="(line, idx) in editRecipeForm.lines" :key="idx" class="line-item-row no-price">
             <div class="form-group">
+              <label v-if="idx === 0" class="form-label">Barang &amp; Ukuran *</label>
               <div class="item-select-wrap">
                 <div class="item-select-thumb">
                   <img
@@ -756,13 +1065,15 @@ onMounted(loadData)
                   <ImageIcon v-else :size="16" />
                 </div>
                 <select v-model="line.item_id" class="select select-sm" required>
+                  <option value="" disabled>-- Pilih barang --</option>
                   <option v-for="it in items" :key="it.id" :value="it.id">
-                    {{ it.kode }} — {{ it.nama }} ({{ it.ukuran }}) • Stok: {{ it.stok }}
+                    {{ it.kode }} — {{ it.nama }} ({{ it.ukuran }}) • Stok: {{ it.stok }} {{ it.satuan }}
                   </option>
                 </select>
               </div>
             </div>
             <div class="form-group">
+              <label v-if="idx === 0" class="form-label">Jumlah *</label>
               <div class="input-addon-group">
                 <input v-model.number="line.qty" type="number" min="1" step="1" class="input input-sm num" required />
                 <span class="input-addon-suffix">{{ itemMap.get(line.item_id)?.satuan || 'pcs' }}</span>
@@ -772,7 +1083,7 @@ onMounted(loadData)
               <button
                 type="button"
                 class="btn btn-danger-outline btn-icon"
-                :disabled="editForm.lines.length <= 1"
+                :disabled="editRecipeForm.lines.length <= 1"
                 @click="removeEditLine(idx)"
               >
                 <Trash2 :size="14" />
@@ -782,39 +1093,191 @@ onMounted(loadData)
         </div>
       </form>
       <template #footer>
-        <button type="button" class="btn btn-secondary" @click="editModalOpen = false">Batal</button>
-        <button type="submit" form="stockout-edit-recipe-form" class="btn btn-amber" :disabled="editSaving">
-          {{ editSaving ? 'Menyimpan...' : 'Simpan Perubahan' }}
+        <button type="button" class="btn btn-secondary" @click="closeEditRecipeModal">Batal</button>
+        <button type="submit" form="stockout-edit-recipe-form" class="btn btn-amber" :disabled="editRecipeSaving">
+          <Pencil :size="14" />
+          {{ editRecipeSaving ? 'Menyimpan...' : 'Simpan Perubahan Resep' }}
         </button>
       </template>
     </ModalDialog>
 
-    <!-- Modal 3: Tolak (Tidak ACC) Resep Keluar -->
+    <!-- Modal 3: Tolak Resep Pending -->
     <ModalDialog
       :open="rejectModalOpen"
-      :title="rejectTarget ? `Tolak Resep ${rejectTarget.recipe_code}` : 'Tolak Resep'"
-      subtitle="Stok gudang tidak akan terpotong dan penolakan tercatat di tracking Atasan"
+      :title="rejectTarget ? `Tolak Resep Keluar ${rejectTarget.recipe_code}` : 'Tolak Resep'"
+      subtitle="Resep yang ditolak tidak akan memotong stok gudang dan statusnya terlihat oleh Atasan"
       size="sm"
       :icon="Ban"
       accent="rose"
-      @close="rejectModalOpen = false"
+      @close="closeRejectModal"
     >
       <form id="stockout-reject-form" @submit.prevent="submitRejectRecipe">
         <div class="form-group" style="margin-bottom: 0">
           <label class="form-label">Alasan Penolakan (opsional)</label>
-          <textarea
+          <input
             v-model="rejectReason"
-            class="textarea"
-            placeholder="Mis. Stok tidak cukup / pengeluaran dibatalkan"
+            type="text"
+            class="input"
+            placeholder="Mis. Permintaan dibatalkan / stok tidak sesuai"
           />
         </div>
       </form>
       <template #footer>
-        <button type="button" class="btn btn-secondary" @click="rejectModalOpen = false">Batal</button>
+        <button type="button" class="btn btn-secondary" @click="closeRejectModal">Batal</button>
         <button type="submit" form="stockout-reject-form" class="btn btn-danger" :disabled="rejectSaving">
+          <Ban :size="14" />
           {{ rejectSaving ? 'Memproses...' : 'Ya, Tolak Resep' }}
         </button>
       </template>
     </ModalDialog>
+
+    <!-- Modal 4: Detail Barang Keluar (Mata / Eye) -->
+    <ModalDialog
+      :open="Boolean(detailRecord)"
+      :title="detailRecord ? `Detail Barang Keluar ${detailRecord.batch_code || detailRecord.po_number || ''}` : 'Detail Barang Keluar'"
+      :subtitle="
+        detailRecord
+          ? detailRecord.source === 'po'
+            ? 'Sumber: Otomatis Pesanan / PO'
+            : detailRecord.source === 'recipe'
+              ? 'Sumber: Resep Atasan'
+              : 'Sumber: Manual (Di Luar PO)'
+          : ''
+      "
+      size="md"
+      :icon="Eye"
+      accent="rose"
+      @close="detailRecord = null"
+    >
+      <div v-if="detailRecord" style="display: flex; flex-direction: column; gap: 14px">
+        <div style="display: flex; align-items: center; gap: 14px">
+          <button
+            v-if="getItemPhoto(detailRecord.item_id)"
+            type="button"
+            class="thumb-btn thumb-lg"
+            title="Klik perbesar foto"
+            @click="openPhoto(detailRecord.item_id, detailRecord.nama_barang, detailRecord.kode_barang, detailRecord.ukuran)"
+          >
+            <img :src="getItemPhoto(detailRecord.item_id)" :alt="detailRecord.nama_barang" />
+          </button>
+          <div v-else class="thumb-empty thumb-lg">
+            <ImageIcon :size="26" />
+          </div>
+          <div>
+            <div style="font-size: 17px; font-weight: 800">{{ detailRecord.nama_barang }} ({{ detailRecord.ukuran }})</div>
+            <div class="text-xs text-muted" style="margin-top: 4px">Kode Barang: <code>{{ detailRecord.kode_barang }}</code></div>
+            <span class="badge badge-danger" style="margin-top: 8px">-{{ detailRecord.jumlah }} {{ detailRecord.satuan }}</span>
+          </div>
+        </div>
+
+        <div class="detail-kv-grid">
+          <div class="detail-kv-box">
+            <div class="detail-kv-label">Kode / Referensi</div>
+            <div class="detail-kv-value">{{ detailRecord.batch_code || detailRecord.po_number || detailRecord.recipe_code || '-' }}</div>
+          </div>
+          <div class="detail-kv-box">
+            <div class="detail-kv-label">Tanggal Keluar</div>
+            <div class="detail-kv-value">{{ formatDateID(detailRecord.tanggal) }}</div>
+          </div>
+          <div class="detail-kv-box">
+            <div class="detail-kv-label">Dicatat Oleh (PIC)</div>
+            <div class="detail-kv-value">{{ detailRecord.created_by_name || '-' }}</div>
+          </div>
+          <div class="detail-kv-box">
+            <div class="detail-kv-label">Waktu Input</div>
+            <div class="detail-kv-value" style="font-size: 13px">{{ formatDateTimeID(detailRecord.created_at) }}</div>
+          </div>
+        </div>
+
+        <div class="detail-kv-box">
+          <div class="detail-kv-label">Keterangan</div>
+          <div style="font-size: 13.5px; color: var(--text-primary)">
+            {{
+              detailRecord.source === 'po'
+                ? `${detailRecord.po_number} • ${detailRecord.invoice_number} — Pemesan: ${detailRecord.customer_name}`
+                : detailRecord.catatan || 'Tidak ada catatan.'
+            }}
+          </div>
+        </div>
+      </div>
+
+      <template #footer>
+        <button type="button" class="btn btn-secondary" @click="detailRecord = null">Tutup</button>
+        <button
+          v-if="detailRecord && detailRecord.source !== 'po' && !detailRecord.po_id"
+          type="button"
+          class="btn btn-outline-brand"
+          @click="openEditRecord(detailRecord, true)"
+        >
+          <Pencil :size="14" />
+          Edit Data
+        </button>
+      </template>
+    </ModalDialog>
+
+    <!-- Modal 5: Edit Catatan Barang Keluar -->
+    <ModalDialog
+      :open="Boolean(editRecordTarget)"
+      :title="editRecordTarget ? `Edit Barang Keluar ${editRecordTarget.batch_code || ''}` : 'Edit Barang Keluar'"
+      subtitle="Perubahan jumlah otomatis menyesuaikan stok gudang saat ini"
+      size="sm"
+      :icon="Pencil"
+      accent="amber"
+      @close="closeEditRecordModal"
+    >
+      <form v-if="editRecordTarget" id="stockout-edit-record-form" @submit.prevent="submitEditRecord">
+        <div class="alert alert-info" style="margin-bottom: 14px">
+          <span>
+            Barang: <strong>{{ editRecordTarget.nama_barang }} ({{ editRecordTarget.ukuran }})</strong>
+          </span>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Tanggal Keluar <span class="req">*</span></label>
+          <input v-model="editRecordForm.tanggal" type="date" class="input" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Jumlah Keluar <span class="req">*</span></label>
+          <div class="input-addon-group">
+            <input v-model.number="editRecordForm.jumlah" type="number" min="1" step="1" class="input num" required />
+            <span class="input-addon-suffix">{{ editRecordTarget.satuan }}</span>
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom: 0">
+          <label class="form-label">Catatan</label>
+          <input v-model="editRecordForm.catatan" type="text" class="input" placeholder="Opsional" />
+        </div>
+      </form>
+      <template #footer>
+        <button type="button" class="btn btn-secondary" @click="closeEditRecordModal">Batal</button>
+        <button type="submit" form="stockout-edit-record-form" class="btn btn-amber" :disabled="editRecordSaving">
+          {{ editRecordSaving ? 'Menyimpan...' : 'Simpan Perubahan' }}
+        </button>
+      </template>
+    </ModalDialog>
+
+    <!-- Confirm Delete Record -->
+    <ConfirmModal
+      :open="Boolean(deleteRecordTarget)"
+      title="Hapus Catatan Barang Keluar"
+      :message="
+        deleteRecordTarget
+          ? `Hapus barang keluar '${deleteRecordTarget.nama_barang} (${deleteRecordTarget.ukuran})' sebanyak -${deleteRecordTarget.jumlah} ${deleteRecordTarget.satuan}? Stok gudang akan otomatis dikembalikan.`
+          : ''
+      "
+      confirm-text="Ya, Hapus & Kembalikan Stok"
+      variant="danger"
+      :loading="deletingRecord"
+      @confirm="confirmDeleteRecord"
+      @close="deleteRecordTarget = null"
+    />
+
+    <!-- Photo Lightbox -->
+    <PhotoLightbox
+      :open="Boolean(lightbox)"
+      :src="lightbox?.src || ''"
+      :title="lightbox?.title"
+      :subtitle="lightbox?.subtitle"
+      @close="lightbox = null"
+    />
   </div>
 </template>

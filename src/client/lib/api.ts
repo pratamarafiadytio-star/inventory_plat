@@ -151,6 +151,12 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(payload),
       }),
+    update: (id: string, payload: { tanggal?: string; jumlah?: number; catatan?: string }) =>
+      request<{ record: StockInRecord }>(`/api/stock-in/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
+    delete: (id: string) => request<{ ok: boolean }>(`/api/stock-in/${id}`, { method: 'DELETE' }),
   },
 
   stockOut: {
@@ -166,6 +172,12 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(payload),
       }),
+    update: (id: string, payload: { tanggal?: string; jumlah?: number; catatan?: string }) =>
+      request<{ record: StockOutRecord }>(`/api/stock-out/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
+    delete: (id: string) => request<{ ok: boolean }>(`/api/stock-out/${id}`, { method: 'DELETE' }),
   },
 
   pos: {
@@ -183,6 +195,16 @@ export const api = {
       initial_payment_date?: string
       initial_payment_notes?: string
     }) => request<{ po: PurchaseOrderDetail }>('/api/pos', { method: 'POST', body: JSON.stringify(payload) }),
+    update: (
+      poId: string,
+      payload: {
+        customer_name?: string
+        order_date?: string
+        notes?: string
+        items?: Array<{ id: string; qty: number; unit_price: number }>
+      },
+    ) => request<{ po: PurchaseOrderDetail }>(`/api/pos/${poId}`, { method: 'PUT', body: JSON.stringify(payload) }),
+    delete: (poId: string) => request<{ ok: boolean }>(`/api/pos/${poId}`, { method: 'DELETE' }),
     addItems: (
       poId: string,
       payload: {
@@ -216,6 +238,12 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(payload),
       }),
+    update: (id: string, payload: { tanggal?: string; stok_fisik?: number; catatan?: string }) =>
+      request<{ record: StockOpnameRecord }>(`/api/stock-opnames/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
+    delete: (id: string) => request<{ ok: boolean }>(`/api/stock-opnames/${id}`, { method: 'DELETE' }),
   },
 
   activities: {
