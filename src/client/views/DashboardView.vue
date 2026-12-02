@@ -12,11 +12,12 @@ import {
   Plus,
   ShoppingBag,
 } from 'lucide-vue-next'
-import type { DashboardSummary } from '@shared/types'
+import type { DashboardSummary, StockInRecord, StockOutRecord } from '@shared/types'
 import { api } from '@/lib/api'
 import { formatDateShortID, formatRupiah, formatTimeID } from '@/lib/format'
 import { useAuth } from '@/composables/useAuth'
 import { useToast } from '@/composables/useToast'
+import StockFlowChart from '@/components/StockFlowChart.vue'
 
 const router = useRouter()
 const { isMaster } = useAuth()
@@ -24,6 +25,8 @@ const toast = useToast()
 
 const loading = ref(true)
 const summary = ref<DashboardSummary | null>(null)
+const allStockIn = ref<StockInRecord[]>([])
+const allStockOut = ref<StockOutRecord[]>([])
 
 interface UnifiedMovement {
   id: string
@@ -77,7 +80,14 @@ const unifiedMovements = computed<UnifiedMovement[]>(() => {
 async function loadDashboard() {
   loading.value = true
   try {
-    summary.value = await api.dashboard.get()
+    const [dash, inRes, outRes] = await Promise.all([
+      api.dashboard.get(),
+      api.stockIn.list().catch(() => ({ records: [] as StockInRecord[] })),
+      api.stockOut.list().catch(() => ({ records: [] as StockOutRecord[] })),
+    ])
+    summary.value = dash
+    allStockIn.value = inRes.records
+    allStockOut.value = outRes.records
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal memuat dashboard.')
   } finally {
@@ -247,6 +257,9 @@ onMounted(loadDashboard)
           <div class="kpi-icon warning"><ShoppingBag :size="20" /></div>
         </div>
       </div>
+
+      <!-- Grafik Arus Barang Masuk & Keluar -->
+      <StockFlowChart :stock-in="allStockIn" :stock-out="allStockOut" style="margin-bottom: 18px" />
 
       <!-- Main 2-Column Layout (Image 4 Style) -->
       <div class="dash-main-grid">

@@ -768,11 +768,21 @@ export function downloadActivityLogReportPdf(logs: ActivityLogRecord[], settings
   doc.save(`laporan-riwayat-aktivitas-${new Date().toISOString().slice(0, 10)}.pdf`)
 }
 
+export type ReportSectionKey =
+  | 'stock'
+  | 'stock_in'
+  | 'stock_out'
+  | 'pos'
+  | 'opnames'
+  | 'recipes'
+  | 'activities'
+
 export function downloadAllDataReportPdf(bundle: {
   settings: AppSettings | null
   dateFrom: string
   dateTo: string
   selectedNames: string[]
+  sections?: ReportSectionKey[]
   items: Item[]
   stockIn: StockInRecord[]
   stockOut: StockOutRecord[]
@@ -781,6 +791,12 @@ export function downloadAllDataReportPdf(bundle: {
   recipes: RecipeRecord[]
   activities: ActivityLogRecord[]
 }): void {
+  const allKeys: ReportSectionKey[] = ['stock', 'stock_in', 'stock_out', 'pos', 'opnames', 'recipes', 'activities']
+  const activeSet = new Set<ReportSectionKey>(
+    bundle.sections && bundle.sections.length > 0 ? bundle.sections : allKeys,
+  )
+  const isAll = activeSet.size === allKeys.length
+
   const doc = new jsPDF({ unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable
   const storeName = bundle.settings?.store_name || 'Stokruang'
   const periodText =
@@ -794,7 +810,12 @@ export function downloadAllDataReportPdf(bundle: {
   const filterText =
     bundle.selectedNames.length === 0 ? 'Semua Nama Barang' : bundle.selectedNames.join(', ')
 
-  drawHeader(doc, bundle.settings, 'LAPORAN LENGKAP SISTEM', periodText)
+  drawHeader(
+    doc,
+    bundle.settings,
+    isAll ? 'LAPORAN LENGKAP SISTEM' : `LAPORAN TERPILIH (${activeSet.size} MODUL)`,
+    periodText,
+  )
 
   const inByItem = new Map<string, number>()
   for (const r of bundle.stockIn) inByItem.set(r.item_id, (inByItem.get(r.item_id) ?? 0) + r.jumlah)
@@ -802,190 +823,230 @@ export function downloadAllDataReportPdf(bundle: {
   for (const r of bundle.stockOut) outByItem.set(r.item_id, (outByItem.get(r.item_id) ?? 0) + r.jumlah)
 
   let y = drawReportMetaBanner(doc, periodText, filterText, [
+    { label: 'Modul Dipilih', value: `${activeSet.size} / ${allKeys.length}` },
     { label: 'Barang', value: String(bundle.items.length) },
     { label: 'Masuk / Keluar', value: `${bundle.stockIn.length} / ${bundle.stockOut.length}` },
-    { label: 'PO', value: String(bundle.pos.length) },
-    { label: 'SO / Resep', value: `${bundle.opnames.length} / ${bundle.recipes.length}` },
+    { label: 'PO / SO / Resep', value: `${bundle.pos.length} / ${bundle.opnames.length} / ${bundle.recipes.length}` },
   ])
 
-  // 1. Stok & Mutasi
-  y = drawSectionHeading(doc, y, `1. Data Barang & Mutasi Stok (${bundle.items.length} jenis)`)
-  autoTable(doc, {
-    startY: y,
-    head: [['No', 'Kode', 'Nama Barang', 'Ukuran', 'Satuan', 'Masuk', 'Keluar', 'Stok Saat Ini', 'Harga']],
-    body: bundle.items.map((it, i) => [
-      String(i + 1),
-      it.kode,
-      it.nama,
-      it.ukuran,
-      it.satuan,
-      `+${inByItem.get(it.id) ?? 0}`,
-      `-${outByItem.get(it.id) ?? 0}`,
-      `${it.stok} ${it.satuan}`,
-      formatRupiah(it.harga),
-    ]),
-    theme: 'grid',
-    headStyles: { fillColor: [10, 99, 75], fontSize: 7.8 },
-    bodyStyles: { fontSize: 7.8 },
-    columnStyles: { 5: { halign: 'right' }, 6: { halign: 'right' }, 7: { halign: 'right', fontStyle: 'bold' }, 8: { halign: 'right' } },
-  })
+  let sectionNo = 0
+  let hasPrintedAny = false
+  const nextY = () => {
+    if (!hasPrintedAny) return y
+    return (doc.lastAutoTable?.finalY ?? y) + 10
+  }
 
-  // 2. Barang Masuk
-  y = (doc.lastAutoTable?.finalY ?? y) + 10
-  y = drawSectionHeading(doc, y, `2. Barang Masuk (${bundle.stockIn.length} baris)`, [4, 120, 87])
-  if (bundle.stockIn.length > 0) {
+  // 1. Stok & Mutasi
+  if (activeSet.has('stock')) {
+    sectionNo += 1
+    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Data Barang & Mutasi Stok (${bundle.items.length} jenis)`)
+    hasPrintedAny = true
     autoTable(doc, {
       startY: y,
-      head: [['Tanggal', 'Kode/Resep', 'Sumber', 'Barang', 'Jumlah', 'PIC']],
-      body: bundle.stockIn.map((r) => [
-        formatDateID(r.tanggal),
-        r.batch_code || r.recipe_code || '-',
-        r.source === 'recipe' ? 'Resep' : 'Manual',
-        `${r.nama_barang} (${r.ukuran})`,
-        `+${r.jumlah} ${r.satuan}`,
-        r.created_by_name || '-',
+      head: [['No', 'Kode', 'Nama Barang', 'Ukuran', 'Satuan', 'Masuk', 'Keluar', 'Stok Saat Ini', 'Harga']],
+      body: bundle.items.map((it, i) => [
+        String(i + 1),
+        it.kode,
+        it.nama,
+        it.ukuran,
+        it.satuan,
+        `+${inByItem.get(it.id) ?? 0}`,
+        `-${outByItem.get(it.id) ?? 0}`,
+        `${it.stok} ${it.satuan}`,
+        formatRupiah(it.harga),
       ]),
       theme: 'grid',
-      headStyles: { fillColor: [4, 120, 87], fontSize: 7.8 },
-      bodyStyles: { fontSize: 7.6 },
-      columnStyles: { 4: { halign: 'right' } },
+      headStyles: { fillColor: [10, 99, 75], fontSize: 7.8 },
+      bodyStyles: { fontSize: 7.8 },
+      columnStyles: {
+        5: { halign: 'right' },
+        6: { halign: 'right' },
+        7: { halign: 'right', fontStyle: 'bold' },
+        8: { halign: 'right' },
+      },
     })
-  } else {
-    doc.setFontSize(8.5)
-    doc.setTextColor(120, 130, 126)
-    doc.text('Tidak ada data barang masuk pada periode ini.', 18, y + 4)
-    doc.lastAutoTable = { finalY: y + 8 }
+  }
+
+  // 2. Barang Masuk
+  if (activeSet.has('stock_in')) {
+    sectionNo += 1
+    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Barang Masuk (${bundle.stockIn.length} baris)`, [4, 120, 87])
+    hasPrintedAny = true
+    if (bundle.stockIn.length > 0) {
+      autoTable(doc, {
+        startY: y,
+        head: [['Tanggal', 'Kode/Resep', 'Sumber', 'Barang', 'Jumlah', 'PIC']],
+        body: bundle.stockIn.map((r) => [
+          formatDateID(r.tanggal),
+          r.batch_code || r.recipe_code || '-',
+          r.source === 'recipe' ? 'Resep' : 'Manual',
+          `${r.nama_barang} (${r.ukuran})`,
+          `+${r.jumlah} ${r.satuan}`,
+          r.created_by_name || '-',
+        ]),
+        theme: 'grid',
+        headStyles: { fillColor: [4, 120, 87], fontSize: 7.8 },
+        bodyStyles: { fontSize: 7.6 },
+        columnStyles: { 4: { halign: 'right' } },
+      })
+    } else {
+      doc.setFontSize(8.5)
+      doc.setTextColor(120, 130, 126)
+      doc.text('Tidak ada data barang masuk pada periode ini.', 18, y + 4)
+      doc.lastAutoTable = { finalY: y + 8 }
+    }
   }
 
   // 3. Barang Keluar
-  y = (doc.lastAutoTable?.finalY ?? y) + 10
-  y = drawSectionHeading(doc, y, `3. Barang Keluar (${bundle.stockOut.length} baris)`, [185, 28, 28])
-  if (bundle.stockOut.length > 0) {
-    autoTable(doc, {
-      startY: y,
-      head: [['Tanggal', 'Kode/Ref', 'Sumber', 'Barang', 'Jumlah', 'PIC']],
-      body: bundle.stockOut.map((r) => [
-        formatDateID(r.tanggal),
-        r.batch_code || r.po_number || r.recipe_code || '-',
-        r.source === 'po' ? 'PO' : r.source === 'recipe' ? 'Resep' : 'Manual',
-        `${r.nama_barang} (${r.ukuran})`,
-        `-${r.jumlah} ${r.satuan}`,
-        r.created_by_name || '-',
-      ]),
-      theme: 'grid',
-      headStyles: { fillColor: [185, 28, 28], fontSize: 7.8 },
-      bodyStyles: { fontSize: 7.6 },
-      columnStyles: { 4: { halign: 'right' } },
-    })
-  } else {
-    doc.setFontSize(8.5)
-    doc.setTextColor(120, 130, 126)
-    doc.text('Tidak ada data barang keluar pada periode ini.', 18, y + 4)
-    doc.lastAutoTable = { finalY: y + 8 }
+  if (activeSet.has('stock_out')) {
+    sectionNo += 1
+    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Barang Keluar (${bundle.stockOut.length} baris)`, [185, 28, 28])
+    hasPrintedAny = true
+    if (bundle.stockOut.length > 0) {
+      autoTable(doc, {
+        startY: y,
+        head: [['Tanggal', 'Kode/Ref', 'Sumber', 'Barang', 'Jumlah', 'PIC']],
+        body: bundle.stockOut.map((r) => [
+          formatDateID(r.tanggal),
+          r.batch_code || r.po_number || r.recipe_code || '-',
+          r.source === 'po' ? 'PO' : r.source === 'recipe' ? 'Resep' : 'Manual',
+          `${r.nama_barang} (${r.ukuran})`,
+          `-${r.jumlah} ${r.satuan}`,
+          r.created_by_name || '-',
+        ]),
+        theme: 'grid',
+        headStyles: { fillColor: [185, 28, 28], fontSize: 7.8 },
+        bodyStyles: { fontSize: 7.6 },
+        columnStyles: { 4: { halign: 'right' } },
+      })
+    } else {
+      doc.setFontSize(8.5)
+      doc.setTextColor(120, 130, 126)
+      doc.text('Tidak ada data barang keluar pada periode ini.', 18, y + 4)
+      doc.lastAutoTable = { finalY: y + 8 }
+    }
   }
 
   // 4. Pesanan / PO
-  y = (doc.lastAutoTable?.finalY ?? y) + 10
-  y = drawSectionHeading(doc, y, `4. Pesanan / PO & Pembayaran (${bundle.pos.length} PO)`, [217, 119, 6])
-  if (bundle.pos.length > 0) {
-    autoTable(doc, {
-      startY: y,
-      head: [['No. PO', 'Tanggal', 'Pemesan', 'Total', 'Dibayar', 'Sisa', 'Status']],
-      body: bundle.pos.map((p) => [
-        p.po_number,
-        formatDateID(p.order_date),
-        p.customer_name,
-        formatRupiah(p.total_amount),
-        formatRupiah(p.paid_amount),
-        formatRupiah(p.remaining_amount),
-        p.status,
-      ]),
-      theme: 'grid',
-      headStyles: { fillColor: [180, 83, 9], fontSize: 7.8 },
-      bodyStyles: { fontSize: 7.6 },
-      columnStyles: { 3: { halign: 'right' }, 4: { halign: 'right' }, 5: { halign: 'right' } },
-    })
-  } else {
-    doc.setFontSize(8.5)
-    doc.setTextColor(120, 130, 126)
-    doc.text('Tidak ada data PO pada periode ini.', 18, y + 4)
-    doc.lastAutoTable = { finalY: y + 8 }
+  if (activeSet.has('pos')) {
+    sectionNo += 1
+    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Pesanan / PO & Pembayaran (${bundle.pos.length} PO)`, [217, 119, 6])
+    hasPrintedAny = true
+    if (bundle.pos.length > 0) {
+      autoTable(doc, {
+        startY: y,
+        head: [['No. PO', 'Tanggal', 'Pemesan', 'Total', 'Dibayar', 'Sisa', 'Status']],
+        body: bundle.pos.map((p) => [
+          p.po_number,
+          formatDateID(p.order_date),
+          p.customer_name,
+          formatRupiah(p.total_amount),
+          formatRupiah(p.paid_amount),
+          formatRupiah(p.remaining_amount),
+          p.status,
+        ]),
+        theme: 'grid',
+        headStyles: { fillColor: [180, 83, 9], fontSize: 7.8 },
+        bodyStyles: { fontSize: 7.6 },
+        columnStyles: { 3: { halign: 'right' }, 4: { halign: 'right' }, 5: { halign: 'right' } },
+      })
+    } else {
+      doc.setFontSize(8.5)
+      doc.setTextColor(120, 130, 126)
+      doc.text('Tidak ada data PO pada periode ini.', 18, y + 4)
+      doc.lastAutoTable = { finalY: y + 8 }
+    }
   }
 
   // 5. Stock Opname
-  y = (doc.lastAutoTable?.finalY ?? y) + 10
-  y = drawSectionHeading(doc, y, `5. Stock Opname & Arsip Selisih (${bundle.opnames.length} baris)`, [15, 23, 42])
-  if (bundle.opnames.length > 0) {
-    autoTable(doc, {
-      startY: y,
-      head: [['Tanggal', 'Batch', 'Barang', 'Sistem', 'Aktual', 'Selisih', 'Catatan']],
-      body: bundle.opnames.map((o) => [
-        formatDateID(o.tanggal),
-        o.batch_code || '-',
-        `${o.nama_barang} (${o.ukuran})`,
-        `${o.stok_sistem} ${o.satuan}`,
-        `${o.stok_fisik} ${o.satuan}`,
-        `${o.selisih > 0 ? '+' : ''}${o.selisih} ${o.satuan}`,
-        o.catatan || '-',
-      ]),
-      theme: 'grid',
-      headStyles: { fillColor: [30, 41, 59], fontSize: 7.8 },
-      bodyStyles: { fontSize: 7.6 },
-      columnStyles: { 3: { halign: 'right' }, 4: { halign: 'right' }, 5: { halign: 'right' } },
-    })
-  } else {
-    doc.setFontSize(8.5)
-    doc.setTextColor(120, 130, 126)
-    doc.text('Tidak ada data stock opname pada periode ini.', 18, y + 4)
-    doc.lastAutoTable = { finalY: y + 8 }
+  if (activeSet.has('opnames')) {
+    sectionNo += 1
+    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Stock Opname & Arsip Selisih (${bundle.opnames.length} baris)`, [15, 23, 42])
+    hasPrintedAny = true
+    if (bundle.opnames.length > 0) {
+      autoTable(doc, {
+        startY: y,
+        head: [['Tanggal', 'Batch', 'Barang', 'Sistem', 'Aktual', 'Selisih', 'Catatan']],
+        body: bundle.opnames.map((o) => [
+          formatDateID(o.tanggal),
+          o.batch_code || '-',
+          `${o.nama_barang} (${o.ukuran})`,
+          `${o.stok_sistem} ${o.satuan}`,
+          `${o.stok_fisik} ${o.satuan}`,
+          `${o.selisih > 0 ? '+' : ''}${o.selisih} ${o.satuan}`,
+          o.catatan || '-',
+        ]),
+        theme: 'grid',
+        headStyles: { fillColor: [30, 41, 59], fontSize: 7.8 },
+        bodyStyles: { fontSize: 7.6 },
+        columnStyles: { 3: { halign: 'right' }, 4: { halign: 'right' }, 5: { halign: 'right' } },
+      })
+    } else {
+      doc.setFontSize(8.5)
+      doc.setTextColor(120, 130, 126)
+      doc.text('Tidak ada data stock opname pada periode ini.', 18, y + 4)
+      doc.lastAutoTable = { finalY: y + 8 }
+    }
   }
 
   // 6. Resep Atasan
-  y = (doc.lastAutoTable?.finalY ?? y) + 10
-  y = drawSectionHeading(doc, y, `6. Resep Atasan (${bundle.recipes.length} resep)`, [79, 70, 229])
-  if (bundle.recipes.length > 0) {
-    autoTable(doc, {
-      startY: y,
-      head: [['Kode', 'Jenis', 'Tgl Pesan', 'Rincian', 'Status', 'Tracking']],
-      body: bundle.recipes.map((r) => [
-        r.recipe_code,
-        r.recipe_type === 'in' ? 'Masuk' : 'Keluar',
-        formatDateID(r.order_date),
-        r.items.map((x) => `${x.nama_barang} (${x.qty} ${x.satuan})`).join(', '),
-        r.status === 'processed' ? 'Diproses' : r.status === 'cancelled' ? 'Batal' : 'Menunggu',
-        r.is_edited ? `Diubah ${r.edit_count}x` : 'Asli',
-      ]),
-      theme: 'grid',
-      headStyles: { fillColor: [79, 70, 229], fontSize: 7.8 },
-      bodyStyles: { fontSize: 7.6 },
-    })
-  } else {
-    doc.setFontSize(8.5)
-    doc.setTextColor(120, 130, 126)
-    doc.text('Tidak ada data resep atasan pada periode ini.', 18, y + 4)
-    doc.lastAutoTable = { finalY: y + 8 }
+  if (activeSet.has('recipes')) {
+    sectionNo += 1
+    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Resep Atasan (${bundle.recipes.length} resep)`, [79, 70, 229])
+    hasPrintedAny = true
+    if (bundle.recipes.length > 0) {
+      autoTable(doc, {
+        startY: y,
+        head: [['Kode', 'Jenis', 'Tgl Pesan', 'Rincian', 'Status', 'Tracking']],
+        body: bundle.recipes.map((r) => [
+          r.recipe_code,
+          r.recipe_type === 'in' ? 'Masuk' : 'Keluar',
+          formatDateID(r.order_date),
+          r.items.map((x) => `${x.nama_barang} (${x.qty} ${x.satuan})`).join(', '),
+          r.status === 'processed' ? 'Diproses' : r.status === 'cancelled' ? 'Batal' : 'Menunggu',
+          r.is_edited ? `Diubah ${r.edit_count}x` : 'Asli',
+        ]),
+        theme: 'grid',
+        headStyles: { fillColor: [79, 70, 229], fontSize: 7.8 },
+        bodyStyles: { fontSize: 7.6 },
+      })
+    } else {
+      doc.setFontSize(8.5)
+      doc.setTextColor(120, 130, 126)
+      doc.text('Tidak ada data resep atasan pada periode ini.', 18, y + 4)
+      doc.lastAutoTable = { finalY: y + 8 }
+    }
   }
 
   // 7. Riwayat Aktivitas (PIC)
-  y = (doc.lastAutoTable?.finalY ?? y) + 10
-  y = drawSectionHeading(doc, y, `7. Riwayat Aktivitas Sistem (${bundle.activities.length} catatan)`, [51, 65, 85])
-  if (bundle.activities.length > 0) {
-    autoTable(doc, {
-      startY: y,
-      head: [['Waktu', 'PIC', 'Modul', 'Ref', 'Aktivitas']],
-      body: bundle.activities.slice(0, 60).map((a) => [
-        formatDateTimeID(a.created_at),
-        `${a.actor_name} (${a.actor_role === 'master' ? 'Master' : 'Admin'})`,
-        a.module,
-        a.entity_label || '-',
-        a.description,
-      ]),
-      theme: 'grid',
-      headStyles: { fillColor: [51, 65, 85], fontSize: 7.6 },
-      bodyStyles: { fontSize: 7.4 },
-    })
+  if (activeSet.has('activities')) {
+    sectionNo += 1
+    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Riwayat Aktivitas Sistem (${bundle.activities.length} catatan)`, [51, 65, 85])
+    hasPrintedAny = true
+    if (bundle.activities.length > 0) {
+      autoTable(doc, {
+        startY: y,
+        head: [['Waktu', 'PIC', 'Modul', 'Ref', 'Aktivitas']],
+        body: bundle.activities.slice(0, 60).map((a) => [
+          formatDateTimeID(a.created_at),
+          `${a.actor_name} (${a.actor_role === 'master' ? 'Master' : 'Admin'})`,
+          a.module,
+          a.entity_label || '-',
+          a.description,
+        ]),
+        theme: 'grid',
+        headStyles: { fillColor: [51, 65, 85], fontSize: 7.6 },
+        bodyStyles: { fontSize: 7.4 },
+      })
+    } else {
+      doc.setFontSize(8.5)
+      doc.setTextColor(120, 130, 126)
+      doc.text('Tidak ada riwayat aktivitas pada periode ini.', 18, y + 4)
+      doc.lastAutoTable = { finalY: y + 8 }
+    }
   }
 
   addPageFooters(doc, storeName)
-  doc.save(`laporan-lengkap-stokruang-${new Date().toISOString().slice(0, 10)}.pdf`)
+  const filePrefix = isAll ? 'laporan-lengkap-stokruang' : 'laporan-terpilih-stokruang'
+  doc.save(`${filePrefix}-${new Date().toISOString().slice(0, 10)}.pdf`)
 }

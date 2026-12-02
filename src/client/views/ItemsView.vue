@@ -68,6 +68,11 @@ const deleting = ref(false)
 const detailItem = ref<Item | null>(null)
 const returnToDetailAfterEdit = ref(false)
 const previewItem = ref<Item | null>(null)
+const brokenImgIds = reactive<Record<string, boolean>>({})
+
+function hasValidPhoto(item: Item): boolean {
+  return Boolean(item.foto) && !brokenImgIds[item.id]
+}
 
 // PDF Filter Modal (Filter Nama Barang + Rentang Tanggal + Stok Saat Ini)
 const pdfModalOpen = ref(false)
@@ -558,16 +563,21 @@ onMounted(loadData)
                 <div class="item-cell">
                   <div
                     class="item-thumb"
-                    :class="{ clickable: Boolean(item.foto) }"
-                    @click="item.foto ? (previewItem = item) : undefined"
+                    :class="{ clickable: hasValidPhoto(item) }"
+                    @click="hasValidPhoto(item) ? (previewItem = item) : undefined"
                   >
-                    <img v-if="item.foto" :src="item.foto" :alt="item.nama" />
+                    <img
+                      v-if="hasValidPhoto(item)"
+                      :src="item.foto"
+                      :alt="item.nama"
+                      @error="brokenImgIds[item.id] = true"
+                    />
                     <ImageIcon v-else :size="18" />
                   </div>
                   <div>
                     <div class="font-bold">{{ item.nama }}</div>
                     <div class="text-xs text-muted">
-                      {{ item.foto ? 'Klik foto untuk perbesar' : 'Belum ada foto' }}
+                      {{ hasValidPhoto(item) ? 'Klik foto untuk perbesar' : 'Belum ada foto' }}
                     </div>
                   </div>
                 </div>
@@ -626,8 +636,13 @@ onMounted(loadData)
       <div v-else-if="filteredItems.length === 0" class="card empty-state">Tidak ada barang ditemukan.</div>
       <div v-else class="items-gallery-grid">
         <article v-for="item in filteredItems" :key="item.id" class="item-product-card">
-          <div class="item-product-media" @click="item.foto ? (previewItem = item) : openEdit(item)">
-            <img v-if="item.foto" :src="item.foto" :alt="item.nama" />
+          <div class="item-product-media" @click="hasValidPhoto(item) ? (previewItem = item) : openEdit(item)">
+            <img
+              v-if="hasValidPhoto(item)"
+              :src="item.foto"
+              :alt="item.nama"
+              @error="brokenImgIds[item.id] = true"
+            />
             <div v-else style="display: flex; flex-direction: column; align-items: center; gap: 6px">
               <ImageIcon :size="30" />
               <span class="text-xs">Belum ada foto</span>

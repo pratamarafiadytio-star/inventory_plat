@@ -196,6 +196,22 @@ async function handleLogout() {
       <main class="page-content">
         <slot />
       </main>
+
+      <footer class="app-footer">
+        <a
+          href="https://daysheet.id"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="footer-brand-link"
+          title="Kunjungi daysheet.id"
+        >
+          <img src="/daysheet-logo.png" alt="DaySheet.id" class="footer-brand-logo" />
+          <span class="footer-brand-sep" aria-hidden="true" />
+          <span class="footer-brand-copy">
+            &copy; {{ new Date().getFullYear() }} <strong>daysheet.id</strong> &bull; All rights reserved
+          </span>
+        </a>
+      </footer>
     </div>
 
     <div class="toast-stack">

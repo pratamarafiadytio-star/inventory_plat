@@ -1,11 +1,16 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import {
+  CheckCircle2,
   Crown,
   Image as ImageIcon,
   Layers,
+  Package,
   Plus,
+  Ruler,
   Save,
+  Scale,
+  Search,
   ShieldCheck,
   Tag,
   Trash2,
@@ -14,7 +19,6 @@ import {
   UserPlus,
   Users,
   UserX,
-  X,
 } from 'lucide-vue-next'
 import type { Item, UserProfile, UserRole } from '@shared/types'
 import { api } from '@/lib/api'
@@ -23,6 +27,7 @@ import { useAuth } from '@/composables/useAuth'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
+import PhotoLightbox from '@/components/PhotoLightbox.vue'
 
 interface ItemDraft {
   harga: number
@@ -38,6 +43,14 @@ const loading = ref(true)
 const items = ref<Item[]>([])
 const users = ref<UserProfile[]>([])
 const drafts = reactive<Record<string, ItemDraft>>({})
+const brokenFotoIds = reactive<Record<string, boolean>>({})
+const lightbox = ref<{ src: string; title: string; subtitle: string } | null>(null)
+
+// Search filters
+const itemSearch = ref('')
+const sizeFilter = ref('')
+const nameFilter = ref('')
+const unitFilter = ref('')
 
 // Store & Master Data Form
 const storeSaving = ref(false)
@@ -72,11 +85,63 @@ const deletingUser = ref(false)
 const toggleUserTarget = ref<UserProfile | null>(null)
 const togglingUser = ref(false)
 
+const filteredSizes = computed(() => {
+  const q = sizeFilter.value.trim().toLowerCase()
+  return storeForm.size_options
+    .map((val, idx) => ({ val, idx }))
+    .filter((x) => !q || x.val.toLowerCase().includes(q))
+})
+
+const filteredNames = computed(() => {
+  const q = nameFilter.value.trim().toLowerCase()
+  return storeForm.item_name_options
+    .map((val, idx) => ({ val, idx }))
+    .filter((x) => !q || x.val.toLowerCase().includes(q))
+})
+
+const filteredUnits = computed(() => {
+  const q = unitFilter.value.trim().toLowerCase()
+  return storeForm.unit_options
+    .map((val, idx) => ({ val, idx }))
+    .filter((x) => !q || x.val.toLowerCase().includes(q))
+})
+
+const filteredItems = computed(() => {
+  const q = itemSearch.value.trim().toLowerCase()
+  if (!q) return items.value
+  return items.value.filter(
+    (it) =>
+      it.nama.toLowerCase().includes(q) ||
+      it.kode.toLowerCase().includes(q) ||
+      it.ukuran.toLowerCase().includes(q) ||
+      it.satuan.toLowerCase().includes(q),
+  )
+})
+
+const activeUsersCount = computed(() => users.value.filter((u) => u.is_active !== false).length)
+const inactiveUsersCount = computed(() => users.value.filter((u) => u.is_active === false).length)
+
+function isDraftDirty(item: Item): boolean {
+  const d = drafts[item.id]
+  if (!d) return false
+  return Number(d.harga) !== item.harga || (d.foto || '') !== (item.foto || '')
+}
+
+function userInitials(name: string): string {
+  return (name || 'U')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((x) => x[0]?.toUpperCase() || '')
+    .join('')
+}
+
 async function loadAll() {
   loading.value = true
   try {
     const [itemsRes, setRes] = await Promise.all([api.items.list(), api.settings.get()])
     items.value = itemsRes.items
+    for (const k of Object.keys(brokenFotoIds)) delete brokenFotoIds[k]
     for (const it of items.value) {
       drafts[it.id] = {
         harga: it.harga,
@@ -106,7 +171,7 @@ async function loadAll() {
   }
 }
 
-/* ---------- Master Data Chips (Ukuran, Satuan, Nama Barang) — Auto-Save! ---------- */
+/* ---------- Master Data Lists (Ukuran, Satuan, Nama Barang) — Auto-Save! ---------- */
 async function addChip(target: 'size' | 'unit' | 'name') {
   const raw =
     target === 'size'
@@ -181,6 +246,7 @@ async function handlePhotoUpload(itemId: string, ev: Event) {
   try {
     const res = await api.media.upload(file)
     drafts[itemId].foto = res.url
+    delete brokenFotoIds[itemId]
     toast.success('Foto berhasil diunggah. Klik Simpan untuk menerapkan.')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal mengunggah foto.')
@@ -292,7 +358,7 @@ onMounted(loadAll)
       </button>
       <button type="button" class="tab-btn" :class="{ active: activeTab === 'items' }" @click="activeTab = 'items'">
         <Tag :size="15" />
-        Harga &amp; Upload Foto Barang
+        Harga &amp; Upload Foto Barang ({{ items.length }})
       </button>
       <button type="button" class="tab-btn" :class="{ active: activeTab === 'users' }" @click="activeTab = 'users'">
         <Users :size="15" />
@@ -303,100 +369,176 @@ onMounted(loadAll)
 
     <div v-if="loading" class="card card-body text-muted">Memuat pengaturan...</div>
 
-    <!-- TAB 1: MASTER DATA (UKURAN, NAMA BARANG, SATUAN) -->
+    <!-- TAB 1: MASTER DATA (NEAT STRUCTURED LISTS) -->
     <template v-else-if="activeTab === 'master-data'">
-      <div class="grid-3" style="margin-bottom: 18px">
-        <!-- Kategori Ukuran -->
-        <section class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">Pengaturan Ukuran</h2>
-              <p class="card-subtitle">Pilihan dropdown Ukuran di Data Barang</p>
-            </div>
+      <div class="settings-master-banner">
+        <div style="display: flex; align-items: center; gap: 10px">
+          <CheckCircle2 :size="17" class="text-brand" style="flex-shrink: 0" />
+          <div class="text-sm">
+            Setiap penambahan atau penghapusan pada daftar <strong>Ukuran</strong>, <strong>Nama Barang</strong>, dan
+            <strong>Satuan</strong> tersimpan otomatis &amp; langsung muncul di dropdown form Data Barang.
           </div>
-          <div class="card-body">
-            <form style="display: flex; gap: 8px" @submit.prevent="addChip('size')">
-              <input v-model="newSizeInput" type="text" class="input input-sm" placeholder="Mis. 2mm, 3mm, XL, 11" />
-              <button type="submit" class="btn btn-primary btn-sm">
-                <Plus :size="14" />
-                Tambah
-              </button>
-            </form>
-            <div class="chip-list">
-              <span v-for="(sz, idx) in storeForm.size_options" :key="sz" class="option-chip">
-                {{ sz }}
-                <button type="button" title="Hapus" @click="removeChip('size', idx)"><X :size="13" /></button>
-              </span>
-              <span v-if="storeForm.size_options.length === 0" class="text-xs text-muted">Belum ada kategori ukuran.</span>
-            </div>
-          </div>
-        </section>
-
-        <!-- Master Nama Barang -->
-        <section class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">Master Nama Barang</h2>
-              <p class="card-subtitle">Bisa dipilih cepat atau ketik manual saat tambah barang</p>
-            </div>
-          </div>
-          <div class="card-body">
-            <form style="display: flex; gap: 8px" @submit.prevent="addChip('name')">
-              <input v-model="newItemNameInput" type="text" class="input input-sm" placeholder="Mis. Plat Hitam, Besi Hollow" />
-              <button type="submit" class="btn btn-primary btn-sm">
-                <Plus :size="14" />
-                Tambah
-              </button>
-            </form>
-            <div class="chip-list">
-              <span v-for="(nm, idx) in storeForm.item_name_options" :key="nm" class="option-chip">
-                {{ nm }}
-                <button type="button" title="Hapus" @click="removeChip('name', idx)"><X :size="13" /></button>
-              </span>
-              <span v-if="storeForm.item_name_options.length === 0" class="text-xs text-muted">
-                Belum ada daftar nama barang. Tambahkan di atas agar muncul di pilihan cepat.
-              </span>
-            </div>
-          </div>
-        </section>
-
-        <!-- Pengaturan Satuan -->
-        <section class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">Pengaturan Satuan</h2>
-              <p class="card-subtitle">Pilihan dropdown Satuan di Data Barang</p>
-            </div>
-          </div>
-          <div class="card-body">
-            <form style="display: flex; gap: 8px" @submit.prevent="addChip('unit')">
-              <input v-model="newUnitInput" type="text" class="input input-sm" placeholder="Mis. pcs, lembar, batang, kg" />
-              <button type="submit" class="btn btn-primary btn-sm">
-                <Plus :size="14" />
-                Tambah
-              </button>
-            </form>
-            <div class="chip-list">
-              <span v-for="(u, idx) in storeForm.unit_options" :key="u" class="option-chip">
-                {{ u }}
-                <button type="button" title="Hapus" @click="removeChip('unit', idx)"><X :size="13" /></button>
-              </span>
-              <span v-if="storeForm.unit_options.length === 0" class="text-xs text-muted">Belum ada satuan.</span>
-            </div>
-          </div>
-        </section>
+        </div>
+        <span v-if="storeSaving" class="badge badge-info">Menyimpan...</span>
+        <span v-else class="badge badge-success">Auto-Save Aktif</span>
       </div>
 
-      <div style="display: flex; justify-content: flex-end">
-        <button
-          type="button"
-          class="btn btn-primary btn-lg"
-          :disabled="storeSaving"
-          @click="saveStoreAndMasterSettings('Master Data (Ukuran, Nama Barang, dan Satuan) berhasil disimpan!')"
-        >
-          <Save :size="17" />
-          {{ storeSaving ? 'Menyimpan...' : 'Simpan Pengaturan Master Data' }}
-        </button>
+      <div class="grid-3">
+        <!-- 1. Daftar Ukuran -->
+        <section class="card settings-list-card">
+          <div class="card-header">
+            <div style="display: flex; align-items: center; gap: 10px">
+              <div class="kpi-icon brand" style="width: 34px; height: 34px; border-radius: 10px">
+                <Ruler :size="16" />
+              </div>
+              <div>
+                <h2 class="card-title">Pengaturan Ukuran</h2>
+                <p class="card-subtitle">Dropdown ukuran di Data Barang</p>
+              </div>
+            </div>
+            <span class="badge badge-success num">{{ storeForm.size_options.length }}</span>
+          </div>
+
+          <div class="card-body settings-list-body">
+            <form class="settings-add-row" @submit.prevent="addChip('size')">
+              <input v-model="newSizeInput" type="text" class="input input-sm" placeholder="Tambah ukuran (mis. 2mm, XL, 11)" />
+              <button type="submit" class="btn btn-primary btn-sm" :disabled="storeSaving || !newSizeInput.trim()">
+                <Plus :size="14" />
+                Tambah
+              </button>
+            </form>
+
+            <div v-if="storeForm.size_options.length > 5" class="input-icon-wrap" style="margin-top: 8px">
+              <Search :size="13" class="input-icon-left" />
+              <input v-model="sizeFilter" type="text" class="input input-sm input-with-icon" placeholder="Cari ukuran..." />
+            </div>
+
+            <div class="settings-option-list">
+              <div v-for="(row, i) in filteredSizes" :key="row.val" class="settings-option-row">
+                <div class="settings-option-main">
+                  <span class="settings-option-num">{{ i + 1 }}</span>
+                  <span class="settings-option-label">{{ row.val }}</span>
+                </div>
+                <button
+                  type="button"
+                  class="settings-option-del"
+                  title="Hapus ukuran ini"
+                  :disabled="storeSaving"
+                  @click="removeChip('size', row.idx)"
+                >
+                  <Trash2 :size="14" />
+                </button>
+              </div>
+              <div v-if="filteredSizes.length === 0" class="settings-option-empty">
+                {{ storeForm.size_options.length === 0 ? 'Belum ada kategori ukuran.' : 'Tidak ada ukuran yang cocok.' }}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. Daftar Master Nama Barang -->
+        <section class="card settings-list-card">
+          <div class="card-header">
+            <div style="display: flex; align-items: center; gap: 10px">
+              <div class="kpi-icon info" style="width: 34px; height: 34px; border-radius: 10px">
+                <Package :size="16" />
+              </div>
+              <div>
+                <h2 class="card-title">Master Nama Barang</h2>
+                <p class="card-subtitle">Pilihan cepat saat input barang</p>
+              </div>
+            </div>
+            <span class="badge badge-info num">{{ storeForm.item_name_options.length }}</span>
+          </div>
+
+          <div class="card-body settings-list-body">
+            <form class="settings-add-row" @submit.prevent="addChip('name')">
+              <input v-model="newItemNameInput" type="text" class="input input-sm" placeholder="Tambah nama (mis. Plat Hitam)" />
+              <button type="submit" class="btn btn-primary btn-sm" :disabled="storeSaving || !newItemNameInput.trim()">
+                <Plus :size="14" />
+                Tambah
+              </button>
+            </form>
+
+            <div v-if="storeForm.item_name_options.length > 5" class="input-icon-wrap" style="margin-top: 8px">
+              <Search :size="13" class="input-icon-left" />
+              <input v-model="nameFilter" type="text" class="input input-sm input-with-icon" placeholder="Cari nama barang..." />
+            </div>
+
+            <div class="settings-option-list">
+              <div v-for="(row, i) in filteredNames" :key="row.val" class="settings-option-row">
+                <div class="settings-option-main">
+                  <span class="settings-option-num">{{ i + 1 }}</span>
+                  <span class="settings-option-label">{{ row.val }}</span>
+                </div>
+                <button
+                  type="button"
+                  class="settings-option-del"
+                  title="Hapus nama barang ini"
+                  :disabled="storeSaving"
+                  @click="removeChip('name', row.idx)"
+                >
+                  <Trash2 :size="14" />
+                </button>
+              </div>
+              <div v-if="filteredNames.length === 0" class="settings-option-empty">
+                {{ storeForm.item_name_options.length === 0 ? 'Belum ada master nama barang.' : 'Tidak ada nama barang yang cocok.' }}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. Daftar Satuan -->
+        <section class="card settings-list-card">
+          <div class="card-header">
+            <div style="display: flex; align-items: center; gap: 10px">
+              <div class="kpi-icon warning" style="width: 34px; height: 34px; border-radius: 10px">
+                <Scale :size="16" />
+              </div>
+              <div>
+                <h2 class="card-title">Pengaturan Satuan</h2>
+                <p class="card-subtitle">Dropdown satuan di seluruh form</p>
+              </div>
+            </div>
+            <span class="badge badge-warning num">{{ storeForm.unit_options.length }}</span>
+          </div>
+
+          <div class="card-body settings-list-body">
+            <form class="settings-add-row" @submit.prevent="addChip('unit')">
+              <input v-model="newUnitInput" type="text" class="input input-sm" placeholder="Tambah satuan (mis. pcs, lembar, kg)" />
+              <button type="submit" class="btn btn-primary btn-sm" :disabled="storeSaving || !newUnitInput.trim()">
+                <Plus :size="14" />
+                Tambah
+              </button>
+            </form>
+
+            <div v-if="storeForm.unit_options.length > 5" class="input-icon-wrap" style="margin-top: 8px">
+              <Search :size="13" class="input-icon-left" />
+              <input v-model="unitFilter" type="text" class="input input-sm input-with-icon" placeholder="Cari satuan..." />
+            </div>
+
+            <div class="settings-option-list">
+              <div v-for="(row, i) in filteredUnits" :key="row.val" class="settings-option-row">
+                <div class="settings-option-main">
+                  <span class="settings-option-num">{{ i + 1 }}</span>
+                  <span class="settings-option-label">{{ row.val }}</span>
+                </div>
+                <button
+                  type="button"
+                  class="settings-option-del"
+                  title="Hapus satuan ini"
+                  :disabled="storeSaving"
+                  @click="removeChip('unit', row.idx)"
+                >
+                  <Trash2 :size="14" />
+                </button>
+              </div>
+              <div v-if="filteredUnits.length === 0" class="settings-option-empty">
+                {{ storeForm.unit_options.length === 0 ? 'Belum ada satuan.' : 'Tidak ada satuan yang cocok.' }}
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
     </template>
 
@@ -404,45 +546,71 @@ onMounted(loadAll)
     <section v-else-if="activeTab === 'items'" class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Ubah Harga &amp; Upload Foto Barang</h2>
+          <h2 class="card-title">Daftar Harga &amp; Foto Barang</h2>
           <p class="card-subtitle">
-            Unggah foto langsung dari perangkat. Perubahan harga hanya berlaku untuk pesanan baru.
+            Unggah foto langsung dari perangkat dan atur harga default per barang. Perubahan harga hanya berlaku untuk pesanan baru.
           </p>
+        </div>
+        <div class="toolbar-group">
+          <div class="input-icon-wrap" style="width: 240px">
+            <Search :size="15" class="input-icon-left" />
+            <input v-model="itemSearch" type="text" class="input input-sm input-with-icon" placeholder="Cari kode, nama, ukuran..." />
+          </div>
+          <span class="badge badge-neutral">{{ filteredItems.length }} barang</span>
         </div>
       </div>
 
       <div class="table-wrap">
-        <table v-if="items.length > 0" class="table">
+        <table v-if="filteredItems.length > 0" class="table">
           <thead>
             <tr>
+              <th style="width: 44px" class="text-center">#</th>
               <th>Barang &amp; Ukuran</th>
-              <th style="width: 185px">Harga Baru (Rp)</th>
-              <th>Upload Foto Barang</th>
-              <th class="text-right" style="width: 120px">Simpan</th>
+              <th style="width: 210px">Harga Default (Rp.)</th>
+              <th>Foto Barang</th>
+              <th class="text-right" style="width: 140px">Simpan</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="item in items" :key="item.id">
+            <tr v-for="(item, idx) in filteredItems" :key="item.id">
+              <td class="text-center text-xs text-muted num">{{ idx + 1 }}</td>
               <td>
                 <div class="item-cell">
-                  <div class="item-thumb">
-                    <img v-if="drafts[item.id]?.foto" :src="drafts[item.id].foto" :alt="item.nama" />
-                    <ImageIcon v-else :size="16" />
+                  <button
+                    v-if="drafts[item.id]?.foto && !brokenFotoIds[item.id]"
+                    type="button"
+                    class="thumb-btn thumb-sm"
+                    title="Klik untuk perbesar foto"
+                    @click="lightbox = { src: drafts[item.id].foto, title: `${item.nama} (${item.ukuran})`, subtitle: item.kode }"
+                  >
+                    <img
+                      :src="drafts[item.id].foto"
+                      :alt="item.nama"
+                      @error="brokenFotoIds[item.id] = true"
+                    />
+                  </button>
+                  <div v-else class="thumb-empty thumb-sm">
+                    <ImageIcon :size="15" />
                   </div>
                   <div>
-                    <div class="font-bold">{{ item.nama }} ({{ item.ukuran }})</div>
-                    <div class="text-xs text-muted">{{ item.kode }} &bull; {{ item.satuan }}</div>
+                    <div class="font-bold">
+                      {{ item.nama }}
+                      <span class="badge badge-neutral" style="margin-left: 4px; font-size: 11px">{{ item.ukuran }}</span>
+                    </div>
+                    <div class="text-xs text-muted">
+                      <code>{{ item.kode }}</code> &bull; Satuan: <strong>{{ item.satuan }}</strong> &bull; Stok: {{ item.stok }}
+                    </div>
                   </div>
                 </div>
               </td>
               <td>
                 <div class="input-addon-wrap">
                   <span class="input-addon left">Rp.</span>
-                  <input v-model.number="drafts[item.id].harga" type="number" min="0" step="1" class="num" />
+                  <input v-model.number="drafts[item.id].harga" type="number" min="0" step="1" class="num font-semibold" />
                 </div>
               </td>
               <td>
-                <div style="display: flex; gap: 8px; align-items: center">
+                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
                   <label class="btn btn-secondary btn-sm" style="cursor: pointer">
                     <Upload :size="14" />
                     {{ drafts[item.id].foto ? 'Ganti Foto' : 'Unggah Foto' }}
@@ -456,17 +624,20 @@ onMounted(loadAll)
                   <button
                     v-if="drafts[item.id].foto"
                     type="button"
-                    class="btn btn-ghost btn-sm text-danger"
+                    class="btn btn-danger-outline btn-sm"
                     @click="drafts[item.id].foto = ''"
                   >
+                    <Trash2 :size="13" />
                     Hapus
                   </button>
+                  <span v-if="isDraftDirty(item)" class="badge badge-warning" style="font-size: 11px">Belum disimpan</span>
                 </div>
               </td>
               <td class="text-right">
                 <button
                   type="button"
-                  class="btn btn-primary btn-sm"
+                  class="btn btn-sm"
+                  :class="isDraftDirty(item) ? 'btn-primary' : 'btn-outline-brand'"
                   :disabled="drafts[item.id].saving"
                   @click="saveItemPricePhoto(item)"
                 >
@@ -477,7 +648,7 @@ onMounted(loadAll)
             </tr>
           </tbody>
         </table>
-        <div v-else class="empty-state">Belum ada data barang.</div>
+        <div v-else class="empty-state">Tidak ada barang yang sesuai pencarian.</div>
       </div>
     </section>
 
@@ -490,13 +661,19 @@ onMounted(loadAll)
             Manajemen Akun Master &amp; Administrator
           </h2>
           <p class="card-subtitle">
-            Pembuatan akun Administrator baru dikendalikan oleh akun Master (Atasan)
+            Pembuatan, aktivasi, dan penonaktifan akun Administrator dikendalikan penuh oleh Master (Atasan)
           </p>
         </div>
-        <button v-if="isMaster" type="button" class="btn btn-primary" @click="openCreateUser">
-          <UserPlus :size="16" />
-          Buat Akun Baru
-        </button>
+        <div class="toolbar-group">
+          <template v-if="isMaster && users.length > 0">
+            <span class="badge badge-success">{{ activeUsersCount }} Aktif</span>
+            <span v-if="inactiveUsersCount > 0" class="badge badge-danger">{{ inactiveUsersCount }} Nonaktif</span>
+          </template>
+          <button v-if="isMaster" type="button" class="btn btn-primary" @click="openCreateUser">
+            <UserPlus :size="16" />
+            Buat Akun Baru
+          </button>
+        </div>
       </div>
 
       <div v-if="!isMaster" class="card-body">
@@ -504,7 +681,7 @@ onMounted(loadAll)
           <Crown :size="18" style="flex-shrink: 0" />
           <div>
             Anda sedang login sebagai <strong>Administrator</strong>. Hanya akun <strong>Master (Atasan)</strong> yang
-            dapat menambah atau menghapus akun Administrator baru.
+            dapat menambah, menonaktifkan, atau menghapus akun pengguna.
           </div>
         </div>
       </div>
@@ -513,7 +690,7 @@ onMounted(loadAll)
         <table v-if="users.length > 0" class="table">
           <thead>
             <tr>
-              <th>Nama Pengguna</th>
+              <th>Pengguna</th>
               <th>Email Login</th>
               <th>Peran (Role)</th>
               <th>Status</th>
@@ -527,9 +704,22 @@ onMounted(loadAll)
               :key="u.id"
               :style="u.is_active === false ? 'background: #faf6f6; opacity: 0.78' : ''"
             >
-              <td class="font-bold">
-                {{ u.name }}
-                <span v-if="u.id === authState.user?.id" class="badge badge-info" style="margin-left: 6px">Anda</span>
+              <td>
+                <div style="display: flex; align-items: center; gap: 10px">
+                  <div
+                    class="user-avatar"
+                    :class="u.role === 'master' ? 'avatar-master' : 'avatar-admin'"
+                    style="width: 34px; height: 34px; font-size: 12px"
+                  >
+                    {{ userInitials(u.name) }}
+                  </div>
+                  <div>
+                    <div class="font-bold">
+                      {{ u.name }}
+                      <span v-if="u.id === authState.user?.id" class="badge badge-info" style="margin-left: 6px">Anda</span>
+                    </div>
+                  </div>
+                </div>
               </td>
               <td><code>{{ u.email }}</code></td>
               <td>
@@ -659,6 +849,15 @@ onMounted(loadAll)
       :loading="deletingUser"
       @confirm="confirmDeleteUser"
       @close="deleteUserTarget = null"
+    />
+
+    <!-- Lightbox Foto -->
+    <PhotoLightbox
+      :open="Boolean(lightbox)"
+      :src="lightbox?.src || ''"
+      :title="lightbox?.title || ''"
+      :subtitle="lightbox?.subtitle || ''"
+      @close="lightbox = null"
     />
   </div>
 </template>
