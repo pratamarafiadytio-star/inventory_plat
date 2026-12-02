@@ -394,10 +394,11 @@ code {
 }
 
 .page-content {
-  padding: 22px 28px 36px;
+  padding: 22px 28px 82px;
   max-width: 1440px;
   width: 100%;
   margin: 0 auto;
+  flex: 1;
 }
 
 /* ---------- Buttons (Tactile, Well-Spaced, Never Flat) ---------- */
@@ -2330,7 +2331,7 @@ code {
     padding: 10px 16px;
   }
   .page-content {
-    padding: 16px 14px 28px;
+    padding: 16px 14px 78px;
   }
   .grid-2,
   .form-grid,
@@ -2998,55 +2999,72 @@ code {
 }
 
 /* =========================================================
-   Global Footer — DaySheet.id Transparent Logo & Copyright
+   Global Fixed Footer — DaySheet.id Transparent Logo & Copyright
    ========================================================= */
 .app-footer {
-  margin-top: auto;
-  padding: 18px 28px 22px;
+  position: fixed;
+  bottom: 0;
+  left: var(--sidebar-width);
+  right: 0;
+  z-index: 24;
+  padding: 9px 24px;
+  background: rgba(245, 244, 239, 0.92);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -4px 16px rgba(17, 34, 28, 0.04);
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
+@media (max-width: 860px) {
+  .app-footer {
+    left: 0;
+    padding: 8px 14px;
+  }
+}
+
 .footer-brand-link {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 22px;
-  border-top: 1px solid #dfe3dc;
+  gap: 11px;
+  padding: 3px 14px;
+  border-radius: 99px;
   text-decoration: none;
   color: var(--text-muted);
-  transition: transform 0.18s ease, color 0.18s ease, opacity 0.18s ease;
+  transition: transform 0.16s ease, color 0.16s ease, background 0.16s ease;
 }
 
 .footer-brand-link:hover {
   color: var(--brand);
+  background: rgba(13, 148, 136, 0.06);
   transform: translateY(-1px);
 }
 
 .footer-brand-logo {
-  height: 24px;
+  height: 22px;
   width: auto;
   display: block;
   object-fit: contain;
   background: transparent;
-  transition: transform 0.18s ease, filter 0.18s ease;
+  transition: transform 0.16s ease, filter 0.16s ease;
 }
 
 .footer-brand-link:hover .footer-brand-logo {
   transform: scale(1.05);
-  filter: drop-shadow(0 2px 6px rgba(13, 148, 136, 0.22));
+  filter: drop-shadow(0 2px 6px rgba(13, 148, 136, 0.24));
 }
 
 .footer-brand-sep {
   width: 1px;
-  height: 18px;
-  background: #d5dcd7;
+  height: 16px;
+  background: #d2dad5;
   flex-shrink: 0;
 }
 
 .footer-brand-copy {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   letter-spacing: 0.01em;
 }
@@ -3058,4 +3076,112 @@ code {
 
 .footer-brand-link:hover .footer-brand-copy strong {
   color: #0d9488;
+}
+
+.toast-stack {
+  bottom: 60px !important;
+}
+
+/* =========================================================
+   Reusable Pagination Bar
+   ========================================================= */
+.pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 18px;
+  border-top: 1px solid #eef0ec;
+  background: #fbfcfa;
+  border-bottom-left-radius: inherit;
+  border-bottom-right-radius: inherit;
+}
+
+.pagination-bar-standalone {
+  margin-top: 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: #ffffff;
+}
+
+.pagination-info {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.pagination-info strong {
+  color: var(--text-primary);
+}
+
+.pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pagination-size-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pagination-size-select {
+  width: auto !important;
+  min-width: 66px;
+  padding-top: 4px !important;
+  padding-bottom: 4px !important;
+  height: 32px;
+}
+
+.pagination-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.page-btn {
+  min-width: 32px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid #dce2de;
+  background: #ffffff;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  box-shadow: 0 1px 2px rgba(15, 29, 24, 0.04);
+}
+
+.page-btn:hover:not(:disabled) {
+  border-color: var(--brand-border);
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.page-btn.active {
+  background: linear-gradient(135deg, #0a634b 0%, #0d7a5d 100%);
+  border-color: #08513d;
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 2px 7px rgba(10, 99, 75, 0.25);
+}
+
+.page-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.page-ellipsis {
+  padding: 0 4px;
+  color: var(--text-muted);
+  font-size: 13px;
+  user-select: none;
 }

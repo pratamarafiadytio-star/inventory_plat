@@ -26,6 +26,7 @@ import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
+import PaginationBar from '@/components/PaginationBar.vue'
 
 const toast = useToast()
 
@@ -181,6 +182,16 @@ const filteredItems = computed(() => {
       it.satuan.toLowerCase().includes(q)
     )
   })
+})
+
+const currentPage = ref(1)
+const pageSize = ref(10)
+const paginatedItems = computed(() => {
+  const start = (currentPage.value - 1) * pageSize.value
+  return filteredItems.value.slice(start, start + pageSize.value)
+})
+watch([search, onlyLowStock], () => {
+  currentPage.value = 1
 })
 
 async function loadData() {
@@ -558,7 +569,7 @@ onMounted(loadData)
             </tr>
           </thead>
           <tbody>
-            <tr v-for="item in filteredItems" :key="item.id">
+            <tr v-for="item in paginatedItems" :key="item.id">
               <td>
                 <div class="item-cell">
                   <div
@@ -628,14 +639,22 @@ onMounted(loadData)
         <div v-else-if="loading" class="empty-state">Memuat data barang...</div>
         <div v-else class="empty-state">Belum ada barang ditemukan. Klik "Tambah Barang" untuk memulai.</div>
       </div>
+      <PaginationBar
+        v-if="!loading && filteredItems.length > 0"
+        v-model:page="currentPage"
+        v-model:page-size="pageSize"
+        :total="filteredItems.length"
+        item-label="barang"
+      />
     </div>
 
     <!-- Gallery Photo View (by Item Name) -->
     <div v-else>
       <div v-if="loading" class="card card-body text-muted">Memuat katalog barang...</div>
       <div v-else-if="filteredItems.length === 0" class="card empty-state">Tidak ada barang ditemukan.</div>
-      <div v-else class="items-gallery-grid">
-        <article v-for="item in filteredItems" :key="item.id" class="item-product-card">
+      <template v-else>
+        <div class="items-gallery-grid">
+          <article v-for="item in paginatedItems" :key="item.id" class="item-product-card">
           <div class="item-product-media" @click="hasValidPhoto(item) ? (previewItem = item) : openEdit(item)">
             <img
               v-if="hasValidPhoto(item)"
@@ -689,7 +708,15 @@ onMounted(loadData)
             </div>
           </div>
         </article>
-      </div>
+        </div>
+        <PaginationBar
+          v-model:page="currentPage"
+          v-model:page-size="pageSize"
+          :total="filteredItems.length"
+          item-label="barang"
+          class="pagination-bar-standalone"
+        />
+      </template>
     </div>
 
     <!-- Create / Edit Item Modal (Compact Photo Strip + Dynamic Units from Settings) -->

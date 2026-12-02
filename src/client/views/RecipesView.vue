@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   AlertCircle,
   ArrowDownToLine,
@@ -25,6 +25,7 @@ import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
+import PaginationBar from '@/components/PaginationBar.vue'
 
 interface RecipeLineDraft {
   item_id: string
@@ -138,6 +139,16 @@ const filteredRecipes = computed(() => {
       r.items.some((it) => it.nama_barang.toLowerCase().includes(q) || it.kode_barang.toLowerCase().includes(q))
     )
   })
+})
+
+const currentPage = ref(1)
+const pageSize = ref(10)
+const paginatedRecipes = computed(() => {
+  const start = (currentPage.value - 1) * pageSize.value
+  return filteredRecipes.value.slice(start, start + pageSize.value)
+})
+watch([search, typeFilter, statusFilter, onlyEdited], () => {
+  currentPage.value = 1
 })
 
 async function loadAll() {
@@ -426,7 +437,7 @@ onMounted(loadAll)
           </thead>
           <tbody>
             <tr
-              v-for="r in filteredRecipes"
+              v-for="r in paginatedRecipes"
               :key="r.id"
               :style="r.is_edited ? 'background: #fffdf5' : ''"
             >
@@ -515,6 +526,13 @@ onMounted(loadAll)
           {{ onlyEdited ? 'Belum ada resep yang mengalami perubahan.' : 'Belum ada resep atasan ditemukan.' }}
         </div>
       </div>
+      <PaginationBar
+        v-if="!loading && filteredRecipes.length > 0"
+        v-model:page="currentPage"
+        v-model:page-size="pageSize"
+        :total="filteredRecipes.length"
+        item-label="resep"
+      />
     </div>
 
     <!-- Modal 1: Buat Resep Atasan (Master Only) -->

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   ClipboardList,
   CreditCard,
@@ -30,6 +30,7 @@ import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
+import PaginationBar from '@/components/PaginationBar.vue'
 
 interface OrderLineDraft {
   item_id: string
@@ -115,6 +116,15 @@ const deletingPo = ref(false)
 // Photo Lightbox & PDF loading
 const lightbox = ref<{ src: string; title: string; subtitle: string } | null>(null)
 const downloadingInvoiceId = ref<string | null>(null)
+const brokenPhotoUrls = reactive<Record<string, boolean>>({})
+
+function markBrokenPhoto(url: string) {
+  if (url) brokenPhotoUrls[url] = true
+}
+
+function isUsablePhoto(url: string): boolean {
+  return Boolean(url) && !brokenPhotoUrls[url]
+}
 
 const itemMap = computed(() => new Map(items.value.map((i) => [i.id, i])))
 const itemByCodeSizeMap = computed(
@@ -162,6 +172,16 @@ const filteredPos = computed(() => {
       p.notes.toLowerCase().includes(q)
     )
   })
+})
+
+const currentPage = ref(1)
+const pageSize = ref(10)
+const paginatedPos = computed(() => {
+  const start = (currentPage.value - 1) * pageSize.value
+  return filteredPos.value.slice(start, start + pageSize.value)
+})
+watch([search, statusFilter], () => {
+  currentPage.value = 1
 })
 
 const createEstimatedTotal = computed(() =>
@@ -576,19 +596,19 @@ onMounted(loadAll)
             </tr>
           </thead>
           <tbody>
-            <tr v-for="po in filteredPos" :key="po.id">
+            <tr v-for="po in paginatedPos" :key="po.id">
               <td><code>{{ po.po_number }}</code></td>
               <td>
                 <div v-if="getPoPreviewItems(po).length > 0" class="thumb-stack">
                   <template v-for="it in getPoPreviewItems(po).slice(0, 3)" :key="it.id">
                     <button
-                      v-if="it.foto"
+                      v-if="isUsablePhoto(it.foto)"
                       type="button"
                       class="thumb-btn thumb-sm"
                       :title="`Lihat foto ${it.nama} (${it.ukuran})`"
                       @click="openPhotoLightbox(it.foto, `${it.nama} (${it.ukuran})`, `${po.po_number} • ${it.kode}`)"
                     >
-                      <img :src="it.foto" :alt="it.nama" />
+                      <img :src="it.foto" :alt="it.nama" @error="markBrokenPhoto(it.foto)" />
                     </button>
                     <div v-else class="thumb-empty thumb-sm" :title="`${it.nama} (${it.ukuran}) — belum ada foto`">
                       <ImageIcon :size="14" />
@@ -665,6 +685,13 @@ onMounted(loadAll)
         <div v-else-if="loading" class="empty-state">Memuat daftar pesanan / PO...</div>
         <div v-else class="empty-state">Belum ada pesanan / PO tercatat. Klik "Buat Pesanan Baru (PO)".</div>
       </div>
+      <PaginationBar
+        v-if="!loading && filteredPos.length > 0"
+        v-model:page="currentPage"
+        v-model:page-size="pageSize"
+        :total="filteredPos.length"
+        item-label="pesanan PO"
+      />
     </div>
 
     <!-- MODAL 1: BUAT PESANAN BARU (PO) — Matching Image 2 with Clear Order vs Payment Separation -->

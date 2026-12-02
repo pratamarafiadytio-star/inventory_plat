@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   Archive,
   CheckCircle2,
@@ -23,6 +23,7 @@ import { useToast } from '@/composables/useToast'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
+import PaginationBar from '@/components/PaginationBar.vue'
 
 interface OpnameDraftRow {
   stok_fisik: number
@@ -244,6 +245,34 @@ const filteredAllRecords = computed(() => {
   })
 })
 
+const inputPage = ref(1)
+const inputPageSize = ref(20)
+const archivePage = ref(1)
+const archivePageSize = ref(10)
+const historyPage = ref(1)
+const historyPageSize = ref(10)
+
+const paginatedInputItems = computed(() => {
+  const start = (inputPage.value - 1) * inputPageSize.value
+  return filteredInputItems.value.slice(start, start + inputPageSize.value)
+})
+const paginatedArchiveRecords = computed(() => {
+  const start = (archivePage.value - 1) * archivePageSize.value
+  return archiveRecords.value.slice(start, start + archivePageSize.value)
+})
+const paginatedAllRecords = computed(() => {
+  const start = (historyPage.value - 1) * historyPageSize.value
+  return filteredAllRecords.value.slice(start, start + historyPageSize.value)
+})
+
+watch(inputSearch, () => {
+  inputPage.value = 1
+})
+watch([historySearch, historyDateFrom, historyDateTo, archiveFilter], () => {
+  archivePage.value = 1
+  historyPage.value = 1
+})
+
 function rowDiff(item: Item): number {
   const d = drafts[item.id]
   if (!d) return 0
@@ -391,7 +420,7 @@ onMounted(loadData)
             </thead>
             <tbody>
               <tr
-                v-for="item in filteredInputItems"
+                v-for="item in paginatedInputItems"
                 :key="item.id"
                 :style="
                   rowDiff(item) > 0
@@ -466,6 +495,13 @@ onMounted(loadData)
           <div v-else-if="loading" class="empty-state">Memuat daftar barang...</div>
           <div v-else class="empty-state">Belum ada barang di sistem. Tambahkan barang di menu Data Barang terlebih dahulu.</div>
         </div>
+        <PaginationBar
+          v-if="!loading && filteredInputItems.length > 0"
+          v-model:page="inputPage"
+          v-model:page-size="inputPageSize"
+          :total="filteredInputItems.length"
+          item-label="barang"
+        />
       </section>
     </template>
 
@@ -519,7 +555,7 @@ onMounted(loadData)
             </tr>
           </thead>
           <tbody>
-            <tr v-for="rec in archiveRecords" :key="rec.id">
+            <tr v-for="rec in paginatedArchiveRecords" :key="rec.id">
               <td><code>{{ rec.batch_code || '-' }}</code></td>
               <td class="text-sm">{{ formatDateID(rec.tanggal) }}</td>
               <td>
@@ -592,6 +628,13 @@ onMounted(loadData)
         </table>
         <div v-else class="empty-state">Belum ada arsip barang surplus, kurang, atau catatan stock opname.</div>
       </div>
+      <PaginationBar
+        v-if="!loading && archiveRecords.length > 0"
+        v-model:page="archivePage"
+        v-model:page-size="archivePageSize"
+        :total="archiveRecords.length"
+        item-label="baris arsip"
+      />
     </section>
 
     <!-- TAB 3: SEMUA RIWAYAT SO -->
@@ -640,7 +683,7 @@ onMounted(loadData)
             </tr>
           </thead>
           <tbody>
-            <tr v-for="rec in filteredAllRecords" :key="rec.id">
+            <tr v-for="rec in paginatedAllRecords" :key="rec.id">
               <td><code>{{ rec.batch_code || '-' }}</code></td>
               <td class="text-sm">{{ formatDateID(rec.tanggal) }}</td>
               <td>
@@ -713,6 +756,13 @@ onMounted(loadData)
         </table>
         <div v-else class="empty-state">Belum ada riwayat stock opname.</div>
       </div>
+      <PaginationBar
+        v-if="!loading && filteredAllRecords.length > 0"
+        v-model:page="historyPage"
+        v-model:page-size="historyPageSize"
+        :total="filteredAllRecords.length"
+        item-label="riwayat SO"
+      />
     </section>
 
     <!-- Konfirmasi Simpan Batch SO -->

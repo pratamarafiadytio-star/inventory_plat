@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   CheckCircle2,
   Crown,
@@ -28,6 +28,7 @@ import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
+import PaginationBar from '@/components/PaginationBar.vue'
 
 interface ItemDraft {
   harga: number
@@ -120,6 +121,24 @@ const filteredItems = computed(() => {
 
 const activeUsersCount = computed(() => users.value.filter((u) => u.is_active !== false).length)
 const inactiveUsersCount = computed(() => users.value.filter((u) => u.is_active === false).length)
+
+const itemsPage = ref(1)
+const itemsPageSize = ref(10)
+const usersPage = ref(1)
+const usersPageSize = ref(10)
+
+const paginatedItems = computed(() => {
+  const start = (itemsPage.value - 1) * itemsPageSize.value
+  return filteredItems.value.slice(start, start + itemsPageSize.value)
+})
+const paginatedUsers = computed(() => {
+  const start = (usersPage.value - 1) * usersPageSize.value
+  return users.value.slice(start, start + usersPageSize.value)
+})
+
+watch(itemSearch, () => {
+  itemsPage.value = 1
+})
 
 function isDraftDirty(item: Item): boolean {
   const d = drafts[item.id]
@@ -572,8 +591,8 @@ onMounted(loadAll)
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(item, idx) in filteredItems" :key="item.id">
-              <td class="text-center text-xs text-muted num">{{ idx + 1 }}</td>
+            <tr v-for="(item, idx) in paginatedItems" :key="item.id">
+              <td class="text-center text-xs text-muted num">{{ (itemsPage - 1) * itemsPageSize + idx + 1 }}</td>
               <td>
                 <div class="item-cell">
                   <button
@@ -650,6 +669,13 @@ onMounted(loadAll)
         </table>
         <div v-else class="empty-state">Tidak ada barang yang sesuai pencarian.</div>
       </div>
+      <PaginationBar
+        v-if="filteredItems.length > 0"
+        v-model:page="itemsPage"
+        v-model:page-size="itemsPageSize"
+        :total="filteredItems.length"
+        item-label="barang"
+      />
     </section>
 
     <!-- TAB 3: MANAJEMEN AKUN (KHUSUS MASTER / ATASAN) -->
@@ -700,7 +726,7 @@ onMounted(loadAll)
           </thead>
           <tbody>
             <tr
-              v-for="u in users"
+              v-for="u in paginatedUsers"
               :key="u.id"
               :style="u.is_active === false ? 'background: #faf6f6; opacity: 0.78' : ''"
             >
@@ -765,6 +791,13 @@ onMounted(loadAll)
         </table>
         <div v-else class="empty-state">Belum ada daftar akun.</div>
       </div>
+      <PaginationBar
+        v-if="isMaster && users.length > 0"
+        v-model:page="usersPage"
+        v-model:page-size="usersPageSize"
+        :total="users.length"
+        item-label="akun"
+      />
     </section>
 
     <!-- Modal Buat Akun Baru (Master Only) -->

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   AlertTriangle,
@@ -28,6 +28,7 @@ import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
+import PaginationBar from '@/components/PaginationBar.vue'
 
 interface StockOutLineDraft {
   item_id: string
@@ -171,6 +172,26 @@ const filteredManualRecords = computed(() => {
 const filteredAtasanRecords = computed(() => {
   const q = search.value.trim().toLowerCase()
   return atasanRecords.value.filter((r) => matchesSearch(r, q))
+})
+
+const manualPage = ref(1)
+const manualPageSize = ref(10)
+const atasanPage = ref(1)
+const atasanPageSize = ref(10)
+
+const paginatedManualRecords = computed(() => {
+  const start = (manualPage.value - 1) * manualPageSize.value
+  return filteredManualRecords.value.slice(start, start + manualPageSize.value)
+})
+
+const paginatedAtasanRecords = computed(() => {
+  const start = (atasanPage.value - 1) * atasanPageSize.value
+  return filteredAtasanRecords.value.slice(start, start + atasanPageSize.value)
+})
+
+watch([search, manualSubFilter], () => {
+  manualPage.value = 1
+  atasanPage.value = 1
 })
 
 const filteredPendingRecipes = computed(() => {
@@ -512,7 +533,7 @@ onMounted(loadData)
             </tr>
           </thead>
           <tbody>
-            <tr v-for="rec in filteredManualRecords" :key="rec.id">
+            <tr v-for="rec in paginatedManualRecords" :key="rec.id">
               <td><code>{{ rec.batch_code || rec.po_number || '-' }}</code></td>
               <td class="text-sm">{{ formatDateID(rec.tanggal) }}</td>
               <td>
@@ -591,6 +612,13 @@ onMounted(loadData)
         <div v-else-if="loading" class="empty-state">Memuat riwayat barang keluar...</div>
         <div v-else class="empty-state">Belum ada catatan barang keluar manual / PO.</div>
       </div>
+      <PaginationBar
+        v-if="!loading && filteredManualRecords.length > 0"
+        v-model:page="manualPage"
+        v-model:page-size="manualPageSize"
+        :total="filteredManualRecords.length"
+        item-label="transaksi"
+      />
     </section>
 
     <!-- TAB 2: BARANG KELUAR DARI ATASAN (RESEP PENDING + RIWAYAT ACC) -->
@@ -699,7 +727,7 @@ onMounted(loadData)
               </tr>
             </thead>
             <tbody>
-              <tr v-for="rec in filteredAtasanRecords" :key="rec.id">
+              <tr v-for="rec in paginatedAtasanRecords" :key="rec.id">
                 <td><code>{{ rec.recipe_code || rec.batch_code || '-' }}</code></td>
                 <td class="text-sm">{{ formatDateID(rec.tanggal) }}</td>
                 <td>
@@ -766,6 +794,13 @@ onMounted(loadData)
           <div v-else-if="loading" class="empty-state">Memuat riwayat resep keluar...</div>
           <div v-else class="empty-state">Belum ada resep barang keluar dari Atasan yang diproses.</div>
         </div>
+        <PaginationBar
+          v-if="!loading && filteredAtasanRecords.length > 0"
+          v-model:page="atasanPage"
+          v-model:page-size="atasanPageSize"
+          :total="filteredAtasanRecords.length"
+          item-label="transaksi resep"
+        />
       </section>
     </template>
 

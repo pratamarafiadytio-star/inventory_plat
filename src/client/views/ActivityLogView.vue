@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Crown, History, RefreshCw, Search, ShieldCheck } from 'lucide-vue-next'
 import type { ActivityLogRecord } from '@shared/types'
 import { api } from '@/lib/api'
 import { formatDateTimeID, roleLabel } from '@/lib/format'
 import { useToast } from '@/composables/useToast'
+import PaginationBar from '@/components/PaginationBar.vue'
 
 const toast = useToast()
 
@@ -34,6 +35,16 @@ const filteredLogs = computed(() => {
       l.module.toLowerCase().includes(q)
     )
   })
+})
+
+const currentPage = ref(1)
+const pageSize = ref(15)
+const paginatedLogs = computed(() => {
+  const start = (currentPage.value - 1) * pageSize.value
+  return filteredLogs.value.slice(start, start + pageSize.value)
+})
+watch([search, moduleFilter, roleFilter], () => {
+  currentPage.value = 1
 })
 
 function moduleBadge(mod: string) {
@@ -115,7 +126,7 @@ onMounted(loadLogs)
             </tr>
           </thead>
           <tbody>
-            <tr v-for="log in filteredLogs" :key="log.id">
+            <tr v-for="log in paginatedLogs" :key="log.id">
               <td class="text-sm num font-semibold" style="white-space: nowrap">
                 {{ formatDateTimeID(log.created_at) }}
               </td>
@@ -146,6 +157,14 @@ onMounted(loadLogs)
           Belum ada catatan riwayat aktivitas. Setiap transaksi, perubahan barang, PO, SO, dan resep akan otomatis tercatat di sini.
         </div>
       </div>
+      <PaginationBar
+        v-if="!loading && filteredLogs.length > 0"
+        v-model:page="currentPage"
+        v-model:page-size="pageSize"
+        :page-sizes="[15, 25, 50, 100]"
+        :total="filteredLogs.length"
+        item-label="aktivitas"
+      />
     </section>
   </div>
 </template>
