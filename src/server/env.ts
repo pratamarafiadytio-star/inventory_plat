@@ -1,3 +1,5 @@
+import type { UserRole } from '@shared/types'
+
 export interface Bindings {
   SUPABASE_URL: string
   SUPABASE_SERVICE_ROLE_KEY: string
@@ -10,8 +12,12 @@ export interface AuthUser {
   sub: string
   email: string
   name: string
-  role: string
+  role: UserRole
   exp?: number
+}
+
+export function normalizeRole(role?: string | null): UserRole {
+  return role === 'master' ? 'master' : 'administrator'
 }
 
 export function isSupabaseConfigured(env: Bindings): boolean {

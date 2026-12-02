@@ -1,21 +1,29 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import bcrypt from 'bcryptjs'
 import type {
+  ActivityLogRecord,
   AppSettings,
   DashboardSummary,
   Item,
+  OpnameDiffStatus,
   PaymentStatus,
   POInvoiceSummary,
   POItemRecord,
   POPaymentRecord,
   PurchaseOrderDetail,
   PurchaseOrderSummary,
+  RecipeEditEntry,
+  RecipeItemRecord,
+  RecipeRecord,
+  RecipeType,
+  SizeCategoryGroup,
   StockInRecord,
   StockOpnameRecord,
   StockOutRecord,
   UserProfile,
+  UserRole,
 } from '@shared/types'
-import { isSupabaseConfigured, type Bindings } from './env'
+import { isSupabaseConfigured, normalizeRole, type AuthUser, type Bindings } from './env'
 
 export class AppError extends Error {
   status: number
@@ -48,18 +56,36 @@ export interface UpdateItemInput {
   foto?: string
 }
 
-export interface CreateStockInInput {
-  tanggal: string
-  item_id: string
-  jumlah: number
-  catatan?: string
+export interface CreateRecipeInput {
+  recipe_type: RecipeType
+  recipe_code?: string
+  order_date: string
+  notes?: string
+  items: Array<{ item_id: string; qty: number }>
 }
 
-export interface CreateStockOutInput {
+export interface UpdateRecipeInput {
+  order_date: string
+  notes?: string
+  reason?: string
+  items: Array<{ item_id: string; qty: number }>
+}
+
+export interface CreateStockInBatchInput {
   tanggal: string
-  item_id: string
-  jumlah: number
+  source: 'manual' | 'recipe'
+  recipe_id?: string
   catatan?: string
+  foto?: string
+  items?: Array<{ item_id: string; jumlah: number }>
+}
+
+export interface CreateStockOutBatchInput {
+  tanggal: string
+  source: 'manual' | 'recipe'
+  recipe_id?: string
+  catatan?: string
+  items?: Array<{ item_id: string; jumlah: number }>
 }
 
 export interface CreatePOInput {
@@ -88,11 +114,9 @@ export interface CreatePOPaymentInput {
   notes?: string
 }
 
-export interface CreateStockOpnameInput {
+export interface CreateStockOpnameBatchInput {
   tanggal: string
-  item_id: string
-  stok_fisik: number
-  catatan?: string
+  items: Array<{ item_id: string; stok_fisik: number; catatan?: string }>
 }
 
 export interface UpdateSettingsInput {
@@ -102,39 +126,137 @@ export interface UpdateSettingsInput {
   low_stock_threshold: number
   latitude: number | null
   longitude: number | null
+  size_options?: string[]
+  size_categories?: SizeCategoryGroup[]
+  unit_options?: string[]
+  item_name_options?: string[]
+  item_name_photos?: Record<string, string>
+}
+
+export interface ActivityActor {
+  id: string
+  name: string
+  email: string
+  role: UserRole
+}
+
+export interface LogActivityInput {
+  action: string
+  module: string
+  entity_id?: string | null
+  entity_label?: string
+  description: string
+  actor: ActivityActor
 }
 
 export interface InventoryStore {
   readonly mode: 'supabase' | 'local-demo'
   findUserByEmail(email: string): Promise<UserRow | null>
   findUserById(id: string): Promise<UserProfile | null>
-  createUser(input: { email: string; name: string; password_hash: string; role?: string }): Promise<UserProfile>
-  ensureDefaultAdmin(): Promise<void>
+  listUsers(): Promise<UserProfile[]>
+  createUser(
+    input: { email: string; name: string; password_hash: string; role: UserRole },
+    actor?: ActivityActor,
+  ): Promise<UserProfile>
+  updateUser(
+    id: string,
+    input: { name?: string; email?: string; password_hash?: string; role?: UserRole; is_active?: boolean },
+    actor: ActivityActor,
+  ): Promise<UserProfile>
+  deleteUser(id: string, actor: ActivityActor): Promise<void>
+  ensureDefaultAccounts(): Promise<void>
 
   getSettings(): Promise<AppSettings>
-  updateSettings(input: UpdateSettingsInput): Promise<AppSettings>
+  updateSettings(input: UpdateSettingsInput, actor: ActivityActor): Promise<AppSettings>
 
   listItems(): Promise<Item[]>
-  createItem(input: CreateItemInput): Promise<Item>
-  updateItem(id: string, input: UpdateItemInput): Promise<Item>
-  deleteItem(id: string): Promise<void>
+  createItem(input: CreateItemInput, actor: ActivityActor): Promise<Item>
+  updateItem(id: string, input: UpdateItemInput, actor: ActivityActor): Promise<Item>
+  deleteItem(id: string, actor: ActivityActor): Promise<void>
+
+  listRecipes(type?: RecipeType): Promise<RecipeRecord[]>
+  createRecipe(input: CreateRecipeInput, actor: ActivityActor): Promise<RecipeRecord>
+  updateRecipe(id: string, input: UpdateRecipeInput, actor: ActivityActor): Promise<RecipeRecord>
+  cancelRecipe(id: string, actor: ActivityActor): Promise<RecipeRecord>
+  deleteRecipe(id: string, actor: ActivityActor): Promise<void>
 
   listStockIn(): Promise<StockInRecord[]>
-  createStockIn(input: CreateStockInInput, userId: string): Promise<StockInRecord>
+  createStockInBatch(
+    input: CreateStockInBatchInput,
+    actor: ActivityActor,
+  ): Promise<{ records: StockInRecord[]; batch_code: string }>
 
   listStockOut(): Promise<StockOutRecord[]>
-  createManualStockOut(input: CreateStockOutInput, userId: string): Promise<StockOutRecord>
+  createStockOutBatch(
+    input: CreateStockOutBatchInput,
+    actor: ActivityActor,
+  ): Promise<{ records: StockOutRecord[]; batch_code: string }>
 
   listPOs(): Promise<PurchaseOrderSummary[]>
   getPODetail(poId: string): Promise<PurchaseOrderDetail>
-  createPO(input: CreatePOInput, userId: string): Promise<PurchaseOrderDetail>
-  addPOItems(poId: string, input: AddPOItemsInput, userId: string): Promise<PurchaseOrderDetail>
-  recordPOPayment(poId: string, input: CreatePOPaymentInput, userId: string): Promise<{ po: PurchaseOrderDetail; payment: POPaymentRecord }>
+  createPO(input: CreatePOInput, actor: ActivityActor): Promise<PurchaseOrderDetail>
+  addPOItems(poId: string, input: AddPOItemsInput, actor: ActivityActor): Promise<PurchaseOrderDetail>
+  recordPOPayment(
+    poId: string,
+    input: CreatePOPaymentInput,
+    actor: ActivityActor,
+  ): Promise<{ po: PurchaseOrderDetail; payment: POPaymentRecord }>
 
   listStockOpnames(): Promise<StockOpnameRecord[]>
-  createStockOpname(input: CreateStockOpnameInput, userId: string): Promise<StockOpnameRecord>
+  createStockOpnameBatch(
+    input: CreateStockOpnameBatchInput,
+    actor: ActivityActor,
+  ): Promise<{ records: StockOpnameRecord[]; batch_code: string }>
 
+  listActivities(limit?: number): Promise<ActivityLogRecord[]>
   getDashboard(): Promise<DashboardSummary>
+}
+
+export const DEFAULT_SIZE_OPTIONS = ['S', 'M', 'L', 'XL', 'XXL', 'All Size', '1.2mm', '2mm', '3mm']
+export const DEFAULT_SIZE_CATEGORIES: SizeCategoryGroup[] = [
+  { name: 'Pakaian', sizes: ['S', 'M', 'L', 'XL', 'XXL', 'All Size'] },
+  { name: 'Plat & Material', sizes: ['1.2mm', '2mm', '3mm', '4mm'] },
+]
+export const DEFAULT_UNIT_OPTIONS = ['pcs', 'lembar', 'batang', 'dus', 'kg', 'meter', 'pasang']
+
+function sanitizeSizeCategories(input: unknown, fallbackSizes: string[]): SizeCategoryGroup[] {
+  if (!Array.isArray(input) || input.length === 0) {
+    if (fallbackSizes.length > 0) {
+      return [{ name: 'Umum', sizes: sanitizeOptions(fallbackSizes, DEFAULT_SIZE_OPTIONS) }]
+    }
+    return DEFAULT_SIZE_CATEGORIES.map((c) => ({ name: c.name, sizes: [...c.sizes] }))
+  }
+  const groups: SizeCategoryGroup[] = []
+  const seenCat = new Set<string>()
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object') continue
+    const name = String((raw as { name?: unknown }).name || '').trim()
+    if (!name || seenCat.has(name.toLowerCase())) continue
+    seenCat.add(name.toLowerCase())
+    const sizes = sanitizeOptions((raw as { sizes?: unknown }).sizes, [])
+    groups.push({ name, sizes })
+  }
+  return groups
+}
+
+function sanitizePhotoMap(input: unknown): Record<string, string> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {}
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+    const key = k.trim()
+    const val = String(v || '').trim()
+    if (key && val) out[key] = val
+  }
+  return out
+}
+
+export function actorFromAuth(user: AuthUser): ActivityActor {
+  return {
+    id: user.sub,
+    name: user.name,
+    email: user.email,
+    role: normalizeRole(user.role),
+  }
 }
 
 export function computePaymentStatus(total: number, paid: number): PaymentStatus {
@@ -157,6 +279,10 @@ export function formatReceiptNumber(seq: number): string {
   return `KWT-${String(seq).padStart(5, '0')}`
 }
 
+export function formatSeqCode(prefix: string, seq: number): string {
+  return `${prefix}-${String(seq).padStart(5, '0')}`
+}
+
 function normalizeKey(kode: string, ukuran: string): string {
   return `${kode.trim().toLowerCase()}::${ukuran.trim().toLowerCase()}`
 }
@@ -164,6 +290,27 @@ function normalizeKey(kode: string, ukuran: string): string {
 function toNum(v: unknown): number {
   const n = Number(v)
   return Number.isFinite(n) ? n : 0
+}
+
+function sanitizeOptions(input: unknown, fallback: string[]): string[] {
+  if (!Array.isArray(input)) return [...fallback]
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of input) {
+    const val = String(raw || '').trim()
+    if (!val) continue
+    const key = val.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(val)
+  }
+  return out
+}
+
+function computeDiffStatus(selisih: number): OpnameDiffStatus {
+  if (selisih > 0) return 'surplus'
+  if (selisih < 0) return 'kurang'
+  return 'sesuai'
 }
 
 function sortPOItemsAsc(items: POItemRecord[]): POItemRecord[] {
@@ -184,7 +331,7 @@ function sortPOPaymentsAsc(payments: POPaymentRecord[]): POPaymentRecord[] {
 
 function aggregateRequestedQty(lines: Array<{ item_id: string; qty: number }>): Map<string, number> {
   if (!Array.isArray(lines) || lines.length === 0) {
-    throw new AppError('Minimal pilih 1 barang untuk pesanan.', 400)
+    throw new AppError('Minimal pilih 1 barang.', 400)
   }
   const map = new Map<string, number>()
   for (const line of lines) {
@@ -196,6 +343,111 @@ function aggregateRequestedQty(lines: Array<{ item_id: string; qty: number }>): 
     map.set(line.item_id, (map.get(line.item_id) ?? 0) + qty)
   }
   return map
+}
+
+function parseMaxSeq(codes: Array<string | null | undefined>, prefix: string): number {
+  const regex = new RegExp(`^${prefix}-(\\d+)$`, 'i')
+  let max = 0
+  for (const code of codes) {
+    const m = regex.exec((code || '').trim())
+    if (m) max = Math.max(max, Number(m[1]))
+  }
+  return max
+}
+
+function buildRecipeDiff(
+  prev: { order_date: string; notes: string; items: RecipeItemRecord[] },
+  next: {
+    order_date: string
+    notes: string
+    items: Array<{ item_id: string; kode_barang: string; nama_barang: string; ukuran: string; satuan: string; qty: number }>
+  },
+): string[] {
+  const changes: string[] = []
+  if ((prev.order_date || '').slice(0, 10) !== (next.order_date || '').slice(0, 10)) {
+    changes.push(`Tanggal: ${prev.order_date} → ${next.order_date}`)
+  }
+  if ((prev.notes || '').trim() !== (next.notes || '').trim()) {
+    const fromNote = (prev.notes || '').trim() || '(kosong)'
+    const toNote = (next.notes || '').trim() || '(kosong)'
+    changes.push(`Catatan: "${fromNote}" → "${toNote}"`)
+  }
+
+  const prevAgg = new Map<string, { label: string; satuan: string; qty: number }>()
+  for (const it of prev.items) {
+    const key = it.item_id || `${it.kode_barang}::${it.ukuran}`
+    const cur = prevAgg.get(key)
+    if (cur) cur.qty += toNum(it.qty)
+    else prevAgg.set(key, { label: `${it.nama_barang} (${it.ukuran})`, satuan: it.satuan, qty: toNum(it.qty) })
+  }
+
+  const nextAgg = new Map<string, { label: string; satuan: string; qty: number }>()
+  for (const it of next.items) {
+    const key = it.item_id || `${it.kode_barang}::${it.ukuran}`
+    const cur = nextAgg.get(key)
+    if (cur) cur.qty += toNum(it.qty)
+    else nextAgg.set(key, { label: `${it.nama_barang} (${it.ukuran})`, satuan: it.satuan, qty: toNum(it.qty) })
+  }
+
+  for (const [key, before] of prevAgg.entries()) {
+    const after = nextAgg.get(key)
+    if (!after) {
+      changes.push(`Hapus barang: ${before.label} (${before.qty} ${before.satuan})`)
+    } else if (before.qty !== after.qty) {
+      changes.push(`${before.label}: ${before.qty} → ${after.qty} ${after.satuan}`)
+    }
+  }
+  for (const [key, after] of nextAgg.entries()) {
+    if (!prevAgg.has(key)) {
+      changes.push(`Tambah barang: ${after.label} (${after.qty} ${after.satuan})`)
+    }
+  }
+
+  return changes
+}
+
+function formatRecipeEditDescription(recipeCode: string, changes: string[], reason: string): string {
+  const parts = [`Mengubah resep ${recipeCode}`, `Perubahan: ${changes.join('; ')}`]
+  if (reason.trim()) parts.push(`Alasan: ${reason.trim()}`)
+  return parts.join(' || ')
+}
+
+function parseRecipeEditEntry(log: {
+  id: string
+  actor_name: string
+  actor_role: string
+  description: string
+  created_at: string
+}): RecipeEditEntry {
+  const desc = log.description || ''
+  let reason = ''
+  let changes: string[] = []
+
+  const segments = desc.split(' || ')
+  for (const seg of segments) {
+    if (seg.startsWith('Perubahan: ')) {
+      changes = seg
+        .slice('Perubahan: '.length)
+        .split('; ')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    } else if (seg.startsWith('Alasan: ')) {
+      reason = seg.slice('Alasan: '.length).trim()
+    }
+  }
+  if (changes.length === 0 && desc) {
+    changes = [desc]
+  }
+
+  return {
+    id: log.id,
+    edited_at: log.created_at,
+    edited_by_name: log.actor_name || 'Petugas',
+    edited_by_role: log.actor_role || 'administrator',
+    reason,
+    changes,
+    description: desc,
+  }
 }
 
 /* ============================================================================
@@ -212,6 +464,24 @@ class SupabaseStore implements InventoryStore {
     })
   }
 
+  private async logActivity(input: LogActivityInput): Promise<void> {
+    try {
+      await this.sb.from('activity_logs').insert({
+        action: input.action,
+        module: input.module,
+        entity_id: input.entity_id || null,
+        entity_label: input.entity_label || '',
+        description: input.description,
+        actor_id: input.actor.id || null,
+        actor_name: input.actor.name,
+        actor_email: input.actor.email,
+        actor_role: input.actor.role,
+      })
+    } catch {
+      // Jangan gagalkan operasi utama jika tabel activity_logs belum dimigrasi
+    }
+  }
+
   async findUserByEmail(email: string): Promise<UserRow | null> {
     const { data, error } = await this.sb
       .from('users')
@@ -219,7 +489,11 @@ class SupabaseStore implements InventoryStore {
       .eq('email', email.trim().toLowerCase())
       .maybeSingle()
     if (error) throw new AppError(`Gagal membaca akun: ${error.message}`, 500)
-    return data as UserRow | null
+    if (!data) return null
+    return {
+      ...data,
+      role: normalizeRole(data.role),
+    } as UserRow
   }
 
   async findUserById(id: string): Promise<UserProfile | null> {
@@ -229,44 +503,184 @@ class SupabaseStore implements InventoryStore {
       .eq('id', id)
       .maybeSingle()
     if (error) throw new AppError(`Gagal membaca profil pengguna: ${error.message}`, 500)
-    return data as UserProfile | null
+    if (!data) return null
+    return {
+      ...data,
+      role: normalizeRole(data.role),
+    } as UserProfile
   }
 
-  async createUser(input: { email: string; name: string; password_hash: string; role?: string }): Promise<UserProfile> {
+  async listUsers(): Promise<UserProfile[]> {
+    const { data, error } = await this.sb
+      .from('users')
+      .select('id, email, name, role, created_at')
+      .order('created_at', { ascending: true })
+    if (error) throw new AppError(`Gagal memuat daftar akun: ${error.message}`, 500)
+    return (data || []).map((u) => ({
+      ...u,
+      role: normalizeRole(u.role),
+    })) as UserProfile[]
+  }
+
+  async createUser(
+    input: { email: string; name: string; password_hash: string; role: UserRole },
+    actor?: ActivityActor,
+  ): Promise<UserProfile> {
     const email = input.email.trim().toLowerCase()
+    const role = normalizeRole(input.role)
     const { data, error } = await this.sb
       .from('users')
       .insert({
         email,
         name: input.name.trim(),
         password_hash: input.password_hash,
-        role: input.role || 'petugas',
+        role,
       })
       .select('id, email, name, role, created_at')
       .single()
     if (error) {
       if (error.code === '23505') throw new AppError('Email sudah terdaftar.', 409)
-      throw new AppError(`Gagal mendaftarkan pengguna: ${error.message}`, 500)
+      throw new AppError(`Gagal mendaftarkan akun: ${error.message}`, 500)
     }
-    return data as UserProfile
+    const created: UserProfile = { ...data, role: normalizeRole(data.role) }
+    if (actor) {
+      await this.logActivity({
+        action: 'USER_CREATE',
+        module: 'Manajemen Akun',
+        entity_id: created.id,
+        entity_label: created.email,
+        description: `Membuat akun ${created.role === 'master' ? 'Master' : 'Administrator'} baru: ${created.name} (${created.email})`,
+        actor,
+      })
+    }
+    return created
   }
 
-  async ensureDefaultAdmin(): Promise<void> {
-    const { count, error } = await this.sb.from('users').select('id', { count: 'exact', head: true })
-    if (error || (count && count > 0)) return
-    const password_hash = await bcrypt.hash('admin123', 10)
-    await this.sb.from('users').insert({
-      email: 'admin@stokruang.id',
-      name: 'Admin Stokruang',
-      password_hash,
-      role: 'admin',
+  async updateUser(
+    id: string,
+    input: { name?: string; email?: string; password_hash?: string; role?: UserRole; is_active?: boolean },
+    actor: ActivityActor,
+  ): Promise<UserProfile> {
+    const patch: Record<string, unknown> = {}
+    if (input.name !== undefined) {
+      const name = input.name.trim()
+      if (name.length < 2) throw new AppError('Nama minimal 2 karakter.', 400)
+      patch.name = name
+    }
+    if (input.email !== undefined) {
+      const email = input.email.trim().toLowerCase()
+      if (!email.includes('@')) throw new AppError('Format email tidak valid.', 400)
+      patch.email = email
+    }
+    if (input.password_hash !== undefined) patch.password_hash = input.password_hash
+    if (input.role !== undefined) patch.role = normalizeRole(input.role)
+    if (input.is_active !== undefined) patch.is_active = Boolean(input.is_active)
+
+    const { data, error } = await this.sb
+      .from('users')
+      .update(patch)
+      .eq('id', id)
+      .select('id, email, name, role, created_at')
+      .maybeSingle()
+    if (error) {
+      if (error.code === '23505') throw new AppError('Email sudah digunakan akun lain.', 409)
+      throw new AppError(`Gagal memperbarui akun: ${error.message}`, 500)
+    }
+    if (!data) throw new AppError('Akun tidak ditemukan.', 404)
+    const updated: UserProfile = { ...data, role: normalizeRole(data.role) }
+    await this.logActivity({
+      action: 'USER_UPDATE',
+      module: 'Manajemen Akun',
+      entity_id: updated.id,
+      entity_label: updated.email,
+      description: `Memperbarui akun ${updated.name} (${updated.email}) [${updated.role}]`,
+      actor,
     })
+    return updated
+  }
+
+  async deleteUser(id: string, actor: ActivityActor): Promise<void> {
+    if (id === actor.id) {
+      throw new AppError('Anda tidak dapat menghapus akun yang sedang aktif dipakai.', 400)
+    }
+    const target = await this.findUserById(id)
+    if (!target) throw new AppError('Akun tidak ditemukan.', 404)
+    if (target.role === 'master') {
+      const all = await this.listUsers()
+      const masterCount = all.filter((u) => u.role === 'master').length
+      if (masterCount <= 1) {
+        throw new AppError('Minimal harus tersisa 1 akun Master aktif.', 400)
+      }
+    }
+    const { error } = await this.sb.from('users').delete().eq('id', id)
+    if (error) throw new AppError(`Gagal menghapus akun: ${error.message}`, 500)
+    await this.logActivity({
+      action: 'USER_DELETE',
+      module: 'Manajemen Akun',
+      entity_id: id,
+      entity_label: target.email,
+      description: `Menghapus akun ${target.name} (${target.email})`,
+      actor,
+    })
+  }
+
+  async ensureDefaultAccounts(): Promise<void> {
+    const { data: existing, error } = await this.sb.from('users').select('id, email, role')
+    if (error) return
+
+    const rows = existing || []
+    const hasMaster = rows.some((u) => u.role === 'master' || u.email === 'master@stokruang.id')
+    const hasAdmin = rows.some((u) => u.email === 'admin@stokruang.id')
+
+    if (!hasMaster) {
+      const password_hash = await bcrypt.hash('master123', 10)
+      await this.sb.from('users').insert({
+        email: 'master@stokruang.id',
+        name: 'Master Atasan',
+        password_hash,
+        role: 'master',
+      })
+    }
+
+    if (!hasAdmin) {
+      const password_hash = await bcrypt.hash('admin123', 10)
+      await this.sb.from('users').insert({
+        email: 'admin@stokruang.id',
+        name: 'Administrator Gudang',
+        password_hash,
+        role: 'administrator',
+      })
+    }
+  }
+
+  private normalizeSettings(raw: Record<string, unknown>): AppSettings {
+    const sizeCategories = sanitizeSizeCategories(raw.size_categories, sanitizeOptions(raw.size_options, DEFAULT_SIZE_OPTIONS))
+    const flatSizes = sanitizeOptions(
+      [...sizeCategories.flatMap((g) => g.sizes), ...sanitizeOptions(raw.size_options, [])],
+      DEFAULT_SIZE_OPTIONS,
+    )
+    return {
+      id: toNum(raw.id) || 1,
+      store_name: String(raw.store_name || 'Stokruang'),
+      store_address: String(raw.store_address || ''),
+      store_phone: String(raw.store_phone || ''),
+      low_stock_threshold: toNum(raw.low_stock_threshold),
+      latitude: raw.latitude != null ? Number(raw.latitude) : null,
+      longitude: raw.longitude != null ? Number(raw.longitude) : null,
+      size_options: flatSizes,
+      size_categories: sizeCategories,
+      unit_options: sanitizeOptions(raw.unit_options, DEFAULT_UNIT_OPTIONS),
+      item_name_options: sanitizeOptions(raw.item_name_options, []),
+      item_name_photos: sanitizePhotoMap(raw.item_name_photos),
+      updated_at: String(raw.updated_at || new Date().toISOString()),
+    }
   }
 
   async getSettings(): Promise<AppSettings> {
     const { data, error } = await this.sb.from('app_settings').select('*').eq('id', 1).maybeSingle()
     if (error) throw new AppError(`Gagal mengambil pengaturan: ${error.message}`, 500)
-    if (data) return data as AppSettings
+    if (data) return this.normalizeSettings(data as Record<string, unknown>)
+
     const defaults = {
       id: 1,
       store_name: 'Stokruang',
@@ -276,61 +690,90 @@ class SupabaseStore implements InventoryStore {
       latitude: -6.917464,
       longitude: 107.619123,
     }
-    const { data: inserted, error: insErr } = await this.sb
-      .from('app_settings')
-      .upsert(defaults)
-      .select('*')
-      .single()
+    const { data: inserted, error: insErr } = await this.sb.from('app_settings').upsert(defaults).select('*').single()
     if (insErr) throw new AppError(`Gagal inisialisasi pengaturan: ${insErr.message}`, 500)
-    return inserted as AppSettings
+    return this.normalizeSettings(inserted as Record<string, unknown>)
   }
 
-  async updateSettings(input: UpdateSettingsInput): Promise<AppSettings> {
-    const { data, error } = await this.sb
-      .from('app_settings')
-      .upsert({
-        id: 1,
-        store_name: input.store_name.trim() || 'Stokruang',
-        store_address: input.store_address.trim(),
-        store_phone: input.store_phone.trim(),
-        low_stock_threshold: Math.max(0, Math.floor(Number(input.low_stock_threshold) || 0)),
-        latitude: input.latitude,
-        longitude: input.longitude,
-        updated_at: new Date().toISOString(),
-      })
-      .select('*')
-      .single()
-    if (error) throw new AppError(`Gagal menyimpan pengaturan: ${error.message}`, 500)
-    return data as AppSettings
+  async updateSettings(input: UpdateSettingsInput, actor: ActivityActor): Promise<AppSettings> {
+    const payload: Record<string, unknown> = {
+      id: 1,
+      store_name: input.store_name.trim() || 'Stokruang',
+      store_address: input.store_address.trim(),
+      store_phone: input.store_phone.trim(),
+      low_stock_threshold: Math.max(0, Math.floor(Number(input.low_stock_threshold) || 0)),
+      latitude: input.latitude,
+      longitude: input.longitude,
+      updated_at: new Date().toISOString(),
+    }
+
+    if (input.size_categories !== undefined) {
+      const cats = sanitizeSizeCategories(input.size_categories, [])
+      payload.size_categories = cats
+      payload.size_options = sanitizeOptions(cats.flatMap((c) => c.sizes), DEFAULT_SIZE_OPTIONS)
+    } else if (input.size_options !== undefined) {
+      payload.size_options = sanitizeOptions(input.size_options, DEFAULT_SIZE_OPTIONS)
+    }
+    if (input.unit_options !== undefined) {
+      payload.unit_options = sanitizeOptions(input.unit_options, DEFAULT_UNIT_OPTIONS)
+    }
+    if (input.item_name_options !== undefined) {
+      payload.item_name_options = sanitizeOptions(input.item_name_options, [])
+    }
+    if (input.item_name_photos !== undefined) {
+      payload.item_name_photos = sanitizePhotoMap(input.item_name_photos)
+    }
+
+    const { data, error } = await this.sb.from('app_settings').upsert(payload).select('*').single()
+    if (error) {
+      if (error.message.includes('size_options') || error.message.includes('unit_options') || error.message.includes('item_name_options')) {
+        throw new AppError(
+          'Kolom master data belum ada di Supabase. Jalankan migrasi supabase/migrations/0002_upgrade_stokruang_v2.sql di SQL Editor.',
+          500,
+        )
+      }
+      throw new AppError(`Gagal menyimpan pengaturan: ${error.message}`, 500)
+    }
+
+    await this.logActivity({
+      action: 'SETTINGS_UPDATE',
+      module: 'Pengaturan',
+      entity_id: '1',
+      entity_label: String(payload.store_name),
+      description: `Memperbarui pengaturan gudang & master data (${String(payload.store_name)})`,
+      actor,
+    })
+
+    return this.normalizeSettings(data as Record<string, unknown>)
   }
 
   async listItems(): Promise<Item[]> {
     const { data, error } = await this.sb
       .from('items')
       .select('*')
+      .order('nama', { ascending: true })
       .order('kode', { ascending: true })
       .order('ukuran', { ascending: true })
     if (error) throw new AppError(`Gagal memuat data barang: ${error.message}`, 500)
     return (data || []).map((r) => ({ ...r, harga: toNum(r.harga), stok: toNum(r.stok), stok_awal: toNum(r.stok_awal) }))
   }
 
-  async createItem(input: CreateItemInput): Promise<Item> {
+  async createItem(input: CreateItemInput, actor: ActivityActor): Promise<Item> {
     const kode = input.kode.trim()
     const nama = input.nama.trim()
     const ukuran = input.ukuran.trim()
-    const satuan = (input.satuan || 'pcs').trim()
+    const satuan = input.satuan.trim() || 'pcs'
     const harga = Number(input.harga)
-    const stokAwal = Math.floor(Number(input.stok_awal) || 0)
+    const stokAwal = Math.floor(Number(input.stok_awal))
 
-    if (!kode || !nama || !ukuran || !satuan) {
-      throw new AppError('Kode, nama, ukuran, dan satuan wajib diisi.', 400)
+    if (!kode || !nama || !ukuran) {
+      throw new AppError('Kode, nama barang, dan ukuran wajib diisi.', 400)
     }
-    if (!Number.isFinite(harga) || harga < 0) throw new AppError('Harga tidak valid.', 400)
-    if (!Number.isFinite(stokAwal) || stokAwal < 0) throw new AppError('Stok awal tidak valid.', 400)
-
-    const existing = await this.listItems()
-    if (existing.some((it) => normalizeKey(it.kode, it.ukuran) === normalizeKey(kode, ukuran))) {
-      throw new AppError(`Kombinasi kode "${kode}" dan ukuran "${ukuran}" sudah terdaftar.`, 409)
+    if (!Number.isFinite(harga) || harga < 0) {
+      throw new AppError('Harga barang tidak valid.', 400)
+    }
+    if (!Number.isFinite(stokAwal) || stokAwal < 0) {
+      throw new AppError('Stok awal tidak boleh negatif.', 400)
     }
 
     const { data, error } = await this.sb
@@ -347,70 +790,379 @@ class SupabaseStore implements InventoryStore {
       })
       .select('*')
       .single()
+
     if (error) {
       if (error.code === '23505') {
         throw new AppError(`Kombinasi kode "${kode}" dan ukuran "${ukuran}" sudah terdaftar.`, 409)
       }
       throw new AppError(`Gagal menambah barang: ${error.message}`, 500)
     }
-    return { ...data, harga: toNum(data.harga), stok: toNum(data.stok), stok_awal: toNum(data.stok_awal) }
+
+    const item = { ...data, harga: toNum(data.harga), stok: toNum(data.stok), stok_awal: toNum(data.stok_awal) }
+    await this.logActivity({
+      action: 'ITEM_CREATE',
+      module: 'Data Barang',
+      entity_id: item.id,
+      entity_label: `${item.kode} (${item.ukuran})`,
+      description: `Menambah barang baru ${item.nama} [${item.kode} • ${item.ukuran}] dengan stok awal ${item.stok_awal} ${item.satuan}`,
+      actor,
+    })
+    return item
   }
 
-  async updateItem(id: string, input: UpdateItemInput): Promise<Item> {
-    const { data: current, error: findErr } = await this.sb.from('items').select('*').eq('id', id).maybeSingle()
-    if (findErr) throw new AppError(`Gagal mencari barang: ${findErr.message}`, 500)
-    if (!current) throw new AppError('Barang tidak ditemukan.', 404)
-
-    const nextKode = input.kode !== undefined ? input.kode.trim() : current.kode
-    const nextNama = input.nama !== undefined ? input.nama.trim() : current.nama
-    const nextUkuran = input.ukuran !== undefined ? input.ukuran.trim() : current.ukuran
-    const nextSatuan = input.satuan !== undefined ? input.satuan.trim() : current.satuan
-    const nextHarga = input.harga !== undefined ? Number(input.harga) : toNum(current.harga)
-    const nextFoto = input.foto !== undefined ? input.foto.trim() : current.foto
-
-    if (!nextKode || !nextNama || !nextUkuran || !nextSatuan) {
-      throw new AppError('Kode, nama, ukuran, dan satuan wajib diisi.', 400)
+  async updateItem(id: string, input: UpdateItemInput, actor: ActivityActor): Promise<Item> {
+    const { data: before } = await this.sb.from('items').select('*').eq('id', id).maybeSingle()
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() }
+    if (input.kode !== undefined) {
+      const kode = input.kode.trim()
+      if (!kode) throw new AppError('Kode barang tidak boleh kosong.', 400)
+      patch.kode = kode
     }
-    if (!Number.isFinite(nextHarga) || nextHarga < 0) throw new AppError('Harga tidak valid.', 400)
-
-    const all = await this.listItems()
-    if (all.some((it) => it.id !== id && normalizeKey(it.kode, it.ukuran) === normalizeKey(nextKode, nextUkuran))) {
-      throw new AppError(`Kombinasi kode "${nextKode}" dan ukuran "${nextUkuran}" sudah dipakai barang lain.`, 409)
+    if (input.nama !== undefined) {
+      const nama = input.nama.trim()
+      if (!nama) throw new AppError('Nama barang tidak boleh kosong.', 400)
+      patch.nama = nama
+    }
+    if (input.ukuran !== undefined) {
+      const ukuran = input.ukuran.trim()
+      if (!ukuran) throw new AppError('Ukuran barang tidak boleh kosong.', 400)
+      patch.ukuran = ukuran
+    }
+    if (input.satuan !== undefined) {
+      patch.satuan = input.satuan.trim() || 'pcs'
+    }
+    if (input.harga !== undefined) {
+      const harga = Number(input.harga)
+      if (!Number.isFinite(harga) || harga < 0) throw new AppError('Harga tidak valid.', 400)
+      patch.harga = harga
+    }
+    if (input.foto !== undefined) {
+      patch.foto = input.foto.trim()
     }
 
-    const { data, error } = await this.sb
-      .from('items')
-      .update({
-        kode: nextKode,
-        nama: nextNama,
-        ukuran: nextUkuran,
-        satuan: nextSatuan,
-        harga: nextHarga,
-        foto: nextFoto,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', id)
-      .select('*')
-      .single()
-
+    const { data, error } = await this.sb.from('items').update(patch).eq('id', id).select('*').maybeSingle()
     if (error) {
       if (error.code === '23505') {
-        throw new AppError(`Kombinasi kode "${nextKode}" dan ukuran "${nextUkuran}" sudah dipakai barang lain.`, 409)
+        throw new AppError('Kombinasi kode dan ukuran tersebut sudah digunakan barang lain.', 409)
       }
-      throw new AppError(`Gagal mengubah barang: ${error.message}`, 500)
+      throw new AppError(`Gagal memperbarui barang: ${error.message}`, 500)
     }
-    return { ...data, harga: toNum(data.harga), stok: toNum(data.stok), stok_awal: toNum(data.stok_awal) }
+    if (!data) throw new AppError('Barang tidak ditemukan.', 404)
+    const item = { ...data, harga: toNum(data.harga), stok: toNum(data.stok), stok_awal: toNum(data.stok_awal) }
+
+    await this.logActivity({
+      action: 'ITEM_UPDATE',
+      module: 'Data Barang',
+      entity_id: item.id,
+      entity_label: `${item.kode} (${item.ukuran})`,
+      description: `Mengubah data barang ${before?.nama || item.nama} → ${item.nama} (${item.ukuran}), harga Rp${item.harga.toLocaleString('id-ID')}`,
+      actor,
+    })
+    return item
   }
 
-  async deleteItem(id: string): Promise<void> {
+  async deleteItem(id: string, actor: ActivityActor): Promise<void> {
+    const { data: before } = await this.sb.from('items').select('*').eq('id', id).maybeSingle()
     const { error } = await this.sb.from('items').delete().eq('id', id)
     if (error) {
       if (error.code === '23503') {
-        throw new AppError('Barang tidak dapat dihapus karena sudah tercatat pada transaksi/PO.', 409)
+        throw new AppError('Barang tidak dapat dihapus karena sudah tercatat pada transaksi / PO.', 409)
       }
       throw new AppError(`Gagal menghapus barang: ${error.message}`, 500)
     }
+    await this.logActivity({
+      action: 'ITEM_DELETE',
+      module: 'Data Barang',
+      entity_id: id,
+      entity_label: before ? `${before.kode} (${before.ukuran})` : id,
+      description: before ? `Menghapus barang ${before.nama} [${before.kode} • ${before.ukuran}]` : `Menghapus barang ${id}`,
+      actor,
+    })
   }
+
+  /* ---------- Resep Atasan (Master) ---------- */
+
+  async listRecipes(type?: RecipeType): Promise<RecipeRecord[]> {
+    let q = this.sb.from('recipes').select('*').order('created_at', { ascending: false })
+    if (type) q = q.eq('recipe_type', type)
+
+    const { data: recipes, error } = await q
+    if (error) {
+      if (error.message.includes('recipes')) {
+        throw new AppError(
+          'Tabel recipes belum ada di Supabase. Jalankan supabase/migrations/0002_upgrade_stokruang_v2.sql di Supabase SQL Editor.',
+          500,
+        )
+      }
+      throw new AppError(`Gagal memuat daftar resep: ${error.message}`, 500)
+    }
+    if (!recipes || recipes.length === 0) return []
+
+    const ids = recipes.map((r) => r.id)
+    const [riRes, editLogsRes] = await Promise.all([
+      this.sb.from('recipe_items').select('*').in('recipe_id', ids).order('created_at', { ascending: true }),
+      this.sb
+        .from('activity_logs')
+        .select('id, entity_id, actor_name, actor_role, description, created_at')
+        .eq('action', 'RECIPE_EDIT')
+        .in('entity_id', ids)
+        .order('created_at', { ascending: false }),
+    ])
+    if (riRes.error) throw new AppError(`Gagal memuat rincian barang resep: ${riRes.error.message}`, 500)
+
+    const grouped = new Map<string, RecipeItemRecord[]>()
+    for (const row of riRes.data || []) {
+      const rec: RecipeItemRecord = { ...row, qty: toNum(row.qty) }
+      const arr = grouped.get(row.recipe_id) || []
+      arr.push(rec)
+      grouped.set(row.recipe_id, arr)
+    }
+
+    const editMap = new Map<string, RecipeEditEntry[]>()
+    for (const log of editLogsRes.data || []) {
+      if (!log.entity_id) continue
+      const arr = editMap.get(log.entity_id) || []
+      arr.push(parseRecipeEditEntry(log))
+      editMap.set(log.entity_id, arr)
+    }
+
+    return recipes.map((r) => {
+      const history = editMap.get(r.id) || []
+      const latest = history[0] || null
+      return {
+        ...r,
+        items: grouped.get(r.id) || [],
+        is_edited: history.length > 0,
+        edit_count: history.length,
+        edited_by_name: latest?.edited_by_name || null,
+        edited_by_role: latest?.edited_by_role || null,
+        edited_at: latest?.edited_at || null,
+        edit_history: history,
+      }
+    }) as RecipeRecord[]
+  }
+
+  private async getNextCode(table: string, col: string, prefix: string): Promise<string> {
+    const { data } = await this.sb.from(table).select(col)
+    const codes = ((data || []) as unknown as Array<Record<string, string | null>>).map((r) => r[col])
+    return formatSeqCode(prefix, parseMaxSeq(codes, prefix) + 1)
+  }
+
+  async createRecipe(input: CreateRecipeInput, actor: ActivityActor): Promise<RecipeRecord> {
+    const recipeType: RecipeType = input.recipe_type === 'out' ? 'out' : 'in'
+    const orderDate = (input.order_date || '').trim()
+    if (!orderDate) throw new AppError('Tanggal resep wajib diisi.', 400)
+
+    const requestedMap = aggregateRequestedQty(input.items)
+    const itemIds = [...requestedMap.keys()]
+    const { data: dbItems, error: itErr } = await this.sb.from('items').select('*').in('id', itemIds)
+    if (itErr) throw new AppError(`Gagal memvalidasi daftar barang: ${itErr.message}`, 500)
+
+    const itemMap = new Map<string, Item>()
+    for (const row of dbItems || []) {
+      itemMap.set(row.id, { ...row, harga: toNum(row.harga), stok: toNum(row.stok), stok_awal: toNum(row.stok_awal) })
+    }
+    for (const id of itemIds) {
+      if (!itemMap.has(id)) throw new AppError('Salah satu barang yang dipilih tidak ditemukan.', 404)
+    }
+
+    const prefix = recipeType === 'in' ? 'RSP-IN' : 'RSP-OUT'
+    const customCode = (input.recipe_code || '').trim().toUpperCase()
+    const recipeCode = customCode || (await this.getNextCode('recipes', 'recipe_code', prefix))
+
+    const { data: recipe, error: rErr } = await this.sb
+      .from('recipes')
+      .insert({
+        recipe_code: recipeCode,
+        recipe_type: recipeType,
+        order_date: orderDate,
+        status: 'pending',
+        notes: (input.notes || '').trim(),
+        created_by: actor.id,
+        created_by_name: actor.name,
+        created_by_role: actor.role,
+      })
+      .select('*')
+      .single()
+
+    if (rErr) {
+      if (rErr.code === '23505') throw new AppError(`Kode resep "${recipeCode}" sudah digunakan.`, 409)
+      throw new AppError(`Gagal membuat resep: ${rErr.message}`, 500)
+    }
+
+    const linePayloads = input.items.map((l) => {
+      const it = itemMap.get(l.item_id)!
+      return {
+        recipe_id: recipe.id,
+        item_id: it.id,
+        kode_barang: it.kode,
+        nama_barang: it.nama,
+        ukuran: it.ukuran,
+        satuan: it.satuan,
+        qty: Math.floor(Number(l.qty)),
+      }
+    })
+
+    const { data: insertedLines, error: liErr } = await this.sb.from('recipe_items').insert(linePayloads).select('*')
+    if (liErr) {
+      await this.sb.from('recipes').delete().eq('id', recipe.id)
+      throw new AppError(`Gagal menyimpan rincian barang resep: ${liErr.message}`, 500)
+    }
+
+    const totalQty = linePayloads.reduce((s, x) => s + x.qty, 0)
+    await this.logActivity({
+      action: 'RECIPE_CREATE',
+      module: 'Resep Atasan',
+      entity_id: recipe.id,
+      entity_label: recipeCode,
+      description: `Membuat Resep ${recipeType === 'in' ? 'Barang Masuk' : 'Barang Keluar'} ${recipeCode} (${linePayloads.length} jenis barang, total ${totalQty} unit)`,
+      actor,
+    })
+
+    return {
+      ...recipe,
+      items: (insertedLines || []).map((x) => ({ ...x, qty: toNum(x.qty) })),
+      is_edited: false,
+      edit_count: 0,
+      edit_history: [],
+    } as RecipeRecord
+  }
+
+  async updateRecipe(id: string, input: UpdateRecipeInput, actor: ActivityActor): Promise<RecipeRecord> {
+    const orderDate = (input.order_date || '').trim()
+    if (!orderDate) throw new AppError('Tanggal resep wajib diisi.', 400)
+
+    const { data: existing, error: exErr } = await this.sb.from('recipes').select('*').eq('id', id).maybeSingle()
+    if (exErr) throw new AppError(`Gagal membaca resep: ${exErr.message}`, 500)
+    if (!existing) throw new AppError('Resep tidak ditemukan.', 404)
+    if (existing.status !== 'pending') {
+      throw new AppError('Hanya resep berstatus Menunggu yang dapat diubah.', 400)
+    }
+
+    const { data: prevLineRows, error: plErr } = await this.sb
+      .from('recipe_items')
+      .select('*')
+      .eq('recipe_id', id)
+      .order('created_at', { ascending: true })
+    if (plErr) throw new AppError(`Gagal memuat rincian resep sebelumnya: ${plErr.message}`, 500)
+    const prevItems: RecipeItemRecord[] = (prevLineRows || []).map((x) => ({ ...x, qty: toNum(x.qty) }))
+
+    const requestedMap = aggregateRequestedQty(input.items)
+    const itemIds = [...requestedMap.keys()]
+    const { data: dbItems, error: itErr } = await this.sb.from('items').select('*').in('id', itemIds)
+    if (itErr) throw new AppError(`Gagal memvalidasi daftar barang: ${itErr.message}`, 500)
+
+    const itemMap = new Map<string, Item>()
+    for (const row of dbItems || []) {
+      itemMap.set(row.id, { ...row, harga: toNum(row.harga), stok: toNum(row.stok), stok_awal: toNum(row.stok_awal) })
+    }
+    for (const itemId of itemIds) {
+      if (!itemMap.has(itemId)) throw new AppError('Salah satu barang yang dipilih tidak ditemukan.', 404)
+    }
+
+    const nextNotes = (input.notes ?? existing.notes ?? '').trim()
+    const nextPayloads = input.items.map((l) => {
+      const it = itemMap.get(l.item_id)!
+      return {
+        recipe_id: id,
+        item_id: it.id,
+        kode_barang: it.kode,
+        nama_barang: it.nama,
+        ukuran: it.ukuran,
+        satuan: it.satuan,
+        qty: Math.floor(Number(l.qty)),
+      }
+    })
+
+    const changes = buildRecipeDiff(
+      { order_date: existing.order_date, notes: existing.notes || '', items: prevItems },
+      { order_date: orderDate, notes: nextNotes, items: nextPayloads },
+    )
+    if (changes.length === 0) {
+      throw new AppError('Tidak ada perubahan data pada resep ini.', 400)
+    }
+
+    const { error: upErr } = await this.sb
+      .from('recipes')
+      .update({
+        order_date: orderDate,
+        notes: nextNotes,
+      })
+      .eq('id', id)
+    if (upErr) throw new AppError(`Gagal memperbarui resep: ${upErr.message}`, 500)
+
+    const { error: delErr } = await this.sb.from('recipe_items').delete().eq('recipe_id', id)
+    if (delErr) throw new AppError(`Gagal memperbarui baris resep: ${delErr.message}`, 500)
+
+    const { error: insErr } = await this.sb.from('recipe_items').insert(nextPayloads)
+    if (insErr) throw new AppError(`Gagal menyimpan rincian resep baru: ${insErr.message}`, 500)
+
+    const reason = (input.reason || '').trim()
+    await this.logActivity({
+      action: 'RECIPE_EDIT',
+      module: 'Resep Atasan',
+      entity_id: id,
+      entity_label: existing.recipe_code,
+      description: formatRecipeEditDescription(existing.recipe_code, changes, reason),
+      actor,
+    })
+
+    const all = await this.listRecipes()
+    const updated = all.find((r) => r.id === id)
+    if (!updated) throw new AppError('Resep gagal dimuat ulang setelah diperbarui.', 500)
+    return updated
+  }
+
+  async cancelRecipe(id: string, actor: ActivityActor): Promise<RecipeRecord> {
+    const { data: existing, error: exErr } = await this.sb.from('recipes').select('*').eq('id', id).maybeSingle()
+    if (exErr) throw new AppError(`Gagal membaca resep: ${exErr.message}`, 500)
+    if (!existing) throw new AppError('Resep tidak ditemukan.', 404)
+    if (existing.status !== 'pending') {
+      throw new AppError('Hanya resep berstatus Menunggu yang dapat dibatalkan.', 400)
+    }
+
+    const { data: updated, error } = await this.sb
+      .from('recipes')
+      .update({ status: 'cancelled' })
+      .eq('id', id)
+      .select('*')
+      .single()
+    if (error) throw new AppError(`Gagal membatalkan resep: ${error.message}`, 500)
+
+    const { data: lines } = await this.sb.from('recipe_items').select('*').eq('recipe_id', id)
+
+    await this.logActivity({
+      action: 'RECIPE_CANCEL',
+      module: 'Resep Atasan',
+      entity_id: id,
+      entity_label: existing.recipe_code,
+      description: `Membatalkan resep ${existing.recipe_code}`,
+      actor,
+    })
+
+    return { ...updated, items: (lines || []).map((x) => ({ ...x, qty: toNum(x.qty) })) } as RecipeRecord
+  }
+
+  async deleteRecipe(id: string, actor: ActivityActor): Promise<void> {
+    const { data: existing } = await this.sb.from('recipes').select('*').eq('id', id).maybeSingle()
+    if (!existing) throw new AppError('Resep tidak ditemukan.', 404)
+    if (existing.status === 'processed') {
+      throw new AppError('Resep yang sudah diproses ke stok tidak dapat dihapus.', 400)
+    }
+    const { error } = await this.sb.from('recipes').delete().eq('id', id)
+    if (error) throw new AppError(`Gagal menghapus resep: ${error.message}`, 500)
+
+    await this.logActivity({
+      action: 'RECIPE_DELETE',
+      module: 'Resep Atasan',
+      entity_id: id,
+      entity_label: existing.recipe_code,
+      description: `Menghapus resep ${existing.recipe_code}`,
+      actor,
+    })
+  }
+
+  /* ---------- Barang Masuk (Multi-item + Manual / Resep Atasan) ---------- */
 
   async listStockIn(): Promise<StockInRecord[]> {
     const { data, error } = await this.sb
@@ -419,47 +1171,129 @@ class SupabaseStore implements InventoryStore {
       .order('tanggal', { ascending: false })
       .order('created_at', { ascending: false })
     if (error) throw new AppError(`Gagal memuat barang masuk: ${error.message}`, 500)
-    return (data || []).map((r) => ({ ...r, jumlah: toNum(r.jumlah) }))
+    return (data || []).map((r) => ({
+      ...r,
+      batch_code: r.batch_code || '',
+      source: r.source === 'recipe' ? 'recipe' : 'manual',
+      jumlah: toNum(r.jumlah),
+    })) as StockInRecord[]
   }
 
-  async createStockIn(input: CreateStockInInput, userId: string): Promise<StockInRecord> {
-    const jumlah = Math.floor(Number(input.jumlah))
-    if (!input.tanggal) throw new AppError('Tanggal barang masuk wajib diisi.', 400)
-    if (!input.item_id) throw new AppError('Barang wajib dipilih.', 400)
-    if (!Number.isFinite(jumlah) || jumlah <= 0) throw new AppError('Jumlah masuk harus lebih dari 0.', 400)
+  async createStockInBatch(
+    input: CreateStockInBatchInput,
+    actor: ActivityActor,
+  ): Promise<{ records: StockInRecord[]; batch_code: string }> {
+    const tanggal = (input.tanggal || '').trim()
+    if (!tanggal) throw new AppError('Tanggal penerimaan wajib diisi.', 400)
 
-    const { data: item, error: itemErr } = await this.sb.from('items').select('*').eq('id', input.item_id).maybeSingle()
-    if (itemErr) throw new AppError(`Gagal mencari barang: ${itemErr.message}`, 500)
-    if (!item) throw new AppError('Barang tidak ditemukan.', 404)
+    let batchCode = ''
+    let recipe: RecipeRecord | null = null
+    let linesToProcess: Array<{ item_id: string; qty: number }> = []
 
-    const nextStock = toNum(item.stok) + jumlah
-    const { error: updErr } = await this.sb
-      .from('items')
-      .update({ stok: nextStock, updated_at: new Date().toISOString() })
-      .eq('id', item.id)
-    if (updErr) throw new AppError(`Gagal menambah stok: ${updErr.message}`, 500)
-
-    const { data, error } = await this.sb
-      .from('stock_in')
-      .insert({
-        tanggal: input.tanggal,
-        item_id: item.id,
-        kode_barang: item.kode,
-        nama_barang: item.nama,
-        ukuran: item.ukuran,
-        satuan: item.satuan,
-        jumlah,
-        catatan: (input.catatan || '').trim(),
-        created_by: userId,
-      })
-      .select('*')
-      .single()
-    if (error) {
-      await this.sb.from('items').update({ stok: toNum(item.stok) }).eq('id', item.id)
-      throw new AppError(`Gagal menyimpan transaksi barang masuk: ${error.message}`, 500)
+    if (input.source === 'recipe') {
+      if (!input.recipe_id) throw new AppError('Pilih Kode Resep Atasan terlebih dahulu.', 400)
+      const allRecipes = await this.listRecipes('in')
+      recipe = allRecipes.find((r) => r.id === input.recipe_id) || null
+      if (!recipe) throw new AppError('Resep barang masuk tidak ditemukan.', 404)
+      if (recipe.status !== 'pending') {
+        throw new AppError(`Resep ${recipe.recipe_code} sudah diproses atau dibatalkan.`, 400)
+      }
+      batchCode = recipe.recipe_code
+      linesToProcess = recipe.items
+        .filter((x) => Boolean(x.item_id))
+        .map((x) => ({ item_id: x.item_id!, qty: x.qty }))
+      if (linesToProcess.length === 0) {
+        throw new AppError('Rincian barang pada resep tidak valid atau barang sudah dihapus.', 400)
+      }
+    } else {
+      const rawItems = input.items || []
+      linesToProcess = rawItems.map((x) => ({ item_id: x.item_id, qty: Math.floor(Number(x.jumlah)) }))
+      aggregateRequestedQty(linesToProcess)
+      batchCode = await this.getNextCode('stock_in', 'batch_code', 'BM')
     }
-    return { ...data, jumlah: toNum(data.jumlah) }
+
+    const requestedMap = aggregateRequestedQty(linesToProcess)
+    const itemIds = [...requestedMap.keys()]
+    const { data: dbItems, error: itErr } = await this.sb.from('items').select('*').in('id', itemIds)
+    if (itErr) throw new AppError(`Gagal memeriksa data barang: ${itErr.message}`, 500)
+
+    const itemMap = new Map<string, Item>()
+    for (const row of dbItems || []) {
+      itemMap.set(row.id, { ...row, harga: toNum(row.harga), stok: toNum(row.stok), stok_awal: toNum(row.stok_awal) })
+    }
+    for (const id of itemIds) {
+      if (!itemMap.has(id)) throw new AppError('Salah satu barang tidak ditemukan di inventori.', 404)
+    }
+
+    // Update stok untuk setiap barang
+    const now = new Date().toISOString()
+    for (const [itemId, addQty] of requestedMap.entries()) {
+      const it = itemMap.get(itemId)!
+      const { error: upErr } = await this.sb
+        .from('items')
+        .update({ stok: it.stok + addQty, updated_at: now })
+        .eq('id', itemId)
+      if (upErr) throw new AppError(`Gagal memperbarui stok ${it.nama}: ${upErr.message}`, 500)
+    }
+
+    const noteText =
+      (input.catatan || '').trim() ||
+      (recipe ? `Penerimaan dari Resep Atasan ${recipe.recipe_code}${recipe.notes ? ' — ' + recipe.notes : ''}` : '')
+
+    const payloads = linesToProcess.map((line) => {
+      const it = itemMap.get(line.item_id)!
+      return {
+        batch_code: batchCode,
+        tanggal,
+        item_id: it.id,
+        kode_barang: it.kode,
+        nama_barang: it.nama,
+        ukuran: it.ukuran,
+        satuan: it.satuan,
+        jumlah: line.qty,
+        source: input.source,
+        recipe_id: recipe?.id || null,
+        recipe_code: recipe?.recipe_code || null,
+        foto: (input.foto || '').trim(),
+        catatan: noteText,
+        created_by: actor.id,
+        created_by_name: actor.name,
+        created_by_role: actor.role,
+      }
+    })
+
+    const { data: inserted, error: insErr } = await this.sb.from('stock_in').insert(payloads).select('*')
+    if (insErr) throw new AppError(`Gagal mencatat barang masuk: ${insErr.message}`, 500)
+
+    if (recipe) {
+      await this.sb
+        .from('recipes')
+        .update({
+          status: 'processed',
+          processed_by: actor.id,
+          processed_by_name: actor.name,
+          processed_at: now,
+        })
+        .eq('id', recipe.id)
+    }
+
+    const totalUnit = linesToProcess.reduce((s, x) => s + x.qty, 0)
+    await this.logActivity({
+      action: 'STOCK_IN',
+      module: 'Barang Masuk',
+      entity_id: recipe?.id || inserted?.[0]?.id || null,
+      entity_label: batchCode,
+      description: `Mencatat Barang Masuk ${batchCode} (${input.source === 'recipe' ? 'Resep Atasan' : 'Manual'}): ${linesToProcess.length} jenis barang, total +${totalUnit} unit`,
+      actor,
+    })
+
+    return {
+      batch_code: batchCode,
+      records: (inserted || []).map((r) => ({ ...r, jumlah: toNum(r.jumlah) })) as StockInRecord[],
+    }
   }
+
+  /* ---------- Barang Keluar (Multi-item + Manual / Resep Atasan + PO) ---------- */
 
   async listStockOut(): Promise<StockOutRecord[]> {
     const { data, error } = await this.sb
@@ -468,76 +1302,129 @@ class SupabaseStore implements InventoryStore {
       .order('tanggal', { ascending: false })
       .order('created_at', { ascending: false })
     if (error) throw new AppError(`Gagal memuat barang keluar: ${error.message}`, 500)
-    return (data || []).map((r) => ({ ...r, jumlah: toNum(r.jumlah) }))
+    return (data || []).map((r) => ({
+      ...r,
+      batch_code: r.batch_code || r.po_number || r.recipe_code || '',
+      jumlah: toNum(r.jumlah),
+    })) as StockOutRecord[]
   }
 
-  async createManualStockOut(input: CreateStockOutInput, userId: string): Promise<StockOutRecord> {
-    const jumlah = Math.floor(Number(input.jumlah))
-    if (!input.tanggal) throw new AppError('Tanggal pengeluaran wajib diisi.', 400)
-    if (!input.item_id) throw new AppError('Barang wajib dipilih.', 400)
-    if (!Number.isFinite(jumlah) || jumlah <= 0) throw new AppError('Jumlah keluar harus lebih dari 0.', 400)
+  async createStockOutBatch(
+    input: CreateStockOutBatchInput,
+    actor: ActivityActor,
+  ): Promise<{ records: StockOutRecord[]; batch_code: string }> {
+    const tanggal = (input.tanggal || '').trim()
+    if (!tanggal) throw new AppError('Tanggal pengeluaran wajib diisi.', 400)
 
-    const { data: item, error: itemErr } = await this.sb.from('items').select('*').eq('id', input.item_id).maybeSingle()
-    if (itemErr) throw new AppError(`Gagal mencari barang: ${itemErr.message}`, 500)
-    if (!item) throw new AppError('Barang tidak ditemukan.', 404)
+    let batchCode = ''
+    let recipe: RecipeRecord | null = null
+    let linesToProcess: Array<{ item_id: string; qty: number }> = []
 
-    const currentStock = toNum(item.stok)
-    if (currentStock < jumlah) {
-      throw new AppError(
-        `Stok "${item.nama} (${item.ukuran})" tidak mencukupi. Tersedia ${currentStock} ${item.satuan}, diminta ${jumlah} ${item.satuan}.`,
-        400,
-      )
+    if (input.source === 'recipe') {
+      if (!input.recipe_id) throw new AppError('Pilih Kode Resep Atasan terlebih dahulu.', 400)
+      const allRecipes = await this.listRecipes('out')
+      recipe = allRecipes.find((r) => r.id === input.recipe_id) || null
+      if (!recipe) throw new AppError('Resep barang keluar tidak ditemukan.', 404)
+      if (recipe.status !== 'pending') {
+        throw new AppError(`Resep ${recipe.recipe_code} sudah diproses atau dibatalkan.`, 400)
+      }
+      batchCode = recipe.recipe_code
+      linesToProcess = recipe.items
+        .filter((x) => Boolean(x.item_id))
+        .map((x) => ({ item_id: x.item_id!, qty: x.qty }))
+      if (linesToProcess.length === 0) {
+        throw new AppError('Rincian barang pada resep tidak valid.', 400)
+      }
+    } else {
+      const rawItems = input.items || []
+      linesToProcess = rawItems.map((x) => ({ item_id: x.item_id, qty: Math.floor(Number(x.jumlah)) }))
+      aggregateRequestedQty(linesToProcess)
+      batchCode = await this.getNextCode('stock_out', 'batch_code', 'BK')
     }
 
-    const { error: updErr } = await this.sb
-      .from('items')
-      .update({ stok: currentStock - jumlah, updated_at: new Date().toISOString() })
-      .eq('id', item.id)
-    if (updErr) throw new AppError(`Gagal mengurangi stok: ${updErr.message}`, 500)
+    const { itemMap, requestedMap } = await this.validateAndFetchItemsForOrder(linesToProcess)
 
-    const { data, error } = await this.sb
-      .from('stock_out')
-      .insert({
-        tanggal: input.tanggal,
-        item_id: item.id,
-        kode_barang: item.kode,
-        nama_barang: item.nama,
-        ukuran: item.ukuran,
-        satuan: item.satuan,
-        jumlah,
-        source: 'manual',
-        catatan: (input.catatan || '').trim(),
-        created_by: userId,
-      })
-      .select('*')
-      .single()
-    if (error) {
-      await this.sb.from('items').update({ stok: currentStock }).eq('id', item.id)
-      throw new AppError(`Gagal menyimpan transaksi barang keluar: ${error.message}`, 500)
+    // Potong stok untuk semua barang sekaligus
+    const now = new Date().toISOString()
+    for (const [itemId, deductQty] of requestedMap.entries()) {
+      const it = itemMap.get(itemId)!
+      const { error: upErr } = await this.sb
+        .from('items')
+        .update({ stok: it.stok - deductQty, updated_at: now })
+        .eq('id', itemId)
+      if (upErr) throw new AppError(`Gagal memperbarui stok ${it.nama}: ${upErr.message}`, 500)
     }
-    return { ...data, jumlah: toNum(data.jumlah) }
+
+    const noteText =
+      (input.catatan || '').trim() ||
+      (recipe ? `Pengeluaran dari Resep Atasan ${recipe.recipe_code}${recipe.notes ? ' — ' + recipe.notes : ''}` : '')
+
+    const payloads = linesToProcess.map((line) => {
+      const it = itemMap.get(line.item_id)!
+      return {
+        batch_code: batchCode,
+        tanggal,
+        item_id: it.id,
+        kode_barang: it.kode,
+        nama_barang: it.nama,
+        ukuran: it.ukuran,
+        satuan: it.satuan,
+        jumlah: line.qty,
+        source: input.source,
+        recipe_id: recipe?.id || null,
+        recipe_code: recipe?.recipe_code || null,
+        catatan: noteText,
+        created_by: actor.id,
+        created_by_name: actor.name,
+        created_by_role: actor.role,
+      }
+    })
+
+    const { data: inserted, error: insErr } = await this.sb.from('stock_out').insert(payloads).select('*')
+    if (insErr) throw new AppError(`Gagal mencatat barang keluar: ${insErr.message}`, 500)
+
+    if (recipe) {
+      await this.sb
+        .from('recipes')
+        .update({
+          status: 'processed',
+          processed_by: actor.id,
+          processed_by_name: actor.name,
+          processed_at: now,
+        })
+        .eq('id', recipe.id)
+    }
+
+    const totalUnit = linesToProcess.reduce((s, x) => s + x.qty, 0)
+    await this.logActivity({
+      action: 'STOCK_OUT',
+      module: 'Barang Keluar',
+      entity_id: recipe?.id || inserted?.[0]?.id || null,
+      entity_label: batchCode,
+      description: `Mencatat Barang Keluar ${batchCode} (${input.source === 'recipe' ? 'Resep Atasan' : 'Manual di luar PO'}): ${linesToProcess.length} jenis barang, total -${totalUnit} unit`,
+      actor,
+    })
+
+    return {
+      batch_code: batchCode,
+      records: (inserted || []).map((r) => ({ ...r, jumlah: toNum(r.jumlah) })) as StockOutRecord[],
+    }
   }
 
-  private async nextPONumber(): Promise<string> {
+  /* ---------- Pesanan / PO ---------- */
+
+  private async getNextPONumber(): Promise<string> {
     const { data, error } = await this.sb.from('purchase_orders').select('po_number')
-    if (error) throw new AppError(`Gagal membuat nomor PO: ${error.message}`, 500)
-    let maxSeq = 0
-    for (const row of data || []) {
-      const m = /^PO-(\d+)$/.exec(row.po_number || '')
-      if (m) maxSeq = Math.max(maxSeq, Number(m[1]))
-    }
-    return formatPONumber(maxSeq + 1)
+    if (error) throw new AppError(`Gagal membaca nomor PO: ${error.message}`, 500)
+    const max = parseMaxSeq((data || []).map((r) => r.po_number), 'PO')
+    return formatPONumber(max + 1)
   }
 
-  private async nextReceiptNumber(): Promise<string> {
+  private async getNextReceiptNumber(): Promise<string> {
     const { data, error } = await this.sb.from('po_payments').select('receipt_number')
-    if (error) throw new AppError(`Gagal membuat nomor kwitansi: ${error.message}`, 500)
-    let maxSeq = 0
-    for (const row of data || []) {
-      const m = /^KWT-(\d+)$/.exec(row.receipt_number || '')
-      if (m) maxSeq = Math.max(maxSeq, Number(m[1]))
-    }
-    return formatReceiptNumber(maxSeq + 1)
+    if (error) throw new AppError(`Gagal membaca nomor kwitansi: ${error.message}`, 500)
+    const max = parseMaxSeq((data || []).map((r) => r.receipt_number), 'KWT')
+    return formatReceiptNumber(max + 1)
   }
 
   async listPOs(): Promise<PurchaseOrderSummary[]> {
@@ -549,7 +1436,7 @@ class SupabaseStore implements InventoryStore {
     ])
     if (posRes.error) throw new AppError(`Gagal memuat daftar PO: ${posRes.error.message}`, 500)
     if (invRes.error) throw new AppError(`Gagal memuat invoice PO: ${invRes.error.message}`, 500)
-    if (itemsRes.error) throw new AppError(`Gagal memuat item PO: ${itemsRes.error.message}`, 500)
+    if (itemsRes.error) throw new AppError(`Gagal memuat barang PO: ${itemsRes.error.message}`, 500)
     if (payRes.error) throw new AppError(`Gagal memuat pembayaran PO: ${payRes.error.message}`, 500)
 
     const invCountMap = new Map<string, number>()
@@ -559,9 +1446,9 @@ class SupabaseStore implements InventoryStore {
 
     const totalMap = new Map<string, number>()
     const lineCountMap = new Map<string, number>()
-    for (const it of itemsRes.data || []) {
-      totalMap.set(it.po_id, (totalMap.get(it.po_id) ?? 0) + toNum(it.subtotal))
-      lineCountMap.set(it.po_id, (lineCountMap.get(it.po_id) ?? 0) + 1)
+    for (const line of itemsRes.data || []) {
+      totalMap.set(line.po_id, (totalMap.get(line.po_id) ?? 0) + toNum(line.subtotal))
+      lineCountMap.set(line.po_id, (lineCountMap.get(line.po_id) ?? 0) + 1)
     }
 
     const paidMap = new Map<string, number>()
@@ -582,6 +1469,8 @@ class SupabaseStore implements InventoryStore {
         delivery_address: po.delivery_address || '',
         delivery_lat: po.delivery_lat ?? null,
         delivery_lng: po.delivery_lng ?? null,
+        created_by_name: po.created_by_name || '',
+        created_by_role: po.created_by_role || '',
         created_at: po.created_at,
         invoice_count: invCountMap.get(po.id) ?? 0,
         item_line_count: lineCountMap.get(po.id) ?? 0,
@@ -594,46 +1483,64 @@ class SupabaseStore implements InventoryStore {
   }
 
   async getPODetail(poId: string): Promise<PurchaseOrderDetail> {
-    const { data: po, error: poErr } = await this.sb.from('purchase_orders').select('*').eq('id', poId).maybeSingle()
-    if (poErr) throw new AppError(`Gagal memuat rincian PO: ${poErr.message}`, 500)
-    if (!po) throw new AppError('PO tidak ditemukan.', 404)
-
-    const [invRes, itemsRes, payRes] = await Promise.all([
+    const [poRes, invRes, itemsRes, payRes] = await Promise.all([
+      this.sb.from('purchase_orders').select('*').eq('id', poId).maybeSingle(),
       this.sb.from('po_invoices').select('*').eq('po_id', poId).order('sequence_no', { ascending: true }),
       this.sb.from('po_items').select('*').eq('po_id', poId),
       this.sb.from('po_payments').select('*').eq('po_id', poId),
     ])
-    if (invRes.error) throw new AppError(invRes.error.message, 500)
-    if (itemsRes.error) throw new AppError(itemsRes.error.message, 500)
-    if (payRes.error) throw new AppError(payRes.error.message, 500)
 
-    const invMap = new Map<string, string>()
+    if (poRes.error) throw new AppError(`Gagal memuat PO: ${poRes.error.message}`, 500)
+    if (!poRes.data) throw new AppError('PO tidak ditemukan.', 404)
+    if (invRes.error) throw new AppError(`Gagal memuat daftar invoice: ${invRes.error.message}`, 500)
+    if (itemsRes.error) throw new AppError(`Gagal memuat barang PO: ${itemsRes.error.message}`, 500)
+    if (payRes.error) throw new AppError(`Gagal memuat pembayaran PO: ${payRes.error.message}`, 500)
+
+    const invNumberMap = new Map<string, string>()
     for (const inv of invRes.data || []) {
-      invMap.set(inv.id, inv.invoice_number)
+      invNumberMap.set(inv.id, inv.invoice_number)
     }
 
     const allItems: POItemRecord[] = sortPOItemsAsc(
-      (itemsRes.data || []).map((it) => ({
-        ...it,
-        invoice_number: invMap.get(it.invoice_id) || '',
-        qty: toNum(it.qty),
-        unit_price: toNum(it.unit_price),
-        subtotal: toNum(it.subtotal),
+      (itemsRes.data || []).map((row) => ({
+        id: row.id,
+        po_id: row.po_id,
+        invoice_id: row.invoice_id,
+        invoice_number: invNumberMap.get(row.invoice_id) || '-',
+        item_id: row.item_id,
+        order_date: row.order_date,
+        kode_barang: row.kode_barang,
+        nama_barang: row.nama_barang,
+        ukuran: row.ukuran,
+        satuan: row.satuan,
+        qty: toNum(row.qty),
+        unit_price: toNum(row.unit_price),
+        subtotal: toNum(row.subtotal),
+        created_at: row.created_at,
       })),
     )
 
     const allPayments: POPaymentRecord[] = sortPOPaymentsAsc(
-      (payRes.data || []).map((p) => ({
-        ...p,
-        invoice_number: invMap.get(p.invoice_id) || '',
-        amount: toNum(p.amount),
-        remaining_after: toNum(p.remaining_after),
+      (payRes.data || []).map((row) => ({
+        id: row.id,
+        receipt_number: row.receipt_number,
+        po_id: row.po_id,
+        invoice_id: row.invoice_id,
+        invoice_number: invNumberMap.get(row.invoice_id) || '-',
+        payment_date: row.payment_date,
+        amount: toNum(row.amount),
+        remaining_after: toNum(row.remaining_after),
+        notes: row.notes || '',
+        created_by: row.created_by,
+        created_by_name: row.created_by_name || '',
+        created_by_role: row.created_by_role || '',
+        created_at: row.created_at,
       })),
     )
 
     const invoices: POInvoiceSummary[] = (invRes.data || []).map((inv) => {
-      const invItems = allItems.filter((it) => it.invoice_id === inv.id)
-      const invPayments = allPayments.filter((p) => p.invoice_id === inv.id)
+      const invItems = allItems.filter((x) => x.invoice_id === inv.id)
+      const invPayments = allPayments.filter((x) => x.invoice_id === inv.id)
       const total = invItems.reduce((s, x) => s + x.subtotal, 0)
       const paid = invPayments.reduce((s, x) => s + x.amount, 0)
       const remaining = Math.max(0, total - paid)
@@ -652,9 +1559,10 @@ class SupabaseStore implements InventoryStore {
       }
     })
 
-    const total = invoices.reduce((s, i) => s + i.total_amount, 0)
-    const paid = invoices.reduce((s, i) => s + i.paid_amount, 0)
-    const remaining = Math.max(0, total - paid)
+    const po = poRes.data
+    const totalAmount = invoices.reduce((s, i) => s + i.total_amount, 0)
+    const paidAmount = invoices.reduce((s, i) => s + i.paid_amount, 0)
+    const remainingAmount = Math.max(0, totalAmount - paidAmount)
 
     return {
       id: po.id,
@@ -665,25 +1573,26 @@ class SupabaseStore implements InventoryStore {
       delivery_address: po.delivery_address || '',
       delivery_lat: po.delivery_lat ?? null,
       delivery_lng: po.delivery_lng ?? null,
+      created_by_name: po.created_by_name || '',
+      created_by_role: po.created_by_role || '',
       created_at: po.created_at,
       invoice_count: invoices.length,
       item_line_count: allItems.length,
-      total_amount: total,
-      paid_amount: paid,
-      remaining_amount: remaining,
-      status: computePaymentStatus(total, paid),
+      total_amount: totalAmount,
+      paid_amount: paidAmount,
+      remaining_amount: remainingAmount,
+      status: computePaymentStatus(totalAmount, paidAmount),
       invoices,
       items: allItems,
       payments: allPayments,
     }
   }
 
-  private async fetchAndValidateItems(lines: Array<{ item_id: string; qty: number }>): Promise<{
-    itemMap: Map<string, Item>
-    requestedMap: Map<string, number>
-  }> {
+  private async validateAndFetchItemsForOrder(
+    lines: Array<{ item_id: string; qty: number }>,
+  ): Promise<{ itemMap: Map<string, Item>; requestedMap: Map<string, number> }> {
     const requestedMap = aggregateRequestedQty(lines)
-    const ids = Array.from(requestedMap.keys())
+    const ids = [...requestedMap.keys()]
     const { data, error } = await this.sb.from('items').select('*').in('id', ids)
     if (error) throw new AppError(`Gagal memeriksa stok barang: ${error.message}`, 500)
 
@@ -697,15 +1606,12 @@ class SupabaseStore implements InventoryStore {
       })
     }
 
-    // Validasi stok keseluruhan sebelum memotong satu pun barang
     for (const [itemId, reqQty] of requestedMap.entries()) {
       const item = itemMap.get(itemId)
-      if (!item) {
-        throw new AppError('Salah satu barang yang dipilih tidak ditemukan.', 404)
-      }
+      if (!item) throw new AppError('Salah satu barang tidak ditemukan.', 404)
       if (item.stok < reqQty) {
         throw new AppError(
-          `Stok "${item.nama} (${item.ukuran})" tidak mencukupi (tersedia ${item.stok} ${item.satuan}, diminta ${reqQty} ${item.satuan}). Seluruh transaksi ditolak.`,
+          `Stok tidak mencukupi untuk "${item.nama} (${item.ukuran})" [${item.kode}]. Tersedia ${item.stok} ${item.satuan}, diminta ${reqQty} ${item.satuan}. Transaksi dibatalkan.`,
           400,
         )
       }
@@ -714,39 +1620,35 @@ class SupabaseStore implements InventoryStore {
     return { itemMap, requestedMap }
   }
 
-  async createPO(input: CreatePOInput, userId: string): Promise<PurchaseOrderDetail> {
+  async createPO(input: CreatePOInput, actor: ActivityActor): Promise<PurchaseOrderDetail> {
     const customerName = (input.customer_name || '').trim()
     const orderDate = (input.order_date || '').trim()
     if (!customerName) throw new AppError('Nama pemesan wajib diisi.', 400)
     if (!orderDate) throw new AppError('Tanggal pesan wajib diisi.', 400)
 
-    const { itemMap, requestedMap } = await this.fetchAndValidateItems(input.items)
+    const { itemMap, requestedMap } = await this.validateAndFetchItemsForOrder(input.items)
 
-    const computedLines = input.items.map((line) => {
-      const item = itemMap.get(line.item_id)!
-      const qty = Math.floor(Number(line.qty))
-      return {
-        item,
-        qty,
-        unit_price: item.harga,
-        subtotal: item.harga * qty,
-      }
+    const linePayloads = input.items.map((l) => {
+      const item = itemMap.get(l.item_id)!
+      const qty = Math.floor(Number(l.qty))
+      return { item, qty, unit_price: item.harga, subtotal: item.harga * qty }
     })
-    const grandTotal = computedLines.reduce((s, l) => s + l.subtotal, 0)
+    const grandTotal = linePayloads.reduce((s, x) => s + x.subtotal, 0)
 
     const initialPay = Number(input.initial_payment_amount || 0)
     if (!Number.isFinite(initialPay) || initialPay < 0) {
       throw new AppError('Nominal pembayaran awal tidak valid.', 400)
     }
     if (initialPay > grandTotal) {
-      throw new AppError(`Pembayaran awal tidak boleh melebihi total tagihan (Rp${grandTotal.toLocaleString('id-ID')}).`, 400)
+      throw new AppError(
+        `Pembayaran awal (Rp${initialPay.toLocaleString('id-ID')}) melebihi total tagihan (Rp${grandTotal.toLocaleString('id-ID')}).`,
+        400,
+      )
     }
-    const payDate = (input.initial_payment_date || orderDate).trim()
 
-    const poNumber = await this.nextPONumber()
+    const poNumber = await this.getNextPONumber()
     const invoiceNumber = formatInvoiceNumber(poNumber, 1)
 
-    // 1. Insert PO
     const { data: po, error: poErr } = await this.sb
       .from('purchase_orders')
       .insert({
@@ -757,13 +1659,14 @@ class SupabaseStore implements InventoryStore {
         delivery_address: (input.delivery_address || '').trim(),
         delivery_lat: input.delivery_lat ?? null,
         delivery_lng: input.delivery_lng ?? null,
-        created_by: userId,
+        created_by: actor.id,
+        created_by_name: actor.name,
+        created_by_role: actor.role,
       })
       .select('*')
       .single()
     if (poErr) throw new AppError(`Gagal membuat PO: ${poErr.message}`, 500)
 
-    // 2. Insert first invoice
     const { data: invoice, error: invErr } = await this.sb
       .from('po_invoices')
       .insert({
@@ -778,97 +1681,98 @@ class SupabaseStore implements InventoryStore {
       throw new AppError(`Gagal membuat invoice pertama: ${invErr.message}`, 500)
     }
 
-    // 3. Deduct stocks
-    const deducted: Array<{ id: string; prevStock: number }> = []
-    try {
-      for (const [itemId, reqQty] of requestedMap.entries()) {
-        const item = itemMap.get(itemId)!
-        const { error: updErr } = await this.sb
-          .from('items')
-          .update({ stok: item.stok - reqQty, updated_at: new Date().toISOString() })
-          .eq('id', itemId)
-        if (updErr) throw updErr
-        deducted.push({ id: itemId, prevStock: item.stok })
-      }
+    // Potong stok semua item
+    const now = new Date().toISOString()
+    for (const [itemId, reqQty] of requestedMap.entries()) {
+      const item = itemMap.get(itemId)!
+      const { error: stErr } = await this.sb
+        .from('items')
+        .update({ stok: item.stok - reqQty, updated_at: now })
+        .eq('id', itemId)
+      if (stErr) throw new AppError(`Gagal memotong stok barang: ${stErr.message}`, 500)
+    }
 
-      // 4. Insert PO items
-      const poItemsPayload = computedLines.map((l) => ({
+    const { error: piErr } = await this.sb.from('po_items').insert(
+      linePayloads.map((lp) => ({
         po_id: po.id,
         invoice_id: invoice.id,
-        item_id: l.item.id,
+        item_id: lp.item.id,
         order_date: orderDate,
-        kode_barang: l.item.kode,
-        nama_barang: l.item.nama,
-        ukuran: l.item.ukuran,
-        satuan: l.item.satuan,
-        qty: l.qty,
-        unit_price: l.unit_price,
-        subtotal: l.subtotal,
-      }))
-      const { error: piErr } = await this.sb.from('po_items').insert(poItemsPayload)
-      if (piErr) throw piErr
+        kode_barang: lp.item.kode,
+        nama_barang: lp.item.nama,
+        ukuran: lp.item.ukuran,
+        satuan: lp.item.satuan,
+        qty: lp.qty,
+        unit_price: lp.unit_price,
+        subtotal: lp.subtotal,
+      })),
+    )
+    if (piErr) throw new AppError(`Gagal menyimpan item PO: ${piErr.message}`, 500)
 
-      // 5. Insert automatic stock_out logs
-      const stockOutPayload = computedLines.map((l) => ({
+    const { error: soErr } = await this.sb.from('stock_out').insert(
+      linePayloads.map((lp) => ({
+        batch_code: poNumber,
         tanggal: orderDate,
-        item_id: l.item.id,
-        kode_barang: l.item.kode,
-        nama_barang: l.item.nama,
-        ukuran: l.item.ukuran,
-        satuan: l.item.satuan,
-        jumlah: l.qty,
+        item_id: lp.item.id,
+        kode_barang: lp.item.kode,
+        nama_barang: lp.item.nama,
+        ukuran: lp.item.ukuran,
+        satuan: lp.item.satuan,
+        jumlah: lp.qty,
         source: 'po',
         po_id: po.id,
         po_number: poNumber,
         invoice_number: invoiceNumber,
         customer_name: customerName,
         catatan: `Pesanan otomatis ${poNumber} (${invoiceNumber}) — ${customerName}`,
-        created_by: userId,
-      }))
-      const { error: soErr } = await this.sb.from('stock_out').insert(stockOutPayload)
-      if (soErr) throw soErr
+        created_by: actor.id,
+        created_by_name: actor.name,
+        created_by_role: actor.role,
+      })),
+    )
+    if (soErr) throw new AppError(`Gagal mencatat barang keluar PO: ${soErr.message}`, 500)
 
-      // 6. Optional initial payment -> receipt
-      if (initialPay > 0) {
-        const receiptNumber = await this.nextReceiptNumber()
-        const { error: payErr } = await this.sb.from('po_payments').insert({
-          receipt_number: receiptNumber,
-          po_id: po.id,
-          invoice_id: invoice.id,
-          payment_date: payDate,
-          amount: initialPay,
-          remaining_after: Math.max(0, grandTotal - initialPay),
-          notes: (input.initial_payment_notes || 'Pembayaran awal').trim(),
-          created_by: userId,
-        })
-        if (payErr) throw payErr
-      }
-    } catch (err) {
-      for (const d of deducted) {
-        await this.sb.from('items').update({ stok: d.prevStock }).eq('id', d.id)
-      }
-      await this.sb.from('stock_out').delete().eq('po_id', po.id)
-      await this.sb.from('purchase_orders').delete().eq('id', po.id)
-      throw new AppError(`Transaksi PO dibatalkan: ${err instanceof Error ? err.message : 'Kesalahan database'}`, 500)
+    if (initialPay > 0) {
+      const receiptNumber = await this.getNextReceiptNumber()
+      const { error: payErr } = await this.sb.from('po_payments').insert({
+        receipt_number: receiptNumber,
+        po_id: po.id,
+        invoice_id: invoice.id,
+        payment_date: (input.initial_payment_date || orderDate).trim(),
+        amount: initialPay,
+        remaining_after: Math.max(0, grandTotal - initialPay),
+        notes: (input.initial_payment_notes || 'Pembayaran awal').trim(),
+        created_by: actor.id,
+        created_by_name: actor.name,
+        created_by_role: actor.role,
+      })
+      if (payErr) throw new AppError(`Gagal menyimpan pembayaran awal: ${payErr.message}`, 500)
     }
+
+    await this.logActivity({
+      action: 'PO_CREATE',
+      module: 'Pesanan / PO',
+      entity_id: po.id,
+      entity_label: poNumber,
+      description: `Membuat ${poNumber} untuk ${customerName} (${linePayloads.length} baris, total Rp${grandTotal.toLocaleString('id-ID')}${initialPay > 0 ? `, DP Rp${initialPay.toLocaleString('id-ID')}` : ''})`,
+      actor,
+    })
 
     return this.getPODetail(po.id)
   }
 
-  async addPOItems(poId: string, input: AddPOItemsInput, userId: string): Promise<PurchaseOrderDetail> {
+  async addPOItems(poId: string, input: AddPOItemsInput, actor: ActivityActor): Promise<PurchaseOrderDetail> {
     const orderDate = (input.order_date || '').trim()
     if (!orderDate) throw new AppError('Tanggal pesan tambahan wajib diisi.', 400)
 
     const detail = await this.getPODetail(poId)
-    const { itemMap, requestedMap } = await this.fetchAndValidateItems(input.items)
+    const { itemMap, requestedMap } = await this.validateAndFetchItemsForOrder(input.items)
 
-    let targetInvoiceId: string
-    let targetInvoiceNumber: string
-    let createdNewInvoiceId: string | null = null
+    let targetInvoiceId = ''
+    let targetInvoiceNumber = ''
 
     if (input.invoice_id === 'new') {
-      const maxSeq = detail.invoices.reduce((m, i) => Math.max(m, i.sequence_no), 0)
-      const nextSeq = maxSeq + 1
+      const nextSeq = detail.invoices.reduce((m, inv) => Math.max(m, inv.sequence_no), 0) + 1
       targetInvoiceNumber = formatInvoiceNumber(detail.po_number, nextSeq)
       const { data: newInv, error: invErr } = await this.sb
         .from('po_invoices')
@@ -881,80 +1785,77 @@ class SupabaseStore implements InventoryStore {
         .single()
       if (invErr) throw new AppError(`Gagal membuat invoice baru: ${invErr.message}`, 500)
       targetInvoiceId = newInv.id
-      createdNewInvoiceId = newInv.id
     } else {
-      const found = detail.invoices.find((i) => i.id === input.invoice_id)
+      const found = detail.invoices.find((inv) => inv.id === input.invoice_id)
       if (!found) throw new AppError('Invoice tujuan tidak ditemukan pada PO ini.', 404)
       targetInvoiceId = found.id
       targetInvoiceNumber = found.invoice_number
     }
 
-    const computedLines = input.items.map((line) => {
-      const item = itemMap.get(line.item_id)!
-      const qty = Math.floor(Number(line.qty))
-      return {
-        item,
-        qty,
-        unit_price: item.harga,
-        subtotal: item.harga * qty,
-      }
+    const now = new Date().toISOString()
+    for (const [itemId, reqQty] of requestedMap.entries()) {
+      const item = itemMap.get(itemId)!
+      const { error: stErr } = await this.sb
+        .from('items')
+        .update({ stok: item.stok - reqQty, updated_at: now })
+        .eq('id', itemId)
+      if (stErr) throw new AppError(`Gagal memotong stok barang: ${stErr.message}`, 500)
+    }
+
+    const linePayloads = input.items.map((l) => {
+      const item = itemMap.get(l.item_id)!
+      const qty = Math.floor(Number(l.qty))
+      return { item, qty, unit_price: item.harga, subtotal: item.harga * qty }
     })
 
-    const deducted: Array<{ id: string; prevStock: number }> = []
-    try {
-      for (const [itemId, reqQty] of requestedMap.entries()) {
-        const item = itemMap.get(itemId)!
-        const { error: updErr } = await this.sb
-          .from('items')
-          .update({ stok: item.stok - reqQty, updated_at: new Date().toISOString() })
-          .eq('id', itemId)
-        if (updErr) throw updErr
-        deducted.push({ id: itemId, prevStock: item.stok })
-      }
-
-      const poItemsPayload = computedLines.map((l) => ({
+    const { error: piErr } = await this.sb.from('po_items').insert(
+      linePayloads.map((lp) => ({
         po_id: poId,
         invoice_id: targetInvoiceId,
-        item_id: l.item.id,
+        item_id: lp.item.id,
         order_date: orderDate,
-        kode_barang: l.item.kode,
-        nama_barang: l.item.nama,
-        ukuran: l.item.ukuran,
-        satuan: l.item.satuan,
-        qty: l.qty,
-        unit_price: l.unit_price,
-        subtotal: l.subtotal,
-      }))
-      const { error: piErr } = await this.sb.from('po_items').insert(poItemsPayload)
-      if (piErr) throw piErr
+        kode_barang: lp.item.kode,
+        nama_barang: lp.item.nama,
+        ukuran: lp.item.ukuran,
+        satuan: lp.item.satuan,
+        qty: lp.qty,
+        unit_price: lp.unit_price,
+        subtotal: lp.subtotal,
+      })),
+    )
+    if (piErr) throw new AppError(`Gagal menambah baris barang PO: ${piErr.message}`, 500)
 
-      const stockOutPayload = computedLines.map((l) => ({
+    const { error: soErr } = await this.sb.from('stock_out').insert(
+      linePayloads.map((lp) => ({
+        batch_code: detail.po_number,
         tanggal: orderDate,
-        item_id: l.item.id,
-        kode_barang: l.item.kode,
-        nama_barang: l.item.nama,
-        ukuran: l.item.ukuran,
-        satuan: l.item.satuan,
-        jumlah: l.qty,
+        item_id: lp.item.id,
+        kode_barang: lp.item.kode,
+        nama_barang: lp.item.nama,
+        ukuran: lp.item.ukuran,
+        satuan: lp.item.satuan,
+        jumlah: lp.qty,
         source: 'po',
         po_id: poId,
         po_number: detail.po_number,
         invoice_number: targetInvoiceNumber,
         customer_name: detail.customer_name,
         catatan: `Tambahan pesanan ${detail.po_number} (${targetInvoiceNumber}) — ${detail.customer_name}`,
-        created_by: userId,
-      }))
-      const { error: soErr } = await this.sb.from('stock_out').insert(stockOutPayload)
-      if (soErr) throw soErr
-    } catch (err) {
-      for (const d of deducted) {
-        await this.sb.from('items').update({ stok: d.prevStock }).eq('id', d.id)
-      }
-      if (createdNewInvoiceId) {
-        await this.sb.from('po_invoices').delete().eq('id', createdNewInvoiceId)
-      }
-      throw new AppError(`Penambahan pesanan dibatalkan: ${err instanceof Error ? err.message : 'Kesalahan database'}`, 500)
-    }
+        created_by: actor.id,
+        created_by_name: actor.name,
+        created_by_role: actor.role,
+      })),
+    )
+    if (soErr) throw new AppError(`Gagal mencatat barang keluar tambahan PO: ${soErr.message}`, 500)
+
+    await this.logActivity({
+      action: 'PO_ADD_ITEMS',
+      module: 'Pesanan / PO',
+      entity_id: poId,
+      entity_label: targetInvoiceNumber,
+      description: `Menambah ${linePayloads.length} baris pesanan ke ${detail.po_number} (${targetInvoiceNumber})`,
+      actor,
+    })
 
     return this.getPODetail(poId)
   }
@@ -962,15 +1863,15 @@ class SupabaseStore implements InventoryStore {
   async recordPOPayment(
     poId: string,
     input: CreatePOPaymentInput,
-    userId: string,
+    actor: ActivityActor,
   ): Promise<{ po: PurchaseOrderDetail; payment: POPaymentRecord }> {
     const paymentDate = (input.payment_date || '').trim()
     const amount = Number(input.amount)
-    if (!paymentDate) throw new AppError('Tanggal bayar wajib diisi.', 400)
+    if (!paymentDate) throw new AppError('Tanggal pembayaran wajib diisi.', 400)
     if (!Number.isFinite(amount) || amount <= 0) throw new AppError('Nominal pembayaran harus lebih dari 0.', 400)
 
     const detail = await this.getPODetail(poId)
-    const invoice = detail.invoices.find((i) => i.id === input.invoice_id)
+    const invoice = detail.invoices.find((inv) => inv.id === input.invoice_id)
     if (!invoice) throw new AppError('Invoice tujuan tidak ditemukan pada PO ini.', 404)
     if (invoice.remaining_amount <= 0) {
       throw new AppError(`Invoice ${invoice.invoice_number} sudah lunas.`, 400)
@@ -982,10 +1883,10 @@ class SupabaseStore implements InventoryStore {
       )
     }
 
-    const receiptNumber = await this.nextReceiptNumber()
+    const receiptNumber = await this.getNextReceiptNumber()
     const remainingAfter = Math.max(0, invoice.remaining_amount - amount)
 
-    const { data, error } = await this.sb
+    const { data: payRow, error } = await this.sb
       .from('po_payments')
       .insert({
         receipt_number: receiptNumber,
@@ -995,21 +1896,43 @@ class SupabaseStore implements InventoryStore {
         amount,
         remaining_after: remainingAfter,
         notes: (input.notes || '').trim(),
-        created_by: userId,
+        created_by: actor.id,
+        created_by_name: actor.name,
+        created_by_role: actor.role,
       })
       .select('*')
       .single()
     if (error) throw new AppError(`Gagal mencatat pembayaran: ${error.message}`, 500)
 
+    await this.logActivity({
+      action: 'PO_PAYMENT',
+      module: 'Pesanan / PO',
+      entity_id: poId,
+      entity_label: receiptNumber,
+      description: `Mencatat pembayaran ${receiptNumber} sebesar Rp${amount.toLocaleString('id-ID')} untuk ${invoice.invoice_number} (${detail.customer_name})`,
+      actor,
+    })
+
     const updatedPo = await this.getPODetail(poId)
     const payment: POPaymentRecord = {
-      ...data,
+      id: payRow.id,
+      receipt_number: payRow.receipt_number,
+      po_id: payRow.po_id,
+      invoice_id: payRow.invoice_id,
       invoice_number: invoice.invoice_number,
-      amount: toNum(data.amount),
-      remaining_after: toNum(data.remaining_after),
+      payment_date: payRow.payment_date,
+      amount: toNum(payRow.amount),
+      remaining_after: toNum(payRow.remaining_after),
+      notes: payRow.notes || '',
+      created_by: payRow.created_by,
+      created_by_name: payRow.created_by_name || actor.name,
+      created_by_role: payRow.created_by_role || actor.role,
+      created_at: payRow.created_at,
     }
     return { po: updatedPo, payment }
   }
+
+  /* ---------- Stock Opname (Batch All Items + Arsip Surplus/Kurang) ---------- */
 
   async listStockOpnames(): Promise<StockOpnameRecord[]> {
     const { data, error } = await this.sb
@@ -1018,37 +1941,71 @@ class SupabaseStore implements InventoryStore {
       .order('tanggal', { ascending: false })
       .order('created_at', { ascending: false })
     if (error) throw new AppError(`Gagal memuat riwayat stock opname: ${error.message}`, 500)
-    return (data || []).map((r) => ({
-      ...r,
-      stok_sistem: toNum(r.stok_sistem),
-      stok_fisik: toNum(r.stok_fisik),
-      selisih: toNum(r.selisih),
-    }))
+    return (data || []).map((r) => {
+      const selisih = toNum(r.selisih)
+      return {
+        ...r,
+        batch_code: r.batch_code || '',
+        stok_sistem: toNum(r.stok_sistem),
+        stok_fisik: toNum(r.stok_fisik),
+        selisih,
+        status_selisih: (r.status_selisih as OpnameDiffStatus) || computeDiffStatus(selisih),
+      }
+    }) as StockOpnameRecord[]
   }
 
-  async createStockOpname(input: CreateStockOpnameInput, userId: string): Promise<StockOpnameRecord> {
-    const stokFisik = Math.floor(Number(input.stok_fisik))
-    if (!input.tanggal) throw new AppError('Tanggal opname wajib diisi.', 400)
-    if (!input.item_id) throw new AppError('Barang wajib dipilih.', 400)
-    if (!Number.isFinite(stokFisik) || stokFisik < 0) throw new AppError('Hasil hitung fisik tidak boleh negatif.', 400)
+  async createStockOpnameBatch(
+    input: CreateStockOpnameBatchInput,
+    actor: ActivityActor,
+  ): Promise<{ records: StockOpnameRecord[]; batch_code: string }> {
+    const tanggal = (input.tanggal || '').trim()
+    if (!tanggal) throw new AppError('Tanggal stock opname wajib diisi.', 400)
+    if (!Array.isArray(input.items) || input.items.length === 0) {
+      throw new AppError('Minimal ada 1 barang yang di-opname.', 400)
+    }
 
-    const { data: item, error: itemErr } = await this.sb.from('items').select('*').eq('id', input.item_id).maybeSingle()
-    if (itemErr) throw new AppError(`Gagal mencari barang: ${itemErr.message}`, 500)
-    if (!item) throw new AppError('Barang tidak ditemukan.', 404)
+    const itemIds = [...new Set(input.items.map((x) => x.item_id).filter(Boolean))]
+    const { data: dbItems, error: itErr } = await this.sb.from('items').select('*').in('id', itemIds)
+    if (itErr) throw new AppError(`Gagal membaca data barang: ${itErr.message}`, 500)
 
-    const stokSistem = toNum(item.stok)
-    const selisih = stokFisik - stokSistem
+    const itemMap = new Map<string, Item>()
+    for (const row of dbItems || []) {
+      itemMap.set(row.id, { ...row, harga: toNum(row.harga), stok: toNum(row.stok), stok_awal: toNum(row.stok_awal) })
+    }
 
-    const { error: updErr } = await this.sb
-      .from('items')
-      .update({ stok: stokFisik, updated_at: new Date().toISOString() })
-      .eq('id', item.id)
-    if (updErr) throw new AppError(`Gagal menyesuaikan stok: ${updErr.message}`, 500)
+    const batchCode = await this.getNextCode('stock_opnames', 'batch_code', 'SO')
+    const now = new Date().toISOString()
+    const payloads: Array<Record<string, unknown>> = []
 
-    const { data, error } = await this.sb
-      .from('stock_opnames')
-      .insert({
-        tanggal: input.tanggal,
+    let surplusCount = 0
+    let kurangCount = 0
+
+    for (const row of input.items) {
+      const item = itemMap.get(row.item_id)
+      if (!item) throw new AppError('Salah satu barang opname tidak ditemukan.', 404)
+      const stokFisik = Math.floor(Number(row.stok_fisik))
+      if (!Number.isFinite(stokFisik) || stokFisik < 0) {
+        throw new AppError(`Stok aktual "${item.nama}" tidak boleh negatif.`, 400)
+      }
+
+      const stokSistem = item.stok
+      const selisih = stokFisik - stokSistem
+      const statusSelisih = computeDiffStatus(selisih)
+      if (statusSelisih === 'surplus') surplusCount += 1
+      if (statusSelisih === 'kurang') kurangCount += 1
+
+      if (selisih !== 0) {
+        const { error: upErr } = await this.sb
+          .from('items')
+          .update({ stok: stokFisik, updated_at: now })
+          .eq('id', item.id)
+        if (upErr) throw new AppError(`Gagal menyesuaikan stok ${item.nama}: ${upErr.message}`, 500)
+        item.stok = stokFisik
+      }
+
+      payloads.push({
+        batch_code: batchCode,
+        tanggal,
         item_id: item.id,
         kode_barang: item.kode,
         nama_barang: item.nama,
@@ -1057,34 +2014,65 @@ class SupabaseStore implements InventoryStore {
         stok_sistem: stokSistem,
         stok_fisik: stokFisik,
         selisih,
-        catatan: (input.catatan || '').trim(),
-        created_by: userId,
+        status_selisih: statusSelisih,
+        catatan: (row.catatan || '').trim(),
+        created_by: actor.id,
+        created_by_name: actor.name,
+        created_by_role: actor.role,
       })
-      .select('*')
-      .single()
-    if (error) {
-      await this.sb.from('items').update({ stok: stokSistem }).eq('id', item.id)
-      throw new AppError(`Gagal menyimpan stock opname: ${error.message}`, 500)
     }
 
+    const { data: inserted, error: insErr } = await this.sb.from('stock_opnames').insert(payloads).select('*')
+    if (insErr) throw new AppError(`Gagal menyimpan stock opname: ${insErr.message}`, 500)
+
+    await this.logActivity({
+      action: 'STOCK_OPNAME',
+      module: 'Stock Opname',
+      entity_id: inserted?.[0]?.id || null,
+      entity_label: batchCode,
+      description: `Menyimpan Stock Opname ${batchCode} untuk ${payloads.length} barang (${surplusCount} surplus, ${kurangCount} kurang/hilang)`,
+      actor,
+    })
+
     return {
-      ...data,
-      stok_sistem: toNum(data.stok_sistem),
-      stok_fisik: toNum(data.stok_fisik),
-      selisih: toNum(data.selisih),
+      batch_code: batchCode,
+      records: (inserted || []).map((r) => ({
+        ...r,
+        stok_sistem: toNum(r.stok_sistem),
+        stok_fisik: toNum(r.stok_fisik),
+        selisih: toNum(r.selisih),
+        status_selisih: (r.status_selisih as OpnameDiffStatus) || computeDiffStatus(toNum(r.selisih)),
+      })) as StockOpnameRecord[],
     }
   }
 
+  async listActivities(limit = 200): Promise<ActivityLogRecord[]> {
+    const { data, error } = await this.sb
+      .from('activity_logs')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(Math.min(Math.max(1, limit), 500))
+    if (error) {
+      if (error.message.includes('activity_logs')) return []
+      throw new AppError(`Gagal memuat riwayat aktivitas: ${error.message}`, 500)
+    }
+    return (data || []) as ActivityLogRecord[]
+  }
+
   async getDashboard(): Promise<DashboardSummary> {
-    const [settings, items, pos, stockIn, stockOut] = await Promise.all([
+    const [settings, items, pos, stockIn, stockOut, activities, recipes] = await Promise.all([
       this.getSettings(),
       this.listItems(),
       this.listPOs(),
       this.listStockIn(),
       this.listStockOut(),
+      this.listActivities(10).catch(() => [] as ActivityLogRecord[]),
+      this.listRecipes().catch(() => [] as RecipeRecord[]),
     ])
+
     const threshold = settings.low_stock_threshold
     const lowStockItems = items.filter((i) => i.stok <= threshold)
+
     return {
       total_item_types: items.length,
       total_stock: items.reduce((s, i) => s + i.stok, 0),
@@ -1097,18 +2085,21 @@ class SupabaseStore implements InventoryStore {
       total_po_amount: pos.reduce((s, p) => s + p.total_amount, 0),
       total_po_paid: pos.reduce((s, p) => s + p.paid_amount, 0),
       total_po_remaining: pos.reduce((s, p) => s + p.remaining_amount, 0),
+      pending_recipe_in_count: recipes.filter((r) => r.recipe_type === 'in' && r.status === 'pending').length,
+      pending_recipe_out_count: recipes.filter((r) => r.recipe_type === 'out' && r.status === 'pending').length,
+      edited_recipes_count: recipes.filter((r) => r.is_edited).length,
       low_stock_items: lowStockItems.slice(0, 8),
       recent_pos: pos.slice(0, 6),
-      recent_stock_in: stockIn.slice(0, 5),
-      recent_stock_out: stockOut.slice(0, 5),
+      recent_stock_in: stockIn.slice(0, 6),
+      recent_stock_out: stockOut.slice(0, 6),
+      recent_activities: activities.slice(0, 8),
       storage_mode: this.mode,
     }
   }
 }
 
 /* ============================================================================
- * 2. LOCAL DEMO STORE (Active automatically when .dev.vars has placeholder URL)
- *    Implements 100% identical business logic & pre-seeds the Stokruang spec!
+ * 2. LOCAL DEMO STORE (Fallback in-memory saat .dev.vars belum diisi)
  * ========================================================================== */
 
 interface DemoPO {
@@ -1120,7 +2111,8 @@ interface DemoPO {
   delivery_address: string
   delivery_lat: number | null
   delivery_lng: number | null
-  created_by: string | null
+  created_by_name: string
+  created_by_role: string
   created_at: string
 }
 
@@ -1136,350 +2128,338 @@ interface DemoState {
   users: UserRow[]
   settings: AppSettings
   items: Item[]
+  recipes: RecipeRecord[]
   stockIn: StockInRecord[]
   stockOut: StockOutRecord[]
+  stockOpnames: StockOpnameRecord[]
   pos: DemoPO[]
   invoices: DemoPOInvoice[]
   poItems: POItemRecord[]
   poPayments: POPaymentRecord[]
-  stockOpnames: StockOpnameRecord[]
+  activities: ActivityLogRecord[]
   poSeq: number
   receiptSeq: number
+  bmSeq: number
+  bkSeq: number
+  soSeq: number
+  rspInSeq: number
+  rspOutSeq: number
 }
 
-declare global {
-  // eslint-disable-next-line no-var
-  var __stokruangDemoState: DemoState | undefined
-}
-
-function createInitialDemoState(): DemoState {
-  const adminId = '00000000-0000-4000-8000-000000000001'
-  const adminHash = bcrypt.hashSync('admin123', 8)
-
-  const kaosId = '10000000-0000-4000-8000-000000000001'
-  const kaosMId = '10000000-0000-4000-8000-000000000002'
-  const hoodieId = '10000000-0000-4000-8000-000000000003'
-  const topiId = '10000000-0000-4000-8000-000000000004'
-  const celanaId = '10000000-0000-4000-8000-000000000005'
-  const sepatuId = '10000000-0000-4000-8000-000000000006'
-
-  const po1Id = '20000000-0000-4000-8000-000000000001'
-  const inv1Id = '30000000-0000-4000-8000-000000000001'
-  const inv2Id = '30000000-0000-4000-8000-000000000002'
-
-  return {
-    users: [
-      {
-        id: adminId,
-        email: 'admin@stokruang.id',
-        name: 'Admin Stokruang',
-        role: 'admin',
-        password_hash: adminHash,
-        created_at: '2026-11-25T08:00:00.000Z',
-      },
-    ],
-    settings: {
-      id: 1,
-      store_name: 'Stokruang Gudang Utama',
-      store_address: 'Jl. Gudang Utama No. 12, Bandung',
-      store_phone: '0812-3456-7890',
-      low_stock_threshold: 5,
-      latitude: -6.917464,
-      longitude: 107.619123,
-      updated_at: '2026-12-01T08:00:00.000Z',
-    },
-    items: [
-      {
-        id: kaosId,
-        kode: 'KS-001',
-        nama: 'Kaos',
-        ukuran: 'L',
-        satuan: 'pcs',
-        harga: 75000,
-        foto: '',
-        stok_awal: 30,
-        stok: 25,
-        created_at: '2026-11-28T08:00:00.000Z',
-        updated_at: '2026-12-01T09:00:00.000Z',
-      },
-      {
-        id: kaosMId,
-        kode: 'KS-001',
-        nama: 'Kaos',
-        ukuran: 'M',
-        satuan: 'pcs',
-        harga: 75000,
-        foto: '',
-        stok_awal: 20,
-        stok: 20,
-        created_at: '2026-11-28T08:05:00.000Z',
-        updated_at: '2026-11-28T08:05:00.000Z',
-      },
-      {
-        id: hoodieId,
-        kode: 'HD-001',
-        nama: 'Hoodie',
-        ukuran: 'XL',
-        satuan: 'pcs',
-        harga: 185000,
-        foto: '',
-        stok_awal: 15,
-        stok: 13,
-        created_at: '2026-11-28T08:10:00.000Z',
-        updated_at: '2026-12-03T10:00:00.000Z',
-      },
-      {
-        id: topiId,
-        kode: 'TP-001',
-        nama: 'Topi',
-        ukuran: 'All size',
-        satuan: 'pcs',
-        harga: 65000,
-        foto: '',
-        stok_awal: 25,
-        stok: 22,
-        created_at: '2026-11-28T08:15:00.000Z',
-        updated_at: '2026-12-05T11:00:00.000Z',
-      },
-      {
-        id: celanaId,
-        kode: 'CL-002',
-        nama: 'Celana Cargo',
-        ukuran: '32',
-        satuan: 'pcs',
-        harga: 145000,
-        foto: '',
-        stok_awal: 4,
-        stok: 4,
-        created_at: '2026-11-29T09:00:00.000Z',
-        updated_at: '2026-11-29T09:00:00.000Z',
-      },
-      {
-        id: sepatuId,
-        kode: 'SP-003',
-        nama: 'Sepatu Kanvas',
-        ukuran: '42',
-        satuan: 'pasang',
-        harga: 240000,
-        foto: '',
-        stok_awal: 3,
-        stok: 3,
-        created_at: '2026-11-29T09:30:00.000Z',
-        updated_at: '2026-11-29T09:30:00.000Z',
-      },
-    ],
-    stockIn: [
-      {
-        id: '40000000-0000-4000-8000-000000000001',
-        tanggal: '2026-11-30',
-        item_id: kaosId,
-        kode_barang: 'KS-001',
-        nama_barang: 'Kaos',
-        ukuran: 'L',
-        satuan: 'pcs',
-        jumlah: 10,
-        catatan: 'Restock awal dari konveksi',
-        created_by: adminId,
-        created_at: '2026-11-30T10:00:00.000Z',
-      },
-    ],
-    stockOut: [
-      {
-        id: '50000000-0000-4000-8000-000000000001',
-        tanggal: '2026-12-01',
-        item_id: kaosId,
-        kode_barang: 'KS-001',
-        nama_barang: 'Kaos',
-        ukuran: 'L',
-        satuan: 'pcs',
-        jumlah: 5,
-        source: 'po',
-        po_id: po1Id,
-        po_number: 'PO-00001',
-        invoice_number: 'INV-PO-00001',
-        customer_name: 'Rina',
-        catatan: 'Pesanan otomatis PO-00001 (INV-PO-00001) — Rina',
-        created_by: adminId,
-        created_at: '2026-12-01T09:00:00.000Z',
-      },
-      {
-        id: '50000000-0000-4000-8000-000000000002',
-        tanggal: '2026-12-03',
-        item_id: hoodieId,
-        kode_barang: 'HD-001',
-        nama_barang: 'Hoodie',
-        ukuran: 'XL',
-        satuan: 'pcs',
-        jumlah: 2,
-        source: 'po',
-        po_id: po1Id,
-        po_number: 'PO-00001',
-        invoice_number: 'INV-PO-00001',
-        customer_name: 'Rina',
-        catatan: 'Tambahan pesanan PO-00001 (INV-PO-00001) — Rina',
-        created_by: adminId,
-        created_at: '2026-12-03T10:00:00.000Z',
-      },
-      {
-        id: '50000000-0000-4000-8000-000000000003',
-        tanggal: '2026-12-05',
-        item_id: topiId,
-        kode_barang: 'TP-001',
-        nama_barang: 'Topi',
-        ukuran: 'All size',
-        satuan: 'pcs',
-        jumlah: 3,
-        source: 'po',
-        po_id: po1Id,
-        po_number: 'PO-00001',
-        invoice_number: 'INV-PO-00001-02',
-        customer_name: 'Rina',
-        catatan: 'Tambahan pesanan PO-00001 (INV-PO-00001-02) — Rina',
-        created_by: adminId,
-        created_at: '2026-12-05T11:00:00.000Z',
-      },
-    ],
-    pos: [
-      {
-        id: po1Id,
-        po_number: 'PO-00001',
-        customer_name: 'Rina',
-        order_date: '2026-12-01',
-        notes: 'Contoh PO dengan dua invoice',
-        delivery_address: 'Jl. Dago No. 45, Bandung',
-        delivery_lat: -6.8898,
-        delivery_lng: 107.6131,
-        created_by: adminId,
-        created_at: '2026-12-01T09:00:00.000Z',
-      },
-    ],
-    invoices: [
-      {
-        id: inv1Id,
-        po_id: po1Id,
-        invoice_number: 'INV-PO-00001',
-        sequence_no: 1,
-        created_at: '2026-12-01T09:00:00.000Z',
-      },
-      {
-        id: inv2Id,
-        po_id: po1Id,
-        invoice_number: 'INV-PO-00001-02',
-        sequence_no: 2,
-        created_at: '2026-12-05T11:00:00.000Z',
-      },
-    ],
-    poItems: [
-      {
-        id: '60000000-0000-4000-8000-000000000001',
-        po_id: po1Id,
-        invoice_id: inv1Id,
-        invoice_number: 'INV-PO-00001',
-        item_id: kaosId,
-        order_date: '2026-12-01',
-        kode_barang: 'KS-001',
-        nama_barang: 'Kaos',
-        ukuran: 'L',
-        satuan: 'pcs',
-        qty: 5,
-        unit_price: 75000,
-        subtotal: 375000,
-        created_at: '2026-12-01T09:00:00.000Z',
-      },
-      {
-        id: '60000000-0000-4000-8000-000000000002',
-        po_id: po1Id,
-        invoice_id: inv1Id,
-        invoice_number: 'INV-PO-00001',
-        item_id: hoodieId,
-        order_date: '2026-12-03',
-        kode_barang: 'HD-001',
-        nama_barang: 'Hoodie',
-        ukuran: 'XL',
-        satuan: 'pcs',
-        qty: 2,
-        unit_price: 185000,
-        subtotal: 370000,
-        created_at: '2026-12-03T10:00:00.000Z',
-      },
-      {
-        id: '60000000-0000-4000-8000-000000000003',
-        po_id: po1Id,
-        invoice_id: inv2Id,
-        invoice_number: 'INV-PO-00001-02',
-        item_id: topiId,
-        order_date: '2026-12-05',
-        kode_barang: 'TP-001',
-        nama_barang: 'Topi',
-        ukuran: 'All size',
-        satuan: 'pcs',
-        qty: 3,
-        unit_price: 65000,
-        subtotal: 195000,
-        created_at: '2026-12-05T11:00:00.000Z',
-      },
-    ],
-    poPayments: [
-      {
-        id: '70000000-0000-4000-8000-000000000001',
-        receipt_number: 'KWT-00001',
-        po_id: po1Id,
-        invoice_id: inv1Id,
-        invoice_number: 'INV-PO-00001',
-        payment_date: '2026-12-01',
-        amount: 100000,
-        remaining_after: 275000,
-        notes: 'DP awal pesanan',
-        created_by: adminId,
-        created_at: '2026-12-01T09:05:00.000Z',
-      },
-      {
-        id: '70000000-0000-4000-8000-000000000002',
-        receipt_number: 'KWT-00002',
-        po_id: po1Id,
-        invoice_id: inv1Id,
-        invoice_number: 'INV-PO-00001',
-        payment_date: '2026-12-04',
-        amount: 645000,
-        remaining_after: 0,
-        notes: 'Pelunasan invoice pertama',
-        created_by: adminId,
-        created_at: '2026-12-04T14:00:00.000Z',
-      },
-    ],
-    stockOpnames: [],
-    poSeq: 1,
-    receiptSeq: 2,
-  }
-}
+const DEMO_GLOBAL_KEY = '__STOKRUANG_DEMO_STATE_V2__'
 
 function getDemoState(): DemoState {
-  if (!globalThis.__stokruangDemoState) {
-    globalThis.__stokruangDemoState = createInitialDemoState()
+  const g = globalThis as unknown as Record<string, DemoState | undefined>
+  if (!g[DEMO_GLOBAL_KEY]) {
+    const now = new Date().toISOString()
+    const masterHash = bcrypt.hashSync('master123', 8)
+    const adminHash = bcrypt.hashSync('admin123', 8)
+
+    const masterId = '00000000-0000-4000-8000-000000000001'
+    const adminId = '00000000-0000-4000-8000-000000000002'
+    const itemA = '10000000-0000-4000-8000-000000000001'
+    const itemB = '10000000-0000-4000-8000-000000000002'
+    const itemC = '10000000-0000-4000-8000-000000000003'
+    const po1Id = '20000000-0000-4000-8000-000000000001'
+    const inv1Id = '30000000-0000-4000-8000-000000000001'
+    const rspIn1Id = '40000000-0000-4000-8000-000000000001'
+
+    g[DEMO_GLOBAL_KEY] = {
+      users: [
+        {
+          id: masterId,
+          email: 'master@stokruang.id',
+          name: 'Master Atasan',
+          role: 'master',
+          password_hash: masterHash,
+          is_active: true,
+          created_at: now,
+        },
+        {
+          id: adminId,
+          email: 'admin@stokruang.id',
+          name: 'Administrator Gudang',
+          role: 'administrator',
+          password_hash: adminHash,
+          is_active: true,
+          created_at: now,
+        },
+      ],
+      settings: {
+        id: 1,
+        store_name: 'Stokruang Gudang Utama',
+        store_address: 'Jl. Gudang Utama No. 12, Bandung',
+        store_phone: '0812-3456-7890',
+        low_stock_threshold: 5,
+        latitude: -6.917464,
+        longitude: 107.619123,
+        size_options: ['1.2mm', '2mm', '3mm', 'S', 'M', 'L', 'XL'],
+        size_categories: [
+          { name: 'Plat & Material', sizes: ['1.2mm', '2mm', '3mm'] },
+          { name: 'Pakaian', sizes: ['S', 'M', 'L', 'XL'] },
+        ],
+        unit_options: ['pcs', 'lembar', 'batang', 'dus', 'kg', 'meter'],
+        item_name_options: ['Plat Hitam', 'Plat Galvanis', 'Besi Hollow', 'Kaos Katun Combed'],
+        item_name_photos: {},
+        updated_at: now,
+      },
+      items: [
+        {
+          id: itemA,
+          kode: 'PLT-001',
+          nama: 'Plat Hitam',
+          ukuran: '2mm',
+          satuan: 'lembar',
+          harga: 245000,
+          foto: '',
+          stok_awal: 20,
+          stok: 14,
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: itemB,
+          kode: 'PLT-001',
+          nama: 'Plat Hitam',
+          ukuran: '3mm',
+          satuan: 'lembar',
+          harga: 350000,
+          foto: '',
+          stok_awal: 10,
+          stok: 4,
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: itemC,
+          kode: 'GLV-002',
+          nama: 'Plat Galvanis',
+          ukuran: '1.2mm',
+          satuan: 'lembar',
+          harga: 195000,
+          foto: '',
+          stok_awal: 25,
+          stok: 25,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      recipes: [
+        {
+          id: rspIn1Id,
+          recipe_code: 'RSP-IN-00001',
+          recipe_type: 'in',
+          order_date: '2026-12-02',
+          status: 'pending',
+          notes: 'Restock mingguan dari supplier utama',
+          created_by: masterId,
+          created_by_name: 'Master Atasan',
+          created_by_role: 'master',
+          created_at: now,
+          items: [
+            {
+              id: crypto.randomUUID(),
+              recipe_id: rspIn1Id,
+              item_id: itemA,
+              kode_barang: 'PLT-001',
+              nama_barang: 'Plat Hitam',
+              ukuran: '2mm',
+              satuan: 'lembar',
+              qty: 10,
+              created_at: now,
+            },
+            {
+              id: crypto.randomUUID(),
+              recipe_id: rspIn1Id,
+              item_id: itemB,
+              kode_barang: 'PLT-001',
+              nama_barang: 'Plat Hitam',
+              ukuran: '3mm',
+              satuan: 'lembar',
+              qty: 8,
+              created_at: now,
+            },
+          ],
+        },
+      ],
+      stockIn: [
+        {
+          id: crypto.randomUUID(),
+          batch_code: 'BM-00001',
+          tanggal: '2026-12-01',
+          item_id: itemA,
+          kode_barang: 'PLT-001',
+          nama_barang: 'Plat Hitam',
+          ukuran: '2mm',
+          satuan: 'lembar',
+          jumlah: 5,
+          source: 'manual',
+          catatan: 'Restock awal',
+          created_by: adminId,
+          created_by_name: 'Administrator Gudang',
+          created_by_role: 'administrator',
+          created_at: now,
+        },
+      ],
+      stockOut: [
+        {
+          id: crypto.randomUUID(),
+          batch_code: 'PO-00001',
+          tanggal: '2026-12-02',
+          item_id: itemA,
+          kode_barang: 'PLT-001',
+          nama_barang: 'Plat Hitam',
+          ukuran: '2mm',
+          satuan: 'lembar',
+          jumlah: 3,
+          source: 'po',
+          po_id: po1Id,
+          po_number: 'PO-00001',
+          invoice_number: 'INV-PO-00001',
+          customer_name: 'Rina',
+          catatan: 'Pesanan otomatis PO-00001 (INV-PO-00001) — Rina',
+          created_by: adminId,
+          created_by_name: 'Administrator Gudang',
+          created_by_role: 'administrator',
+          created_at: now,
+        },
+      ],
+      stockOpnames: [],
+      pos: [
+        {
+          id: po1Id,
+          po_number: 'PO-00001',
+          customer_name: 'Rina',
+          order_date: '2026-12-02',
+          notes: 'Pengiriman bertahap',
+          delivery_address: 'Jl. Asia Afrika No. 45, Bandung',
+          delivery_lat: -6.9218,
+          delivery_lng: 107.6071,
+          created_by_name: 'Administrator Gudang',
+          created_by_role: 'administrator',
+          created_at: now,
+        },
+      ],
+      invoices: [
+        {
+          id: inv1Id,
+          po_id: po1Id,
+          invoice_number: 'INV-PO-00001',
+          sequence_no: 1,
+          created_at: now,
+        },
+      ],
+      poItems: [
+        {
+          id: crypto.randomUUID(),
+          po_id: po1Id,
+          invoice_id: inv1Id,
+          invoice_number: 'INV-PO-00001',
+          item_id: itemA,
+          order_date: '2026-12-02',
+          kode_barang: 'PLT-001',
+          nama_barang: 'Plat Hitam',
+          ukuran: '2mm',
+          satuan: 'lembar',
+          qty: 3,
+          unit_price: 245000,
+          subtotal: 735000,
+          created_at: now,
+        },
+      ],
+      poPayments: [
+        {
+          id: crypto.randomUUID(),
+          receipt_number: 'KWT-00001',
+          po_id: po1Id,
+          invoice_id: inv1Id,
+          invoice_number: 'INV-PO-00001',
+          payment_date: '2026-12-02',
+          amount: 300000,
+          remaining_after: 435000,
+          notes: 'DP awal',
+          created_by: adminId,
+          created_by_name: 'Administrator Gudang',
+          created_by_role: 'administrator',
+          created_at: now,
+        },
+      ],
+      activities: [
+        {
+          id: crypto.randomUUID(),
+          action: 'RECIPE_CREATE',
+          module: 'Resep Atasan',
+          entity_id: rspIn1Id,
+          entity_label: 'RSP-IN-00001',
+          description: 'Membuat Resep Barang Masuk RSP-IN-00001 (2 jenis barang, total 18 lembar)',
+          actor_id: masterId,
+          actor_name: 'Master Atasan',
+          actor_email: 'master@stokruang.id',
+          actor_role: 'master',
+          created_at: now,
+        },
+      ],
+      poSeq: 1,
+      receiptSeq: 1,
+      bmSeq: 1,
+      bkSeq: 0,
+      soSeq: 0,
+      rspInSeq: 1,
+      rspOutSeq: 0,
+    }
   }
-  return globalThis.__stokruangDemoState
+  return g[DEMO_GLOBAL_KEY]!
 }
 
 class LocalDemoStore implements InventoryStore {
   readonly mode = 'local-demo' as const
+  private state: DemoState
 
-  private get state(): DemoState {
-    return getDemoState()
+  constructor() {
+    this.state = getDemoState()
+  }
+
+  private addLog(input: LogActivityInput) {
+    this.state.activities.unshift({
+      id: crypto.randomUUID(),
+      action: input.action,
+      module: input.module,
+      entity_id: input.entity_id || null,
+      entity_label: input.entity_label || '',
+      description: input.description,
+      actor_id: input.actor.id,
+      actor_name: input.actor.name,
+      actor_email: input.actor.email,
+      actor_role: input.actor.role,
+      created_at: new Date().toISOString(),
+    })
   }
 
   async findUserByEmail(email: string): Promise<UserRow | null> {
-    const target = email.trim().toLowerCase()
-    return this.state.users.find((u) => u.email.toLowerCase() === target) || null
+    const e = email.trim().toLowerCase()
+    return this.state.users.find((u) => u.email.toLowerCase() === e) || null
   }
 
   async findUserById(id: string): Promise<UserProfile | null> {
     const u = this.state.users.find((x) => x.id === id)
     if (!u) return null
-    const { password_hash: _, ...profile } = u
-    return profile
+    return { id: u.id, email: u.email, name: u.name, role: normalizeRole(u.role), created_at: u.created_at }
   }
 
-  async createUser(input: { email: string; name: string; password_hash: string; role?: string }): Promise<UserProfile> {
+  async listUsers(): Promise<UserProfile[]> {
+    return this.state.users.map((u) => ({
+      id: u.id,
+      email: u.email,
+      name: u.name,
+      role: normalizeRole(u.role),
+      created_at: u.created_at,
+    }))
+  }
+
+  async createUser(
+    input: { email: string; name: string; password_hash: string; role: UserRole },
+    actor?: ActivityActor,
+  ): Promise<UserProfile> {
     const email = input.email.trim().toLowerCase()
     if (this.state.users.some((u) => u.email.toLowerCase() === email)) {
       throw new AppError('Email sudah terdaftar.', 409)
@@ -1488,24 +2468,82 @@ class LocalDemoStore implements InventoryStore {
       id: crypto.randomUUID(),
       email,
       name: input.name.trim(),
-      role: input.role || 'petugas',
+      role: normalizeRole(input.role),
       password_hash: input.password_hash,
       created_at: new Date().toISOString(),
     }
     this.state.users.push(row)
-    const { password_hash: _, ...profile } = row
-    return profile
+    if (actor) {
+      this.addLog({
+        action: 'USER_CREATE',
+        module: 'Manajemen Akun',
+        entity_id: row.id,
+        entity_label: row.email,
+        description: `Membuat akun ${row.role === 'master' ? 'Master' : 'Administrator'} baru: ${row.name} (${row.email})`,
+        actor,
+      })
+    }
+    return { id: row.id, email: row.email, name: row.name, role: row.role, created_at: row.created_at }
   }
 
-  async ensureDefaultAdmin(): Promise<void> {
-    getDemoState()
+  async updateUser(
+    id: string,
+    input: { name?: string; email?: string; password_hash?: string; role?: UserRole; is_active?: boolean },
+    actor: ActivityActor,
+  ): Promise<UserProfile> {
+    const u = this.state.users.find((x) => x.id === id)
+    if (!u) throw new AppError('Akun tidak ditemukan.', 404)
+    if (input.name !== undefined) u.name = input.name.trim() || u.name
+    if (input.email !== undefined) {
+      const email = input.email.trim().toLowerCase()
+      if (this.state.users.some((x) => x.id !== id && x.email.toLowerCase() === email)) {
+        throw new AppError('Email sudah digunakan akun lain.', 409)
+      }
+      u.email = email
+    }
+    if (input.password_hash !== undefined) u.password_hash = input.password_hash
+    if (input.role !== undefined) u.role = normalizeRole(input.role)
+    if (input.is_active !== undefined) u.is_active = Boolean(input.is_active)
+
+    this.addLog({
+      action: 'USER_UPDATE',
+      module: 'Manajemen Akun',
+      entity_id: u.id,
+      entity_label: u.email,
+      description: `Memperbarui akun ${u.name} (${u.email})`,
+      actor,
+    })
+    return { id: u.id, email: u.email, name: u.name, role: u.role, is_active: u.is_active, created_at: u.created_at }
+  }
+
+  async deleteUser(id: string, actor: ActivityActor): Promise<void> {
+    if (id === actor.id) throw new AppError('Tidak dapat menghapus akun yang sedang digunakan.', 400)
+    const idx = this.state.users.findIndex((u) => u.id === id)
+    if (idx === -1) throw new AppError('Akun tidak ditemukan.', 404)
+    const target = this.state.users[idx]
+    if (target.role === 'master' && this.state.users.filter((u) => u.role === 'master').length <= 1) {
+      throw new AppError('Minimal harus tersisa 1 akun Master aktif.', 400)
+    }
+    this.state.users.splice(idx, 1)
+    this.addLog({
+      action: 'USER_DELETE',
+      module: 'Manajemen Akun',
+      entity_id: id,
+      entity_label: target.email,
+      description: `Menghapus akun ${target.name} (${target.email})`,
+      actor,
+    })
+  }
+
+  async ensureDefaultAccounts(): Promise<void> {
+    // already seeded in getDemoState
   }
 
   async getSettings(): Promise<AppSettings> {
     return { ...this.state.settings }
   }
 
-  async updateSettings(input: UpdateSettingsInput): Promise<AppSettings> {
+  async updateSettings(input: UpdateSettingsInput, actor: ActivityActor): Promise<AppSettings> {
     this.state.settings = {
       ...this.state.settings,
       store_name: input.store_name.trim() || 'Stokruang',
@@ -1514,30 +2552,64 @@ class LocalDemoStore implements InventoryStore {
       low_stock_threshold: Math.max(0, Math.floor(Number(input.low_stock_threshold) || 0)),
       latitude: input.latitude,
       longitude: input.longitude,
+      size_categories:
+        input.size_categories !== undefined
+          ? sanitizeSizeCategories(input.size_categories, [])
+          : this.state.settings.size_categories,
+      size_options:
+        input.size_categories !== undefined
+          ? sanitizeOptions(
+              sanitizeSizeCategories(input.size_categories, []).flatMap((c) => c.sizes),
+              DEFAULT_SIZE_OPTIONS,
+            )
+          : input.size_options !== undefined
+            ? sanitizeOptions(input.size_options, DEFAULT_SIZE_OPTIONS)
+            : this.state.settings.size_options,
+      unit_options:
+        input.unit_options !== undefined
+          ? sanitizeOptions(input.unit_options, DEFAULT_UNIT_OPTIONS)
+          : this.state.settings.unit_options,
+      item_name_options:
+        input.item_name_options !== undefined
+          ? sanitizeOptions(input.item_name_options, [])
+          : this.state.settings.item_name_options,
+      item_name_photos:
+        input.item_name_photos !== undefined
+          ? sanitizePhotoMap(input.item_name_photos)
+          : this.state.settings.item_name_photos,
       updated_at: new Date().toISOString(),
     }
+    this.addLog({
+      action: 'SETTINGS_UPDATE',
+      module: 'Pengaturan',
+      entity_id: '1',
+      entity_label: this.state.settings.store_name,
+      description: `Memperbarui pengaturan gudang & master data (${this.state.settings.store_name})`,
+      actor,
+    })
     return { ...this.state.settings }
   }
 
   async listItems(): Promise<Item[]> {
-    return [...this.state.items].sort((a, b) => a.kode.localeCompare(b.kode) || a.ukuran.localeCompare(b.ukuran))
+    return [...this.state.items].sort(
+      (a, b) => a.nama.localeCompare(b.nama) || a.kode.localeCompare(b.kode) || a.ukuran.localeCompare(b.ukuran),
+    )
   }
 
-  async createItem(input: CreateItemInput): Promise<Item> {
+  async createItem(input: CreateItemInput, actor: ActivityActor): Promise<Item> {
     const kode = input.kode.trim()
     const nama = input.nama.trim()
     const ukuran = input.ukuran.trim()
-    const satuan = (input.satuan || 'pcs').trim()
+    const satuan = input.satuan.trim() || 'pcs'
     const harga = Number(input.harga)
-    const stokAwal = Math.floor(Number(input.stok_awal) || 0)
+    const stokAwal = Math.floor(Number(input.stok_awal))
 
-    if (!kode || !nama || !ukuran || !satuan) {
-      throw new AppError('Kode, nama, ukuran, dan satuan wajib diisi.', 400)
-    }
-    if (!Number.isFinite(harga) || harga < 0) throw new AppError('Harga tidak valid.', 400)
-    if (!Number.isFinite(stokAwal) || stokAwal < 0) throw new AppError('Stok awal tidak valid.', 400)
+    if (!kode || !nama || !ukuran) throw new AppError('Kode, nama barang, dan ukuran wajib diisi.', 400)
+    if (!Number.isFinite(harga) || harga < 0) throw new AppError('Harga barang tidak valid.', 400)
+    if (!Number.isFinite(stokAwal) || stokAwal < 0) throw new AppError('Stok awal tidak boleh negatif.', 400)
 
-    if (this.state.items.some((it) => normalizeKey(it.kode, it.ukuran) === normalizeKey(kode, ukuran))) {
+    const key = normalizeKey(kode, ukuran)
+    if (this.state.items.some((i) => normalizeKey(i.kode, i.ukuran) === key)) {
       throw new AppError(`Kombinasi kode "${kode}" dan ukuran "${ukuran}" sudah terdaftar.`, 409)
     }
 
@@ -1556,60 +2628,247 @@ class LocalDemoStore implements InventoryStore {
       updated_at: now,
     }
     this.state.items.push(item)
+    this.addLog({
+      action: 'ITEM_CREATE',
+      module: 'Data Barang',
+      entity_id: item.id,
+      entity_label: `${item.kode} (${item.ukuran})`,
+      description: `Menambah barang baru ${item.nama} [${item.kode} • ${item.ukuran}] dengan stok awal ${item.stok_awal} ${item.satuan}`,
+      actor,
+    })
     return { ...item }
   }
 
-  async updateItem(id: string, input: UpdateItemInput): Promise<Item> {
-    const idx = this.state.items.findIndex((i) => i.id === id)
-    if (idx === -1) throw new AppError('Barang tidak ditemukan.', 404)
-    const cur = this.state.items[idx]
+  async updateItem(id: string, input: UpdateItemInput, actor: ActivityActor): Promise<Item> {
+    const item = this.state.items.find((i) => i.id === id)
+    if (!item) throw new AppError('Barang tidak ditemukan.', 404)
 
-    const nextKode = input.kode !== undefined ? input.kode.trim() : cur.kode
-    const nextNama = input.nama !== undefined ? input.nama.trim() : cur.nama
-    const nextUkuran = input.ukuran !== undefined ? input.ukuran.trim() : cur.ukuran
-    const nextSatuan = input.satuan !== undefined ? input.satuan.trim() : cur.satuan
-    const nextHarga = input.harga !== undefined ? Number(input.harga) : cur.harga
-    const nextFoto = input.foto !== undefined ? input.foto.trim() : cur.foto
+    const nextKode = input.kode !== undefined ? input.kode.trim() : item.kode
+    const nextUkuran = input.ukuran !== undefined ? input.ukuran.trim() : item.ukuran
+    if (!nextKode || !nextUkuran) throw new AppError('Kode dan ukuran tidak boleh kosong.', 400)
 
-    if (!nextKode || !nextNama || !nextUkuran || !nextSatuan) {
-      throw new AppError('Kode, nama, ukuran, dan satuan wajib diisi.', 400)
-    }
-    if (!Number.isFinite(nextHarga) || nextHarga < 0) throw new AppError('Harga tidak valid.', 400)
-
-    if (
-      this.state.items.some(
-        (it) => it.id !== id && normalizeKey(it.kode, it.ukuran) === normalizeKey(nextKode, nextUkuran),
-      )
-    ) {
-      throw new AppError(`Kombinasi kode "${nextKode}" dan ukuran "${nextUkuran}" sudah dipakai barang lain.`, 409)
+    const key = normalizeKey(nextKode, nextUkuran)
+    if (this.state.items.some((i) => i.id !== id && normalizeKey(i.kode, i.ukuran) === key)) {
+      throw new AppError('Kombinasi kode dan ukuran tersebut sudah digunakan barang lain.', 409)
     }
 
-    const updated: Item = {
-      ...cur,
-      kode: nextKode,
-      nama: nextNama,
-      ukuran: nextUkuran,
-      satuan: nextSatuan,
-      harga: nextHarga,
-      foto: nextFoto,
-      updated_at: new Date().toISOString(),
-    }
-    this.state.items[idx] = updated
-    return { ...updated }
+    item.kode = nextKode
+    item.ukuran = nextUkuran
+    if (input.nama !== undefined) item.nama = input.nama.trim() || item.nama
+    if (input.satuan !== undefined) item.satuan = input.satuan.trim() || 'pcs'
+    if (input.harga !== undefined) item.harga = Number(input.harga)
+    if (input.foto !== undefined) item.foto = input.foto.trim()
+    item.updated_at = new Date().toISOString()
+
+    this.addLog({
+      action: 'ITEM_UPDATE',
+      module: 'Data Barang',
+      entity_id: item.id,
+      entity_label: `${item.kode} (${item.ukuran})`,
+      description: `Mengubah data barang ${item.nama} (${item.ukuran}), harga Rp${item.harga.toLocaleString('id-ID')}`,
+      actor,
+    })
+    return { ...item }
   }
 
-  async deleteItem(id: string): Promise<void> {
+  async deleteItem(id: string, actor: ActivityActor): Promise<void> {
     const used =
       this.state.stockIn.some((r) => r.item_id === id) ||
       this.state.stockOut.some((r) => r.item_id === id) ||
       this.state.poItems.some((r) => r.item_id === id) ||
       this.state.stockOpnames.some((r) => r.item_id === id)
-    if (used) {
-      throw new AppError('Barang tidak dapat dihapus karena sudah tercatat pada transaksi/PO.', 409)
-    }
+    if (used) throw new AppError('Barang tidak dapat dihapus karena sudah tercatat pada transaksi / PO.', 409)
     const idx = this.state.items.findIndex((i) => i.id === id)
     if (idx === -1) throw new AppError('Barang tidak ditemukan.', 404)
+    const removed = this.state.items[idx]
     this.state.items.splice(idx, 1)
+    this.addLog({
+      action: 'ITEM_DELETE',
+      module: 'Data Barang',
+      entity_id: id,
+      entity_label: `${removed.kode} (${removed.ukuran})`,
+      description: `Menghapus barang ${removed.nama} [${removed.kode} • ${removed.ukuran}]`,
+      actor,
+    })
+  }
+
+  async listRecipes(type?: RecipeType): Promise<RecipeRecord[]> {
+    const editLogs = this.state.activities.filter((a) => a.action === 'RECIPE_EDIT')
+    return this.state.recipes
+      .filter((r) => !type || r.recipe_type === type)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((r) => {
+        const history = editLogs.filter((l) => l.entity_id === r.id).map((l) => parseRecipeEditEntry(l))
+        const latest = history[0] || null
+        return {
+          ...r,
+          is_edited: history.length > 0,
+          edit_count: history.length,
+          edited_by_name: latest?.edited_by_name || null,
+          edited_by_role: latest?.edited_by_role || null,
+          edited_at: latest?.edited_at || null,
+          edit_history: history,
+        }
+      })
+  }
+
+  async createRecipe(input: CreateRecipeInput, actor: ActivityActor): Promise<RecipeRecord> {
+    const recipeType: RecipeType = input.recipe_type === 'out' ? 'out' : 'in'
+    const orderDate = (input.order_date || '').trim()
+    if (!orderDate) throw new AppError('Tanggal resep wajib diisi.', 400)
+    aggregateRequestedQty(input.items)
+
+    const customCode = (input.recipe_code || '').trim().toUpperCase()
+    let recipeCode = customCode
+    if (!recipeCode) {
+      if (recipeType === 'in') {
+        this.state.rspInSeq += 1
+        recipeCode = formatSeqCode('RSP-IN', this.state.rspInSeq)
+      } else {
+        this.state.rspOutSeq += 1
+        recipeCode = formatSeqCode('RSP-OUT', this.state.rspOutSeq)
+      }
+    }
+    if (this.state.recipes.some((r) => r.recipe_code.toLowerCase() === recipeCode.toLowerCase())) {
+      throw new AppError(`Kode resep "${recipeCode}" sudah digunakan.`, 409)
+    }
+
+    const now = new Date().toISOString()
+    const id = crypto.randomUUID()
+    const lines: RecipeItemRecord[] = input.items.map((l) => {
+      const it = this.state.items.find((x) => x.id === l.item_id)
+      if (!it) throw new AppError('Salah satu barang tidak ditemukan.', 404)
+      return {
+        id: crypto.randomUUID(),
+        recipe_id: id,
+        item_id: it.id,
+        kode_barang: it.kode,
+        nama_barang: it.nama,
+        ukuran: it.ukuran,
+        satuan: it.satuan,
+        qty: Math.floor(Number(l.qty)),
+        created_at: now,
+      }
+    })
+
+    const rec: RecipeRecord = {
+      id,
+      recipe_code: recipeCode,
+      recipe_type: recipeType,
+      order_date: orderDate,
+      status: 'pending',
+      notes: (input.notes || '').trim(),
+      created_by: actor.id,
+      created_by_name: actor.name,
+      created_by_role: actor.role,
+      created_at: now,
+      items: lines,
+    }
+    this.state.recipes.unshift(rec)
+    this.addLog({
+      action: 'RECIPE_CREATE',
+      module: 'Resep Atasan',
+      entity_id: id,
+      entity_label: recipeCode,
+      description: `Membuat Resep ${recipeType === 'in' ? 'Barang Masuk' : 'Barang Keluar'} ${recipeCode} (${lines.length} jenis barang)`,
+      actor,
+    })
+    return rec
+  }
+
+  async updateRecipe(id: string, input: UpdateRecipeInput, actor: ActivityActor): Promise<RecipeRecord> {
+    const orderDate = (input.order_date || '').trim()
+    if (!orderDate) throw new AppError('Tanggal resep wajib diisi.', 400)
+    const rec = this.state.recipes.find((r) => r.id === id)
+    if (!rec) throw new AppError('Resep tidak ditemukan.', 404)
+    if (rec.status !== 'pending') throw new AppError('Hanya resep berstatus Menunggu yang dapat diubah.', 400)
+    aggregateRequestedQty(input.items)
+
+    const now = new Date().toISOString()
+    const nextNotes = (input.notes ?? rec.notes ?? '').trim()
+    const nextLines: RecipeItemRecord[] = input.items.map((l) => {
+      const it = this.state.items.find((x) => x.id === l.item_id)
+      if (!it) throw new AppError('Salah satu barang tidak ditemukan.', 404)
+      return {
+        id: crypto.randomUUID(),
+        recipe_id: id,
+        item_id: it.id,
+        kode_barang: it.kode,
+        nama_barang: it.nama,
+        ukuran: it.ukuran,
+        satuan: it.satuan,
+        qty: Math.floor(Number(l.qty)),
+        created_at: now,
+      }
+    })
+
+    const changes = buildRecipeDiff(
+      { order_date: rec.order_date, notes: rec.notes || '', items: rec.items },
+      {
+        order_date: orderDate,
+        notes: nextNotes,
+        items: nextLines.map((x) => ({
+          item_id: x.item_id || '',
+          kode_barang: x.kode_barang,
+          nama_barang: x.nama_barang,
+          ukuran: x.ukuran,
+          satuan: x.satuan,
+          qty: x.qty,
+        })),
+      },
+    )
+    if (changes.length === 0) throw new AppError('Tidak ada perubahan data pada resep ini.', 400)
+
+    rec.order_date = orderDate
+    rec.notes = nextNotes
+    rec.items = nextLines
+
+    const reason = (input.reason || '').trim()
+    this.addLog({
+      action: 'RECIPE_EDIT',
+      module: 'Resep Atasan',
+      entity_id: id,
+      entity_label: rec.recipe_code,
+      description: formatRecipeEditDescription(rec.recipe_code, changes, reason),
+      actor,
+    })
+
+    const all = await this.listRecipes()
+    return all.find((x) => x.id === id) || rec
+  }
+
+  async cancelRecipe(id: string, actor: ActivityActor): Promise<RecipeRecord> {
+    const rec = this.state.recipes.find((r) => r.id === id)
+    if (!rec) throw new AppError('Resep tidak ditemukan.', 404)
+    if (rec.status !== 'pending') throw new AppError('Hanya resep Menunggu yang bisa dibatalkan.', 400)
+    rec.status = 'cancelled'
+    this.addLog({
+      action: 'RECIPE_CANCEL',
+      module: 'Resep Atasan',
+      entity_id: id,
+      entity_label: rec.recipe_code,
+      description: `Membatalkan resep ${rec.recipe_code}`,
+      actor,
+    })
+    return rec
+  }
+
+  async deleteRecipe(id: string, actor: ActivityActor): Promise<void> {
+    const idx = this.state.recipes.findIndex((r) => r.id === id)
+    if (idx === -1) throw new AppError('Resep tidak ditemukan.', 404)
+    if (this.state.recipes[idx].status === 'processed') {
+      throw new AppError('Resep yang sudah diproses tidak dapat dihapus.', 400)
+    }
+    const removed = this.state.recipes[idx]
+    this.state.recipes.splice(idx, 1)
+    this.addLog({
+      action: 'RECIPE_DELETE',
+      module: 'Resep Atasan',
+      entity_id: id,
+      entity_label: removed.recipe_code,
+      description: `Menghapus resep ${removed.recipe_code}`,
+      actor,
+    })
   }
 
   async listStockIn(): Promise<StockInRecord[]> {
@@ -1618,33 +2877,78 @@ class LocalDemoStore implements InventoryStore {
     )
   }
 
-  async createStockIn(input: CreateStockInInput, userId: string): Promise<StockInRecord> {
-    const jumlah = Math.floor(Number(input.jumlah))
-    if (!input.tanggal) throw new AppError('Tanggal barang masuk wajib diisi.', 400)
-    if (!input.item_id) throw new AppError('Barang wajib dipilih.', 400)
-    if (!Number.isFinite(jumlah) || jumlah <= 0) throw new AppError('Jumlah masuk harus lebih dari 0.', 400)
+  async createStockInBatch(
+    input: CreateStockInBatchInput,
+    actor: ActivityActor,
+  ): Promise<{ records: StockInRecord[]; batch_code: string }> {
+    const tanggal = (input.tanggal || '').trim()
+    if (!tanggal) throw new AppError('Tanggal penerimaan wajib diisi.', 400)
 
-    const item = this.state.items.find((i) => i.id === input.item_id)
-    if (!item) throw new AppError('Barang tidak ditemukan.', 404)
+    let batchCode = ''
+    let recipe: RecipeRecord | null = null
+    let lines: Array<{ item_id: string; qty: number }> = []
 
-    item.stok += jumlah
-    item.updated_at = new Date().toISOString()
-
-    const rec: StockInRecord = {
-      id: crypto.randomUUID(),
-      tanggal: input.tanggal,
-      item_id: item.id,
-      kode_barang: item.kode,
-      nama_barang: item.nama,
-      ukuran: item.ukuran,
-      satuan: item.satuan,
-      jumlah,
-      catatan: (input.catatan || '').trim(),
-      created_by: userId,
-      created_at: new Date().toISOString(),
+    if (input.source === 'recipe') {
+      recipe = this.state.recipes.find((r) => r.id === input.recipe_id && r.recipe_type === 'in') || null
+      if (!recipe) throw new AppError('Resep barang masuk tidak ditemukan.', 404)
+      if (recipe.status !== 'pending') throw new AppError(`Resep ${recipe.recipe_code} sudah diproses.`, 400)
+      batchCode = recipe.recipe_code
+      lines = recipe.items.filter((x) => x.item_id).map((x) => ({ item_id: x.item_id!, qty: x.qty }))
+    } else {
+      lines = (input.items || []).map((x) => ({ item_id: x.item_id, qty: Math.floor(Number(x.jumlah)) }))
+      aggregateRequestedQty(lines)
+      this.state.bmSeq += 1
+      batchCode = formatSeqCode('BM', this.state.bmSeq)
     }
-    this.state.stockIn.unshift(rec)
-    return { ...rec }
+
+    const now = new Date().toISOString()
+    const created: StockInRecord[] = []
+    for (const line of lines) {
+      const it = this.state.items.find((x) => x.id === line.item_id)
+      if (!it) throw new AppError('Barang tidak ditemukan.', 404)
+      it.stok += line.qty
+      it.updated_at = now
+      const rec: StockInRecord = {
+        id: crypto.randomUUID(),
+        batch_code: batchCode,
+        tanggal,
+        item_id: it.id,
+        kode_barang: it.kode,
+        nama_barang: it.nama,
+        ukuran: it.ukuran,
+        satuan: it.satuan,
+        jumlah: line.qty,
+        source: input.source,
+        recipe_id: recipe?.id || null,
+        recipe_code: recipe?.recipe_code || null,
+        foto: (input.foto || '').trim(),
+        catatan: (input.catatan || '').trim() || (recipe ? `Resep Atasan ${recipe.recipe_code}` : ''),
+        created_by: actor.id,
+        created_by_name: actor.name,
+        created_by_role: actor.role,
+        created_at: now,
+      }
+      this.state.stockIn.unshift(rec)
+      created.push(rec)
+    }
+
+    if (recipe) {
+      recipe.status = 'processed'
+      recipe.processed_by = actor.id
+      recipe.processed_by_name = actor.name
+      recipe.processed_at = now
+    }
+
+    this.addLog({
+      action: 'STOCK_IN',
+      module: 'Barang Masuk',
+      entity_id: recipe?.id || created[0]?.id || null,
+      entity_label: batchCode,
+      description: `Mencatat Barang Masuk ${batchCode} (${lines.length} jenis barang)`,
+      actor,
+    })
+
+    return { records: created, batch_code: batchCode }
   }
 
   async listStockOut(): Promise<StockOutRecord[]> {
@@ -1653,67 +2957,120 @@ class LocalDemoStore implements InventoryStore {
     )
   }
 
-  async createManualStockOut(input: CreateStockOutInput, userId: string): Promise<StockOutRecord> {
-    const jumlah = Math.floor(Number(input.jumlah))
-    if (!input.tanggal) throw new AppError('Tanggal pengeluaran wajib diisi.', 400)
-    if (!input.item_id) throw new AppError('Barang wajib dipilih.', 400)
-    if (!Number.isFinite(jumlah) || jumlah <= 0) throw new AppError('Jumlah keluar harus lebih dari 0.', 400)
+  private validateStockLocal(lines: Array<{ item_id: string; qty: number }>): {
+    itemMap: Map<string, Item>
+    requestedMap: Map<string, number>
+  } {
+    const requestedMap = aggregateRequestedQty(lines)
+    const itemMap = new Map<string, Item>()
+    for (const [itemId, reqQty] of requestedMap.entries()) {
+      const item = this.state.items.find((i) => i.id === itemId)
+      if (!item) throw new AppError('Salah satu barang tidak ditemukan.', 404)
+      if (item.stok < reqQty) {
+        throw new AppError(
+          `Stok tidak mencukupi untuk "${item.nama} (${item.ukuran})" [${item.kode}]. Tersedia ${item.stok} ${item.satuan}, diminta ${reqQty} ${item.satuan}.`,
+          400,
+        )
+      }
+      itemMap.set(itemId, item)
+    }
+    return { itemMap, requestedMap }
+  }
 
-    const item = this.state.items.find((i) => i.id === input.item_id)
-    if (!item) throw new AppError('Barang tidak ditemukan.', 404)
-    if (item.stok < jumlah) {
-      throw new AppError(
-        `Stok "${item.nama} (${item.ukuran})" tidak mencukupi. Tersedia ${item.stok} ${item.satuan}, diminta ${jumlah} ${item.satuan}.`,
-        400,
-      )
+  async createStockOutBatch(
+    input: CreateStockOutBatchInput,
+    actor: ActivityActor,
+  ): Promise<{ records: StockOutRecord[]; batch_code: string }> {
+    const tanggal = (input.tanggal || '').trim()
+    if (!tanggal) throw new AppError('Tanggal pengeluaran wajib diisi.', 400)
+
+    let batchCode = ''
+    let recipe: RecipeRecord | null = null
+    let lines: Array<{ item_id: string; qty: number }> = []
+
+    if (input.source === 'recipe') {
+      recipe = this.state.recipes.find((r) => r.id === input.recipe_id && r.recipe_type === 'out') || null
+      if (!recipe) throw new AppError('Resep barang keluar tidak ditemukan.', 404)
+      if (recipe.status !== 'pending') throw new AppError(`Resep ${recipe.recipe_code} sudah diproses.`, 400)
+      batchCode = recipe.recipe_code
+      lines = recipe.items.filter((x) => x.item_id).map((x) => ({ item_id: x.item_id!, qty: x.qty }))
+    } else {
+      lines = (input.items || []).map((x) => ({ item_id: x.item_id, qty: Math.floor(Number(x.jumlah)) }))
+      aggregateRequestedQty(lines)
+      this.state.bkSeq += 1
+      batchCode = formatSeqCode('BK', this.state.bkSeq)
     }
 
-    item.stok -= jumlah
-    item.updated_at = new Date().toISOString()
+    const { itemMap, requestedMap } = this.validateStockLocal(lines)
+    const now = new Date().toISOString()
 
-    const rec: StockOutRecord = {
-      id: crypto.randomUUID(),
-      tanggal: input.tanggal,
-      item_id: item.id,
-      kode_barang: item.kode,
-      nama_barang: item.nama,
-      ukuran: item.ukuran,
-      satuan: item.satuan,
-      jumlah,
-      source: 'manual',
-      catatan: (input.catatan || '').trim(),
-      created_by: userId,
-      created_at: new Date().toISOString(),
+    for (const [itemId, reqQty] of requestedMap.entries()) {
+      const it = itemMap.get(itemId)!
+      it.stok -= reqQty
+      it.updated_at = now
     }
-    this.state.stockOut.unshift(rec)
-    return { ...rec }
+
+    const created: StockOutRecord[] = []
+    for (const line of lines) {
+      const it = itemMap.get(line.item_id)!
+      const rec: StockOutRecord = {
+        id: crypto.randomUUID(),
+        batch_code: batchCode,
+        tanggal,
+        item_id: it.id,
+        kode_barang: it.kode,
+        nama_barang: it.nama,
+        ukuran: it.ukuran,
+        satuan: it.satuan,
+        jumlah: line.qty,
+        source: input.source,
+        recipe_id: recipe?.id || null,
+        recipe_code: recipe?.recipe_code || null,
+        catatan: (input.catatan || '').trim() || (recipe ? `Resep Atasan ${recipe.recipe_code}` : ''),
+        created_by: actor.id,
+        created_by_name: actor.name,
+        created_by_role: actor.role,
+        created_at: now,
+      }
+      this.state.stockOut.unshift(rec)
+      created.push(rec)
+    }
+
+    if (recipe) {
+      recipe.status = 'processed'
+      recipe.processed_by = actor.id
+      recipe.processed_by_name = actor.name
+      recipe.processed_at = now
+    }
+
+    this.addLog({
+      action: 'STOCK_OUT',
+      module: 'Barang Keluar',
+      entity_id: recipe?.id || created[0]?.id || null,
+      entity_label: batchCode,
+      description: `Mencatat Barang Keluar ${batchCode} (${lines.length} jenis barang)`,
+      actor,
+    })
+
+    return { records: created, batch_code: batchCode }
   }
 
   async listPOs(): Promise<PurchaseOrderSummary[]> {
     return [...this.state.pos]
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
       .map((po) => {
-        const invoices = this.state.invoices.filter((i) => i.po_id === po.id)
-        const items = this.state.poItems.filter((i) => i.po_id === po.id)
-        const payments = this.state.poPayments.filter((p) => p.po_id === po.id)
-        const total = items.reduce((s, x) => s + x.subtotal, 0)
-        const paid = payments.reduce((s, x) => s + x.amount, 0)
-        const remaining = Math.max(0, total - paid)
+        const invs = this.state.invoices.filter((i) => i.po_id === po.id)
+        const lines = this.state.poItems.filter((x) => x.po_id === po.id)
+        const pays = this.state.poPayments.filter((x) => x.po_id === po.id)
+        const total = lines.reduce((s, x) => s + x.subtotal, 0)
+        const paid = pays.reduce((s, x) => s + x.amount, 0)
         return {
-          id: po.id,
-          po_number: po.po_number,
-          customer_name: po.customer_name,
-          order_date: po.order_date,
-          notes: po.notes,
-          delivery_address: po.delivery_address,
-          delivery_lat: po.delivery_lat,
-          delivery_lng: po.delivery_lng,
-          created_at: po.created_at,
-          invoice_count: invoices.length,
-          item_line_count: items.length,
+          ...po,
+          invoice_count: invs.length,
+          item_line_count: lines.length,
           total_amount: total,
           paid_amount: paid,
-          remaining_amount: remaining,
+          remaining_amount: Math.max(0, total - paid),
           status: computePaymentStatus(total, paid),
         }
       })
@@ -1723,125 +3080,69 @@ class LocalDemoStore implements InventoryStore {
     const po = this.state.pos.find((p) => p.id === poId)
     if (!po) throw new AppError('PO tidak ditemukan.', 404)
 
-    const invList = this.state.invoices
+    const invRows = this.state.invoices
       .filter((i) => i.po_id === poId)
       .sort((a, b) => a.sequence_no - b.sequence_no)
-    const invNumberMap = new Map(invList.map((i) => [i.id, i.invoice_number]))
+    const allItems = sortPOItemsAsc(this.state.poItems.filter((x) => x.po_id === poId))
+    const allPayments = sortPOPaymentsAsc(this.state.poPayments.filter((x) => x.po_id === poId))
 
-    const allItems = sortPOItemsAsc(
-      this.state.poItems
-        .filter((i) => i.po_id === poId)
-        .map((i) => ({ ...i, invoice_number: invNumberMap.get(i.invoice_id) || i.invoice_number })),
-    )
-    const allPayments = sortPOPaymentsAsc(
-      this.state.poPayments
-        .filter((p) => p.po_id === poId)
-        .map((p) => ({ ...p, invoice_number: invNumberMap.get(p.invoice_id) || p.invoice_number })),
-    )
-
-    const invoices: POInvoiceSummary[] = invList.map((inv) => {
-      const invItems = allItems.filter((i) => i.invoice_id === inv.id)
-      const invPayments = allPayments.filter((p) => p.invoice_id === inv.id)
+    const invoices: POInvoiceSummary[] = invRows.map((inv) => {
+      const invItems = allItems.filter((x) => x.invoice_id === inv.id)
+      const invPays = allPayments.filter((x) => x.invoice_id === inv.id)
       const total = invItems.reduce((s, x) => s + x.subtotal, 0)
-      const paid = invPayments.reduce((s, x) => s + x.amount, 0)
-      const remaining = Math.max(0, total - paid)
+      const paid = invPays.reduce((s, x) => s + x.amount, 0)
       return {
-        id: inv.id,
-        po_id: inv.po_id,
-        invoice_number: inv.invoice_number,
-        sequence_no: inv.sequence_no,
-        created_at: inv.created_at,
+        ...inv,
         total_amount: total,
         paid_amount: paid,
-        remaining_amount: remaining,
+        remaining_amount: Math.max(0, total - paid),
         status: computePaymentStatus(total, paid),
         items: invItems,
-        payments: invPayments,
+        payments: invPays,
       }
     })
 
-    const total = invoices.reduce((s, i) => s + i.total_amount, 0)
-    const paid = invoices.reduce((s, i) => s + i.paid_amount, 0)
-    const remaining = Math.max(0, total - paid)
+    const totalAmount = invoices.reduce((s, x) => s + x.total_amount, 0)
+    const paidAmount = invoices.reduce((s, x) => s + x.paid_amount, 0)
 
     return {
-      id: po.id,
-      po_number: po.po_number,
-      customer_name: po.customer_name,
-      order_date: po.order_date,
-      notes: po.notes,
-      delivery_address: po.delivery_address,
-      delivery_lat: po.delivery_lat,
-      delivery_lng: po.delivery_lng,
-      created_at: po.created_at,
+      ...po,
       invoice_count: invoices.length,
       item_line_count: allItems.length,
-      total_amount: total,
-      paid_amount: paid,
-      remaining_amount: remaining,
-      status: computePaymentStatus(total, paid),
+      total_amount: totalAmount,
+      paid_amount: paidAmount,
+      remaining_amount: Math.max(0, totalAmount - paidAmount),
+      status: computePaymentStatus(totalAmount, paidAmount),
       invoices,
       items: allItems,
       payments: allPayments,
     }
   }
 
-  private validateStockLocal(lines: Array<{ item_id: string; qty: number }>): {
-    itemMap: Map<string, Item>
-    requestedMap: Map<string, number>
-  } {
-    const requestedMap = aggregateRequestedQty(lines)
-    const itemMap = new Map<string, Item>()
-
-    for (const [itemId, reqQty] of requestedMap.entries()) {
-      const item = this.state.items.find((i) => i.id === itemId)
-      if (!item) throw new AppError('Salah satu barang yang dipilih tidak ditemukan.', 404)
-      if (item.stok < reqQty) {
-        throw new AppError(
-          `Stok "${item.nama} (${item.ukuran})" tidak mencukupi (tersedia ${item.stok} ${item.satuan}, diminta ${reqQty} ${item.satuan}). Seluruh transaksi ditolak.`,
-          400,
-        )
-      }
-      itemMap.set(itemId, item)
-    }
-
-    return { itemMap, requestedMap }
-  }
-
-  async createPO(input: CreatePOInput, userId: string): Promise<PurchaseOrderDetail> {
+  async createPO(input: CreatePOInput, actor: ActivityActor): Promise<PurchaseOrderDetail> {
     const customerName = (input.customer_name || '').trim()
     const orderDate = (input.order_date || '').trim()
     if (!customerName) throw new AppError('Nama pemesan wajib diisi.', 400)
     if (!orderDate) throw new AppError('Tanggal pesan wajib diisi.', 400)
 
     const { itemMap, requestedMap } = this.validateStockLocal(input.items)
-
-    const computedLines = input.items.map((line) => {
-      const item = itemMap.get(line.item_id)!
-      const qty = Math.floor(Number(line.qty))
-      return { item, qty, unit_price: item.harga, subtotal: item.harga * qty }
-    })
-    const grandTotal = computedLines.reduce((s, l) => s + l.subtotal, 0)
+    const grandTotal = input.items.reduce((s, l) => {
+      const it = itemMap.get(l.item_id)!
+      return s + it.harga * Math.floor(Number(l.qty))
+    }, 0)
 
     const initialPay = Number(input.initial_payment_amount || 0)
-    if (!Number.isFinite(initialPay) || initialPay < 0) {
-      throw new AppError('Nominal pembayaran awal tidak valid.', 400)
-    }
-    if (initialPay > grandTotal) {
-      throw new AppError(`Pembayaran awal tidak boleh melebihi total tagihan (Rp${grandTotal.toLocaleString('id-ID')}).`, 400)
-    }
-    const payDate = (input.initial_payment_date || orderDate).trim()
+    if (!Number.isFinite(initialPay) || initialPay < 0) throw new AppError('Pembayaran awal tidak valid.', 400)
+    if (initialPay > grandTotal) throw new AppError('Pembayaran awal melebihi total tagihan.', 400)
 
-    // Atomic commit in memory
     this.state.poSeq += 1
     const poNumber = formatPONumber(this.state.poSeq)
     const invoiceNumber = formatInvoiceNumber(poNumber, 1)
     const now = new Date().toISOString()
-
     const poId = crypto.randomUUID()
     const invId = crypto.randomUUID()
 
-    this.state.pos.push({
+    this.state.pos.unshift({
       id: poId,
       po_number: poNumber,
       customer_name: customerName,
@@ -1850,7 +3151,8 @@ class LocalDemoStore implements InventoryStore {
       delivery_address: (input.delivery_address || '').trim(),
       delivery_lat: input.delivery_lat ?? null,
       delivery_lng: input.delivery_lng ?? null,
-      created_by: userId,
+      created_by_name: actor.name,
+      created_by_role: actor.role,
       created_at: now,
     })
 
@@ -1868,40 +3170,44 @@ class LocalDemoStore implements InventoryStore {
       item.updated_at = now
     }
 
-    for (const l of computedLines) {
+    for (const line of input.items) {
+      const item = itemMap.get(line.item_id)!
+      const qty = Math.floor(Number(line.qty))
       this.state.poItems.push({
         id: crypto.randomUUID(),
         po_id: poId,
         invoice_id: invId,
         invoice_number: invoiceNumber,
-        item_id: l.item.id,
+        item_id: item.id,
         order_date: orderDate,
-        kode_barang: l.item.kode,
-        nama_barang: l.item.nama,
-        ukuran: l.item.ukuran,
-        satuan: l.item.satuan,
-        qty: l.qty,
-        unit_price: l.unit_price,
-        subtotal: l.subtotal,
+        kode_barang: item.kode,
+        nama_barang: item.nama,
+        ukuran: item.ukuran,
+        satuan: item.satuan,
+        qty,
+        unit_price: item.harga,
+        subtotal: item.harga * qty,
         created_at: now,
       })
-
       this.state.stockOut.unshift({
         id: crypto.randomUUID(),
+        batch_code: poNumber,
         tanggal: orderDate,
-        item_id: l.item.id,
-        kode_barang: l.item.kode,
-        nama_barang: l.item.nama,
-        ukuran: l.item.ukuran,
-        satuan: l.item.satuan,
-        jumlah: l.qty,
+        item_id: item.id,
+        kode_barang: item.kode,
+        nama_barang: item.nama,
+        ukuran: item.ukuran,
+        satuan: item.satuan,
+        jumlah: qty,
         source: 'po',
         po_id: poId,
         po_number: poNumber,
         invoice_number: invoiceNumber,
         customer_name: customerName,
         catatan: `Pesanan otomatis ${poNumber} (${invoiceNumber}) — ${customerName}`,
-        created_by: userId,
+        created_by: actor.id,
+        created_by_name: actor.name,
+        created_by_role: actor.role,
         created_at: now,
       })
     }
@@ -1914,27 +3220,36 @@ class LocalDemoStore implements InventoryStore {
         po_id: poId,
         invoice_id: invId,
         invoice_number: invoiceNumber,
-        payment_date: payDate,
+        payment_date: (input.initial_payment_date || orderDate).trim(),
         amount: initialPay,
         remaining_after: Math.max(0, grandTotal - initialPay),
         notes: (input.initial_payment_notes || 'Pembayaran awal').trim(),
-        created_by: userId,
+        created_by: actor.id,
+        created_by_name: actor.name,
+        created_by_role: actor.role,
         created_at: now,
       })
     }
 
+    this.addLog({
+      action: 'PO_CREATE',
+      module: 'Pesanan / PO',
+      entity_id: poId,
+      entity_label: poNumber,
+      description: `Membuat ${poNumber} untuk ${customerName} (total Rp${grandTotal.toLocaleString('id-ID')})`,
+      actor,
+    })
+
     return this.getPODetail(poId)
   }
 
-  async addPOItems(poId: string, input: AddPOItemsInput, userId: string): Promise<PurchaseOrderDetail> {
+  async addPOItems(poId: string, input: AddPOItemsInput, actor: ActivityActor): Promise<PurchaseOrderDetail> {
     const orderDate = (input.order_date || '').trim()
     if (!orderDate) throw new AppError('Tanggal pesan tambahan wajib diisi.', 400)
-
     const po = this.state.pos.find((p) => p.id === poId)
     if (!po) throw new AppError('PO tidak ditemukan.', 404)
 
     const { itemMap, requestedMap } = this.validateStockLocal(input.items)
-
     const now = new Date().toISOString()
     let targetInv: DemoPOInvoice
 
@@ -1980,9 +3295,9 @@ class LocalDemoStore implements InventoryStore {
         subtotal: item.harga * qty,
         created_at: now,
       })
-
       this.state.stockOut.unshift({
         id: crypto.randomUUID(),
+        batch_code: po.po_number,
         tanggal: orderDate,
         item_id: item.id,
         kode_barang: item.kode,
@@ -1996,10 +3311,21 @@ class LocalDemoStore implements InventoryStore {
         invoice_number: targetInv.invoice_number,
         customer_name: po.customer_name,
         catatan: `Tambahan pesanan ${po.po_number} (${targetInv.invoice_number}) — ${po.customer_name}`,
-        created_by: userId,
+        created_by: actor.id,
+        created_by_name: actor.name,
+        created_by_role: actor.role,
         created_at: now,
       })
     }
+
+    this.addLog({
+      action: 'PO_ADD_ITEMS',
+      module: 'Pesanan / PO',
+      entity_id: poId,
+      entity_label: targetInv.invoice_number,
+      description: `Menambah ${input.items.length} baris pesanan ke ${po.po_number} (${targetInv.invoice_number})`,
+      actor,
+    })
 
     return this.getPODetail(poId)
   }
@@ -2007,7 +3333,7 @@ class LocalDemoStore implements InventoryStore {
   async recordPOPayment(
     poId: string,
     input: CreatePOPaymentInput,
-    userId: string,
+    actor: ActivityActor,
   ): Promise<{ po: PurchaseOrderDetail; payment: POPaymentRecord }> {
     const paymentDate = (input.payment_date || '').trim()
     const amount = Number(input.amount)
@@ -2017,14 +3343,9 @@ class LocalDemoStore implements InventoryStore {
     const detail = await this.getPODetail(poId)
     const invoice = detail.invoices.find((i) => i.id === input.invoice_id)
     if (!invoice) throw new AppError('Invoice tujuan tidak ditemukan pada PO ini.', 404)
-    if (invoice.remaining_amount <= 0) {
-      throw new AppError(`Invoice ${invoice.invoice_number} sudah lunas.`, 400)
-    }
+    if (invoice.remaining_amount <= 0) throw new AppError(`Invoice ${invoice.invoice_number} sudah lunas.`, 400)
     if (amount > invoice.remaining_amount) {
-      throw new AppError(
-        `Nominal melebihi sisa tagihan invoice ${invoice.invoice_number} (maksimal Rp${invoice.remaining_amount.toLocaleString('id-ID')}).`,
-        400,
-      )
+      throw new AppError(`Nominal melebihi sisa tagihan invoice ${invoice.invoice_number}.`, 400)
     }
 
     this.state.receiptSeq += 1
@@ -2038,10 +3359,21 @@ class LocalDemoStore implements InventoryStore {
       amount,
       remaining_after: Math.max(0, invoice.remaining_amount - amount),
       notes: (input.notes || '').trim(),
-      created_by: userId,
+      created_by: actor.id,
+      created_by_name: actor.name,
+      created_by_role: actor.role,
       created_at: new Date().toISOString(),
     }
     this.state.poPayments.push(payment)
+
+    this.addLog({
+      action: 'PO_PAYMENT',
+      module: 'Pesanan / PO',
+      entity_id: poId,
+      entity_label: payment.receipt_number,
+      description: `Mencatat pembayaran ${payment.receipt_number} Rp${amount.toLocaleString('id-ID')} (${invoice.invoice_number})`,
+      actor,
+    })
 
     const updatedPo = await this.getPODetail(poId)
     return { po: updatedPo, payment }
@@ -2053,46 +3385,80 @@ class LocalDemoStore implements InventoryStore {
     )
   }
 
-  async createStockOpname(input: CreateStockOpnameInput, userId: string): Promise<StockOpnameRecord> {
-    const stokFisik = Math.floor(Number(input.stok_fisik))
-    if (!input.tanggal) throw new AppError('Tanggal opname wajib diisi.', 400)
-    if (!input.item_id) throw new AppError('Barang wajib dipilih.', 400)
-    if (!Number.isFinite(stokFisik) || stokFisik < 0) throw new AppError('Hasil hitung fisik tidak boleh negatif.', 400)
-
-    const item = this.state.items.find((i) => i.id === input.item_id)
-    if (!item) throw new AppError('Barang tidak ditemukan.', 404)
-
-    const stokSistem = item.stok
-    const selisih = stokFisik - stokSistem
-    item.stok = stokFisik
-    item.updated_at = new Date().toISOString()
-
-    const rec: StockOpnameRecord = {
-      id: crypto.randomUUID(),
-      tanggal: input.tanggal,
-      item_id: item.id,
-      kode_barang: item.kode,
-      nama_barang: item.nama,
-      ukuran: item.ukuran,
-      satuan: item.satuan,
-      stok_sistem: stokSistem,
-      stok_fisik: stokFisik,
-      selisih,
-      catatan: (input.catatan || '').trim(),
-      created_by: userId,
-      created_at: new Date().toISOString(),
+  async createStockOpnameBatch(
+    input: CreateStockOpnameBatchInput,
+    actor: ActivityActor,
+  ): Promise<{ records: StockOpnameRecord[]; batch_code: string }> {
+    const tanggal = (input.tanggal || '').trim()
+    if (!tanggal) throw new AppError('Tanggal opname wajib diisi.', 400)
+    if (!Array.isArray(input.items) || input.items.length === 0) {
+      throw new AppError('Minimal ada 1 barang yang di-opname.', 400)
     }
-    this.state.stockOpnames.unshift(rec)
-    return { ...rec }
+
+    this.state.soSeq += 1
+    const batchCode = formatSeqCode('SO', this.state.soSeq)
+    const now = new Date().toISOString()
+    const created: StockOpnameRecord[] = []
+
+    for (const row of input.items) {
+      const item = this.state.items.find((i) => i.id === row.item_id)
+      if (!item) throw new AppError('Barang tidak ditemukan.', 404)
+      const stokFisik = Math.floor(Number(row.stok_fisik))
+      if (!Number.isFinite(stokFisik) || stokFisik < 0) throw new AppError('Stok fisik tidak boleh negatif.', 400)
+
+      const stokSistem = item.stok
+      const selisih = stokFisik - stokSistem
+      item.stok = stokFisik
+      item.updated_at = now
+
+      const rec: StockOpnameRecord = {
+        id: crypto.randomUUID(),
+        batch_code: batchCode,
+        tanggal,
+        item_id: item.id,
+        kode_barang: item.kode,
+        nama_barang: item.nama,
+        ukuran: item.ukuran,
+        satuan: item.satuan,
+        stok_sistem: stokSistem,
+        stok_fisik: stokFisik,
+        selisih,
+        status_selisih: computeDiffStatus(selisih),
+        catatan: (row.catatan || '').trim(),
+        created_by: actor.id,
+        created_by_name: actor.name,
+        created_by_role: actor.role,
+        created_at: now,
+      }
+      this.state.stockOpnames.unshift(rec)
+      created.push(rec)
+    }
+
+    this.addLog({
+      action: 'STOCK_OPNAME',
+      module: 'Stock Opname',
+      entity_id: created[0]?.id || null,
+      entity_label: batchCode,
+      description: `Menyimpan Stock Opname ${batchCode} (${created.length} barang)`,
+      actor,
+    })
+
+    return { records: created, batch_code: batchCode }
+  }
+
+  async listActivities(limit = 200): Promise<ActivityLogRecord[]> {
+    return this.state.activities.slice(0, limit)
   }
 
   async getDashboard(): Promise<DashboardSummary> {
-    const [settings, items, pos, stockIn, stockOut] = await Promise.all([
+    const [settings, items, pos, stockIn, stockOut, activities, recipes] = await Promise.all([
       this.getSettings(),
       this.listItems(),
       this.listPOs(),
       this.listStockIn(),
       this.listStockOut(),
+      this.listActivities(10),
+      this.listRecipes(),
     ])
     const threshold = settings.low_stock_threshold
     const lowStockItems = items.filter((i) => i.stok <= threshold)
@@ -2108,10 +3474,14 @@ class LocalDemoStore implements InventoryStore {
       total_po_amount: pos.reduce((s, p) => s + p.total_amount, 0),
       total_po_paid: pos.reduce((s, p) => s + p.paid_amount, 0),
       total_po_remaining: pos.reduce((s, p) => s + p.remaining_amount, 0),
+      pending_recipe_in_count: recipes.filter((r) => r.recipe_type === 'in' && r.status === 'pending').length,
+      pending_recipe_out_count: recipes.filter((r) => r.recipe_type === 'out' && r.status === 'pending').length,
+      edited_recipes_count: recipes.filter((r) => r.is_edited).length,
       low_stock_items: lowStockItems.slice(0, 8),
       recent_pos: pos.slice(0, 6),
-      recent_stock_in: stockIn.slice(0, 5),
-      recent_stock_out: stockOut.slice(0, 5),
+      recent_stock_in: stockIn.slice(0, 6),
+      recent_stock_out: stockOut.slice(0, 6),
+      recent_activities: activities.slice(0, 8),
       storage_mode: this.mode,
     }
   }

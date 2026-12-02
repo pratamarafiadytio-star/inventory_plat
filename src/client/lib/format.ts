@@ -20,6 +20,64 @@ export function formatDateID(isoDate: string): string {
   }).format(date)
 }
 
+export function formatDateShortID(isoDate: string): string {
+  if (!isoDate) return '-'
+  const parts = isoDate.slice(0, 10).split('-')
+  if (parts.length !== 3) return isoDate
+  const year = Number(parts[0])
+  const month = Number(parts[1]) - 1
+  const day = Number(parts[2])
+  const date = new Date(Date.UTC(year, month, day))
+  if (Number.isNaN(date.getTime())) return isoDate
+  return new Intl.DateTimeFormat('id-ID', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(date)
+}
+
+export function formatDateTimeID(isoStr: string): string {
+  if (!isoStr) return '-'
+  const d = new Date(isoStr)
+  if (Number.isNaN(d.getTime())) return isoStr
+  return new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(d)
+}
+
+export function formatTimeID(isoStr: string): string {
+  if (!isoStr) return '-'
+  const d = new Date(isoStr)
+  if (Number.isNaN(d.getTime())) return '-'
+  return new Intl.DateTimeFormat('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(d)
+}
+
+export function roleLabel(role?: string | null): string {
+  if (role === 'master') return 'Master (Atasan)'
+  return 'Administrator'
+}
+
+export function formatQtySummary(lines: Array<{ qty: number; satuan?: string | null }>): string {
+  const map = new Map<string, number>()
+  for (const l of lines) {
+    const q = Math.max(0, Number(l.qty) || 0)
+    if (q <= 0) continue
+    const u = (l.satuan || 'pcs').trim() || 'pcs'
+    map.set(u, (map.get(u) ?? 0) + q)
+  }
+  if (map.size === 0) return '0'
+  return [...map.entries()].map(([u, total]) => `${total.toLocaleString('id-ID')} ${u}`).join(', ')
+}
+
 export function todayISO(): string {
   const now = new Date()
   const y = now.getFullYear()

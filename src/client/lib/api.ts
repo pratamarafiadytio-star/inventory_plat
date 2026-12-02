@@ -1,14 +1,19 @@
 import type {
+  ActivityLogRecord,
   AppSettings,
   DashboardSummary,
   Item,
   POPaymentRecord,
   PurchaseOrderDetail,
   PurchaseOrderSummary,
+  RecipeRecord,
+  RecipeType,
+  SizeCategoryGroup,
   StockInRecord,
   StockOpnameRecord,
   StockOutRecord,
   UserProfile,
+  UserRole,
 } from '@shared/types'
 
 export class ApiError extends Error {
@@ -58,12 +63,18 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(payload),
       }),
-    register: (payload: { name: string; email: string; password: string }) =>
-      request<{ user: UserProfile; storage_mode: 'supabase' | 'local-demo' }>('/api/auth/register', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }),
     logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  },
+
+  users: {
+    list: () => request<{ users: UserProfile[] }>('/api/users'),
+    create: (payload: { name: string; email: string; password: string; role: UserRole }) =>
+      request<{ user: UserProfile }>('/api/users', { method: 'POST', body: JSON.stringify(payload) }),
+    update: (
+      id: string,
+      payload: { name?: string; email?: string; password?: string; role?: UserRole; is_active?: boolean },
+    ) => request<{ user: UserProfile }>(`/api/users/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+    delete: (id: string) => request<{ ok: boolean }>(`/api/users/${id}`, { method: 'DELETE' }),
   },
 
   dashboard: {
@@ -97,16 +108,58 @@ export const api = {
     delete: (id: string) => request<{ ok: boolean }>(`/api/items/${id}`, { method: 'DELETE' }),
   },
 
+  recipes: {
+    list: (type?: RecipeType) =>
+      request<{ recipes: RecipeRecord[] }>(type ? `/api/recipes?type=${encodeURIComponent(type)}` : '/api/recipes'),
+    create: (payload: {
+      recipe_type: RecipeType
+      recipe_code?: string
+      order_date: string
+      notes?: string
+      items: Array<{ item_id: string; qty: number }>
+    }) => request<{ recipe: RecipeRecord }>('/api/recipes', { method: 'POST', body: JSON.stringify(payload) }),
+    update: (
+      id: string,
+      payload: {
+        order_date: string
+        notes?: string
+        reason?: string
+        items: Array<{ item_id: string; qty: number }>
+      },
+    ) => request<{ recipe: RecipeRecord }>(`/api/recipes/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+    cancel: (id: string) => request<{ recipe: RecipeRecord }>(`/api/recipes/${id}/cancel`, { method: 'POST' }),
+    delete: (id: string) => request<{ ok: boolean }>(`/api/recipes/${id}`, { method: 'DELETE' }),
+  },
+
   stockIn: {
     list: () => request<{ records: StockInRecord[] }>('/api/stock-in'),
-    create: (payload: { tanggal: string; item_id: string; jumlah: number; catatan: string }) =>
-      request<{ record: StockInRecord }>('/api/stock-in', { method: 'POST', body: JSON.stringify(payload) }),
+    createBatch: (payload: {
+      tanggal: string
+      source: 'manual' | 'recipe'
+      recipe_id?: string
+      catatan?: string
+      foto?: string
+      items?: Array<{ item_id: string; jumlah: number }>
+    }) =>
+      request<{ records: StockInRecord[]; batch_code: string }>('/api/stock-in', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
   },
 
   stockOut: {
     list: () => request<{ records: StockOutRecord[] }>('/api/stock-out'),
-    create: (payload: { tanggal: string; item_id: string; jumlah: number; catatan: string }) =>
-      request<{ record: StockOutRecord }>('/api/stock-out', { method: 'POST', body: JSON.stringify(payload) }),
+    createBatch: (payload: {
+      tanggal: string
+      source: 'manual' | 'recipe'
+      recipe_id?: string
+      catatan?: string
+      items?: Array<{ item_id: string; jumlah: number }>
+    }) =>
+      request<{ records: StockOutRecord[]; batch_code: string }>('/api/stock-out', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
   },
 
   pos: {
@@ -149,8 +202,18 @@ export const api = {
 
   stockOpnames: {
     list: () => request<{ records: StockOpnameRecord[] }>('/api/stock-opnames'),
-    create: (payload: { tanggal: string; item_id: string; stok_fisik: number; catatan: string }) =>
-      request<{ record: StockOpnameRecord }>('/api/stock-opnames', { method: 'POST', body: JSON.stringify(payload) }),
+    createBatch: (payload: {
+      tanggal: string
+      items: Array<{ item_id: string; stok_fisik: number; catatan?: string }>
+    }) =>
+      request<{ records: StockOpnameRecord[]; batch_code: string }>('/api/stock-opnames', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+  },
+
+  activities: {
+    list: (limit = 200) => request<{ logs: ActivityLogRecord[] }>(`/api/activities?limit=${limit}`),
   },
 
   settings: {
@@ -162,6 +225,11 @@ export const api = {
       low_stock_threshold: number
       latitude: number | null
       longitude: number | null
+      size_options?: string[]
+      size_categories?: SizeCategoryGroup[]
+      unit_options?: string[]
+      item_name_options?: string[]
+      item_name_photos?: Record<string, string>
     }) => request<{ settings: AppSettings }>('/api/settings', { method: 'PUT', body: JSON.stringify(payload) }),
   },
 

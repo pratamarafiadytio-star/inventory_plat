@@ -2,9 +2,9 @@ import { Hono, type Context } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import { sign, verify } from 'hono/jwt'
 import bcrypt from 'bcryptjs'
-import type { AuthUser, Bindings } from './env'
-import { isSupabaseConfigured } from './env'
-import { AppError, createStore } from './store'
+import type { RecipeType, UserRole } from '@shared/types'
+import { isSupabaseConfigured, normalizeRole, type AuthUser, type Bindings } from './env'
+import { actorFromAuth, AppError, createStore } from './store'
 
 const AUTH_COOKIE_NAME = 'stokruang_session'
 const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7 // 7 hari
@@ -59,10 +59,24 @@ async function requireAuth(
     if (!decoded || !decoded.sub) {
       return c.json({ error: 'Token sesi tidak valid.' }, 401)
     }
-    c.set('user', decoded)
+    c.set('user', {
+      ...decoded,
+      role: normalizeRole(decoded.role),
+    })
   } catch {
     deleteCookie(c, AUTH_COOKIE_NAME, { path: '/' })
     return c.json({ error: 'Sesi login telah berakhir. Silakan login kembali.' }, 401)
+  }
+  await next()
+}
+
+async function requireMaster(
+  c: Context<{ Bindings: Bindings; Variables: AppVariables }>,
+  next: () => Promise<void>,
+) {
+  const user = c.get('user')
+  if (!user || user.role !== 'master') {
+    return c.json({ error: 'Akses khusus akun Master (Atasan).' }, 403)
   }
   await next()
 }
@@ -92,7 +106,7 @@ app.get('/api/health', (c) => {
 
 app.post('/api/auth/login', async (c) => {
   const store = createStore(c.env)
-  await store.ensureDefaultAdmin()
+  await store.ensureDefaultAccounts()
 
   const body = await c.req.json<{ email?: string; password?: string }>().catch(() => ({ email: '', password: '' }))
   const email = (body.email || '').trim().toLowerCase()
@@ -112,11 +126,12 @@ app.post('/api/auth/login', async (c) => {
     throw new AppError('Email atau kata sandi salah.', 401)
   }
 
+  const role = normalizeRole(user.role)
   await issueAuthCookie(c, {
     sub: user.id,
     email: user.email,
     name: user.name,
-    role: user.role,
+    role,
   })
 
   return c.json({
@@ -124,49 +139,11 @@ app.post('/api/auth/login', async (c) => {
       id: user.id,
       email: user.email,
       name: user.name,
-      role: user.role,
+      role,
       created_at: user.created_at,
     },
     storage_mode: store.mode,
   })
-})
-
-app.post('/api/auth/register', async (c) => {
-  const store = createStore(c.env)
-  const body = await c.req
-    .json<{ name?: string; email?: string; password?: string }>()
-    .catch(() => ({ name: '', email: '', password: '' }))
-
-  const name = (body.name || '').trim()
-  const email = (body.email || '').trim().toLowerCase()
-  const password = body.password || ''
-
-  if (!name || name.length < 2) {
-    throw new AppError('Nama lengkap minimal 2 karakter.', 400)
-  }
-  if (!email || !email.includes('@')) {
-    throw new AppError('Format email tidak valid.', 400)
-  }
-  if (password.length < 6) {
-    throw new AppError('Kata sandi minimal 6 karakter.', 400)
-  }
-
-  const password_hash = await bcrypt.hash(password, 10)
-  const user = await store.createUser({
-    email,
-    name,
-    password_hash,
-    role: 'petugas',
-  })
-
-  await issueAuthCookie(c, {
-    sub: user.id,
-    email: user.email,
-    name: user.name,
-    role: user.role,
-  })
-
-  return c.json({ user, storage_mode: store.mode }, 201)
 })
 
 app.post('/api/auth/logout', (c) => {
@@ -207,7 +184,6 @@ const ALLOWED_IMAGE_MIME: Record<string, string> = {
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024 // 5 MB
 const SAFE_MEDIA_KEY = /^[a-zA-Z0-9._-]+$/
 
-// Fallback in-memory hanya jika worker diakses langsung tanpa R2 & tanpa Vite dev middleware
 const memoryMedia = new Map<string, { body: ArrayBuffer; contentType: string }>()
 
 app.post('/api/media/upload', requireAuth, async (c) => {
@@ -283,11 +259,76 @@ app.get('/api/media/:key', async (c) => {
 
 app.use('/api/dashboard*', requireAuth)
 app.use('/api/items*', requireAuth)
+app.use('/api/recipes*', requireAuth)
 app.use('/api/stock-in*', requireAuth)
 app.use('/api/stock-out*', requireAuth)
 app.use('/api/pos*', requireAuth)
 app.use('/api/stock-opnames*', requireAuth)
+app.use('/api/activities*', requireAuth)
 app.use('/api/settings*', requireAuth)
+app.use('/api/users*', requireAuth)
+
+// Manajemen Akun (Master Only)
+app.get('/api/users', requireMaster, async (c) => {
+  const store = createStore(c.env)
+  const users = await store.listUsers()
+  return c.json({ users })
+})
+
+app.post('/api/users', requireMaster, async (c) => {
+  const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
+  const body = await c.req
+    .json<{ name?: string; email?: string; password?: string; role?: UserRole }>()
+    .catch(() => ({ name: '', email: '', password: '', role: 'administrator' as UserRole }))
+
+  const name = (body.name || '').trim()
+  const email = (body.email || '').trim().toLowerCase()
+  const password = body.password || ''
+  const role = normalizeRole(body.role)
+
+  if (!name || name.length < 2) throw new AppError('Nama lengkap minimal 2 karakter.', 400)
+  if (!email || !email.includes('@')) throw new AppError('Format email tidak valid.', 400)
+  if (password.length < 6) throw new AppError('Kata sandi minimal 6 karakter.', 400)
+
+  const password_hash = await bcrypt.hash(password, 10)
+  const user = await store.createUser({ email, name, password_hash, role }, actor)
+  return c.json({ user }, 201)
+})
+
+app.delete('/api/users/:id', requireMaster, async (c) => {
+  const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
+  await store.deleteUser(c.req.param('id') || '', actor)
+  return c.json({ ok: true })
+})
+
+app.put('/api/users/:id', requireMaster, async (c) => {
+  const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
+  const body = await c.req
+    .json<{ name?: string; email?: string; password?: string; role?: UserRole; is_active?: boolean }>()
+    .catch(() => ({} as { name?: string; email?: string; password?: string; role?: UserRole; is_active?: boolean }))
+
+  let password_hash: string | undefined
+  if (body.password && body.password.length > 0) {
+    if (body.password.length < 6) throw new AppError('Kata sandi minimal 6 karakter.', 400)
+    password_hash = await bcrypt.hash(body.password, 10)
+  }
+
+  const user = await store.updateUser(
+    c.req.param('id') || '',
+    {
+      name: body.name,
+      email: body.email,
+      role: body.role,
+      is_active: body.is_active,
+      password_hash,
+    },
+    actor,
+  )
+  return c.json({ user })
+})
 
 // Dashboard
 app.get('/api/dashboard', async (c) => {
@@ -305,38 +346,86 @@ app.get('/api/items', async (c) => {
 
 app.post('/api/items', async (c) => {
   const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
-  const item = await store.createItem(body)
+  const item = await store.createItem(body, actor)
   return c.json({ item }, 201)
 })
 
 app.put('/api/items/:id', async (c) => {
   const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
   const id = c.req.param('id')
   const body = await c.req.json()
-  const item = await store.updateItem(id, body)
+  const item = await store.updateItem(id, body, actor)
   return c.json({ item })
 })
 
 app.patch('/api/items/:id/quick', async (c) => {
   const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
   const id = c.req.param('id')
   const body = await c.req.json<{ harga?: number; foto?: string }>()
-  const item = await store.updateItem(id, {
-    harga: body.harga,
-    foto: body.foto,
-  })
+  const item = await store.updateItem(
+    id,
+    {
+      harga: body.harga,
+      foto: body.foto,
+    },
+    actor,
+  )
   return c.json({ item })
 })
 
 app.delete('/api/items/:id', async (c) => {
   const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
   const id = c.req.param('id')
-  await store.deleteItem(id)
+  await store.deleteItem(id, actor)
   return c.json({ ok: true })
 })
 
-// Barang Masuk
+// Resep Atasan (List bisa diakses Master & Admin untuk diproses; Create/Cancel/Delete khusus Master)
+app.get('/api/recipes', async (c) => {
+  const store = createStore(c.env)
+  const rawType = c.req.query('type')
+  const type: RecipeType | undefined = rawType === 'in' || rawType === 'out' ? rawType : undefined
+  const recipes = await store.listRecipes(type)
+  return c.json({ recipes })
+})
+
+app.post('/api/recipes', requireMaster, async (c) => {
+  const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
+  const body = await c.req.json()
+  const recipe = await store.createRecipe(body, actor)
+  return c.json({ recipe }, 201)
+})
+
+// Admin & Master bisa edit resep pending; setiap perubahan otomatis tercatat di tracking Atasan
+app.put('/api/recipes/:id', async (c) => {
+  const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
+  const body = await c.req.json()
+  const recipe = await store.updateRecipe(c.req.param('id') || '', body, actor)
+  return c.json({ recipe })
+})
+
+app.post('/api/recipes/:id/cancel', requireMaster, async (c) => {
+  const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
+  const recipe = await store.cancelRecipe(c.req.param('id') || '', actor)
+  return c.json({ recipe })
+})
+
+app.delete('/api/recipes/:id', requireMaster, async (c) => {
+  const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
+  await store.deleteRecipe(c.req.param('id') || '', actor)
+  return c.json({ ok: true })
+})
+
+// Barang Masuk (Batch Multi-item + Manual / Resep Atasan)
 app.get('/api/stock-in', async (c) => {
   const store = createStore(c.env)
   const records = await store.listStockIn()
@@ -345,13 +434,13 @@ app.get('/api/stock-in', async (c) => {
 
 app.post('/api/stock-in', async (c) => {
   const store = createStore(c.env)
-  const user = c.get('user')
+  const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
-  const record = await store.createStockIn(body, user.sub)
-  return c.json({ record }, 201)
+  const result = await store.createStockInBatch(body, actor)
+  return c.json(result, 201)
 })
 
-// Barang Keluar
+// Barang Keluar (Batch Multi-item + Manual / Resep Atasan + PO)
 app.get('/api/stock-out', async (c) => {
   const store = createStore(c.env)
   const records = await store.listStockOut()
@@ -360,10 +449,10 @@ app.get('/api/stock-out', async (c) => {
 
 app.post('/api/stock-out', async (c) => {
   const store = createStore(c.env)
-  const user = c.get('user')
+  const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
-  const record = await store.createManualStockOut(body, user.sub)
-  return c.json({ record }, 201)
+  const result = await store.createStockOutBatch(body, actor)
+  return c.json(result, 201)
 })
 
 // Pesanan / PO
@@ -381,29 +470,29 @@ app.get('/api/pos/:id', async (c) => {
 
 app.post('/api/pos', async (c) => {
   const store = createStore(c.env)
-  const user = c.get('user')
+  const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
-  const po = await store.createPO(body, user.sub)
+  const po = await store.createPO(body, actor)
   return c.json({ po }, 201)
 })
 
 app.post('/api/pos/:id/items', async (c) => {
   const store = createStore(c.env)
-  const user = c.get('user')
+  const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
-  const po = await store.addPOItems(c.req.param('id'), body, user.sub)
+  const po = await store.addPOItems(c.req.param('id'), body, actor)
   return c.json({ po })
 })
 
 app.post('/api/pos/:id/payments', async (c) => {
   const store = createStore(c.env)
-  const user = c.get('user')
+  const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
-  const result = await store.recordPOPayment(c.req.param('id'), body, user.sub)
+  const result = await store.recordPOPayment(c.req.param('id'), body, actor)
   return c.json(result, 201)
 })
 
-// Stock Opname
+// Stock Opname (Batch All Items)
 app.get('/api/stock-opnames', async (c) => {
   const store = createStore(c.env)
   const records = await store.listStockOpnames()
@@ -412,10 +501,18 @@ app.get('/api/stock-opnames', async (c) => {
 
 app.post('/api/stock-opnames', async (c) => {
   const store = createStore(c.env)
-  const user = c.get('user')
+  const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
-  const record = await store.createStockOpname(body, user.sub)
-  return c.json({ record }, 201)
+  const result = await store.createStockOpnameBatch(body, actor)
+  return c.json(result, 201)
+})
+
+// Riwayat Aktivitas / Audit Log
+app.get('/api/activities', async (c) => {
+  const store = createStore(c.env)
+  const limit = Number(c.req.query('limit') || 200)
+  const logs = await store.listActivities(Number.isFinite(limit) ? limit : 200)
+  return c.json({ logs })
 })
 
 // Pengaturan
@@ -427,8 +524,9 @@ app.get('/api/settings', async (c) => {
 
 app.put('/api/settings', async (c) => {
   const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
-  const settings = await store.updateSettings(body)
+  const settings = await store.updateSettings(body, actor)
   return c.json({ settings })
 })
 

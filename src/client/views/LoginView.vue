@@ -1,18 +1,16 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Boxes, LogIn, UserPlus } from 'lucide-vue-next'
+import { Boxes, Crown, Lock, LogIn, Mail, ShieldCheck } from 'lucide-vue-next'
 import { useAuth } from '@/composables/useAuth'
 import { useToast } from '@/composables/useToast'
 
 const router = useRouter()
-const { login, register } = useAuth()
+const { login } = useAuth()
 const toast = useToast()
 
-const mode = ref<'login' | 'register'>('login')
-const name = ref('')
-const email = ref('admin@stokruang.id')
-const password = ref('admin123')
+const email = ref('master@stokruang.id')
+const password = ref('master123')
 const submitting = ref(false)
 const errorMsg = ref('')
 
@@ -20,25 +18,25 @@ async function handleSubmit() {
   errorMsg.value = ''
   submitting.value = true
   try {
-    if (mode.value === 'login') {
-      await login(email.value, password.value)
-      toast.success('Berhasil masuk ke Stokruang.')
-    } else {
-      await register(name.value, email.value, password.value)
-      toast.success('Akun berhasil dibuat dan masuk otomatis.')
-    }
+    const user = await login(email.value, password.value)
+    toast.success(`Selamat datang, ${user.name}!`)
     router.replace('/')
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : 'Gagal memproses autentikasi.'
+    errorMsg.value = err instanceof Error ? err.message : 'Gagal memproses login.'
   } finally {
     submitting.value = false
   }
 }
 
-function fillDemo() {
-  mode.value = 'login'
-  email.value = 'admin@stokruang.id'
-  password.value = 'admin123'
+function selectPreset(role: 'master' | 'administrator') {
+  errorMsg.value = ''
+  if (role === 'master') {
+    email.value = 'master@stokruang.id'
+    password.value = 'master123'
+  } else {
+    email.value = 'admin@stokruang.id'
+    password.value = 'admin123'
+  }
 }
 </script>
 
@@ -47,69 +45,75 @@ function fillDemo() {
     <div class="auth-card">
       <div class="auth-header">
         <div class="auth-logo">
-          <Boxes :size="24" />
+          <Boxes :size="26" />
         </div>
         <h1 class="auth-title">Stokruang</h1>
-        <p class="auth-sub">Aplikasi Inventori Gudang &amp; Pesanan (PO)</p>
+        <p class="auth-sub">Sistem Inventori Gudang, Resep Atasan &amp; Pesanan (PO)</p>
       </div>
 
-      <div class="auth-tabs">
-        <button type="button" class="auth-tab" :class="{ active: mode === 'login' }" @click="mode = 'login'">
-          Masuk
+      <div class="role-presets">
+        <button
+          type="button"
+          class="role-preset-btn"
+          :class="{ active: email === 'master@stokruang.id' }"
+          @click="selectPreset('master')"
+        >
+          <div class="role-preset-icon master"><Crown :size="16" /></div>
+          <div class="role-preset-info">
+            <div class="role-preset-title">Master (Atasan)</div>
+            <div class="role-preset-desc">Buat Resep, Kelola Admin &amp; Audit</div>
+          </div>
         </button>
-        <button type="button" class="auth-tab" :class="{ active: mode === 'register' }" @click="mode = 'register'">
-          Daftar Petugas
+
+        <button
+          type="button"
+          class="role-preset-btn"
+          :class="{ active: email === 'admin@stokruang.id' }"
+          @click="selectPreset('administrator')"
+        >
+          <div class="role-preset-icon admin"><ShieldCheck :size="16" /></div>
+          <div class="role-preset-info">
+            <div class="role-preset-title">Administrator</div>
+            <div class="role-preset-desc">Operasional Stok, PO &amp; Opname</div>
+          </div>
         </button>
       </div>
 
-      <div v-if="errorMsg" class="alert alert-danger">{{ errorMsg }}</div>
+      <div v-if="errorMsg" class="alert alert-danger" style="margin-bottom: 14px">{{ errorMsg }}</div>
 
       <form @submit.prevent="handleSubmit">
-        <div v-if="mode === 'register'" class="form-group">
-          <label class="form-label">Nama Lengkap</label>
-          <input v-model="name" type="text" class="input" placeholder="Contoh: Rizka Pratama" required />
-        </div>
-
         <div class="form-group">
-          <label class="form-label">Email</label>
-          <input v-model="email" type="email" class="input" placeholder="nama@stokruang.id" required />
+          <label class="form-label">Email Akun</label>
+          <div class="input-icon-wrap">
+            <Mail :size="16" class="input-icon-left" />
+            <input v-model="email" type="email" class="input input-with-icon" placeholder="nama@stokruang.id" required />
+          </div>
         </div>
 
         <div class="form-group">
           <label class="form-label">Kata Sandi</label>
-          <input
-            v-model="password"
-            type="password"
-            class="input"
-            placeholder="Minimal 6 karakter"
-            required
-            minlength="6"
-          />
+          <div class="input-icon-wrap">
+            <Lock :size="16" class="input-icon-left" />
+            <input
+              v-model="password"
+              type="password"
+              class="input input-with-icon"
+              placeholder="Masukkan kata sandi"
+              required
+              minlength="6"
+            />
+          </div>
         </div>
 
-        <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 6px" :disabled="submitting">
-          <LogIn v-if="mode === 'login'" :size="16" />
-          <UserPlus v-else :size="16" />
-          {{ submitting ? 'Memproses...' : mode === 'login' ? 'Masuk ke Aplikasi' : 'Buat Akun & Masuk' }}
+        <button type="submit" class="btn btn-primary btn-lg" style="width: 100%; margin-top: 8px" :disabled="submitting">
+          <LogIn :size="17" />
+          {{ submitting ? 'Memverifikasi...' : 'Masuk ke Stokruang' }}
         </button>
       </form>
 
-      <div
-        v-if="mode === 'login'"
-        style="
-          margin-top: 18px;
-          padding-top: 14px;
-          border-top: 1px solid var(--border);
-          font-size: 12.5px;
-          color: var(--text-muted);
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 8px;
-        "
-      >
-        <span>Akun awal: <code>admin@stokruang.id</code> / <code>admin123</code></span>
-        <button type="button" class="btn btn-ghost btn-sm" @click="fillDemo">Isi</button>
+      <div class="auth-footnote">
+        Pembuatan akun Administrator baru dilakukan melalui akun <strong>Master (Atasan)</strong> pada menu
+        <strong>Pengaturan &rarr; Manajemen Akun</strong>.
       </div>
     </div>
   </div>

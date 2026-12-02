@@ -309,10 +309,14 @@ export function downloadStockOutReportPdf(records: StockOutRecord[], settings: A
     body: records.map((r, i) => [
       String(i + 1),
       formatDateID(r.tanggal),
-      r.source === 'po' ? 'Otomatis PO' : 'Manual',
+      r.source === 'po' ? 'Otomatis PO' : r.source === 'recipe' ? 'Resep Atasan' : 'Manual',
       `${r.nama_barang} (${r.ukuran}) [${r.kode_barang}]`,
       `-${r.jumlah} ${r.satuan}`,
-      r.source === 'po' ? `${r.po_number || ''} / ${r.invoice_number || ''} (${r.customer_name || ''})` : r.catatan || '-',
+      r.source === 'po'
+        ? `${r.po_number || ''} / ${r.invoice_number || ''} (${r.customer_name || ''})`
+        : r.source === 'recipe'
+          ? `${r.recipe_code || ''} ${r.catatan ? '— ' + r.catatan : ''}`
+          : r.catatan || '-',
     ]),
     theme: 'grid',
     headStyles: { fillColor: [15, 23, 42], fontSize: 8.5 },

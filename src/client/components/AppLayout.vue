@@ -6,36 +6,81 @@ import {
   ArrowUpFromLine,
   Boxes,
   ClipboardCheck,
+  Crown,
   Database,
+  FileSpreadsheet,
+  History,
   LayoutDashboard,
   LogOut,
   Menu,
   Package,
   Settings,
+  ShieldCheck,
   ShoppingBag,
   X,
 } from 'lucide-vue-next'
 import { useAuth } from '@/composables/useAuth'
 import { useToast } from '@/composables/useToast'
+import { formatDateID, roleLabel, todayISO } from '@/lib/format'
 
 const route = useRoute()
 const router = useRouter()
-const { state: authState, logout } = useAuth()
+const { state: authState, isMaster, logout } = useAuth()
 const { toasts, dismiss, info } = useToast()
 
 const mobileOpen = ref(false)
 
-const navItems = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard, exact: true },
-  { to: '/barang', label: 'Data Barang', icon: Package },
-  { to: '/barang-masuk', label: 'Barang Masuk', icon: ArrowDownToLine },
-  { to: '/barang-keluar', label: 'Barang Keluar', icon: ArrowUpFromLine },
-  { to: '/pesanan', label: 'Pesanan / PO', icon: ShoppingBag },
-  { to: '/stock-opname', label: 'Stock Opname', icon: ClipboardCheck },
-  { to: '/pengaturan', label: 'Pengaturan', icon: Settings },
-]
+interface NavItem {
+  to: string
+  label: string
+  icon: typeof LayoutDashboard
+  exact?: boolean
+  badge?: string
+}
+
+const navGroups = computed<Array<{ label: string; items: NavItem[] }>>(() => [
+  {
+    label: 'Utama',
+    items: [
+      { to: '/', label: 'Dashboard', icon: LayoutDashboard, exact: true },
+      { to: '/barang', label: 'Data Barang', icon: Package },
+    ],
+  },
+  {
+    label: 'Operasional Gudang',
+    items: [
+      {
+        to: '/resep-atasan',
+        label: isMaster.value ? 'Resep Atasan' : 'Daftar Resep',
+        icon: FileSpreadsheet,
+        badge: isMaster.value ? 'Master' : undefined,
+      },
+      { to: '/barang-masuk', label: 'Barang Masuk', icon: ArrowDownToLine },
+      { to: '/barang-keluar', label: 'Barang Keluar', icon: ArrowUpFromLine },
+      { to: '/pesanan', label: 'Pesanan / PO', icon: ShoppingBag },
+      { to: '/stock-opname', label: 'Stock Opname', icon: ClipboardCheck },
+    ],
+  },
+  {
+    label: 'Kontrol & Sistem',
+    items: [
+      { to: '/riwayat', label: 'Riwayat Aktivitas', icon: History },
+      { to: '/pengaturan', label: 'Pengaturan', icon: Settings },
+    ],
+  },
+])
 
 const pageTitle = computed(() => String(route.meta.title || 'Stokruang'))
+const todayFormatted = computed(() => formatDateID(todayISO()))
+
+const userInitials = computed(() => {
+  const n = (authState.user?.name || 'SR').trim()
+  return n
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((x) => x[0]?.toUpperCase() || '')
+    .join('')
+})
 
 async function handleLogout() {
   await logout()
@@ -60,34 +105,40 @@ async function handleLogout() {
       </div>
 
       <nav class="sidebar-nav">
-        <div class="nav-section-label">Menu Utama</div>
-        <RouterLink
-          v-for="item in navItems"
-          :key="item.to"
-          :to="item.to"
-          class="nav-link"
-          :class="{ 'router-link-active': item.exact ? route.path === '/' : route.path.startsWith(item.to) }"
-          @click="mobileOpen = false"
-        >
-          <component :is="item.icon" :size="18" />
-          <span>{{ item.label }}</span>
-        </RouterLink>
+        <div v-for="group in navGroups" :key="group.label" class="nav-group">
+          <div class="nav-section-label">{{ group.label }}</div>
+          <RouterLink
+            v-for="item in group.items"
+            :key="item.to"
+            :to="item.to"
+            class="nav-link"
+            :class="{ 'router-link-active': item.exact ? route.path === '/' : route.path.startsWith(item.to) }"
+            @click="mobileOpen = false"
+          >
+            <component :is="item.icon" :size="18" class="nav-icon" />
+            <span class="nav-label">{{ item.label }}</span>
+            <span v-if="item.badge" class="nav-pill-tag">{{ item.badge }}</span>
+          </RouterLink>
+        </div>
       </nav>
 
       <div class="sidebar-footer">
-        <div class="user-mini">
-          <div class="user-mini-name">{{ authState.user?.name || 'Petugas' }}</div>
-          <div class="user-mini-email">{{ authState.user?.email || '' }}</div>
+        <div class="user-card">
+          <div class="user-avatar" :class="isMaster ? 'avatar-master' : 'avatar-admin'">
+            {{ userInitials }}
+          </div>
+          <div class="user-mini">
+            <div class="user-mini-name">{{ authState.user?.name || 'Petugas' }}</div>
+            <div class="user-mini-role">
+              <Crown v-if="isMaster" :size="11" />
+              <ShieldCheck v-else :size="11" />
+              <span>{{ roleLabel(authState.user?.role) }}</span>
+            </div>
+          </div>
+          <button type="button" class="btn-logout-mini" title="Keluar" @click="handleLogout">
+            <LogOut :size="16" />
+          </button>
         </div>
-        <button
-          type="button"
-          class="btn btn-ghost btn-icon"
-          style="color: #cbd5e1"
-          title="Keluar"
-          @click="handleLogout"
-        >
-          <LogOut :size="17" />
-        </button>
       </div>
     </aside>
 
@@ -97,21 +148,29 @@ async function handleLogout() {
           <button type="button" class="mobile-menu-btn" aria-label="Buka menu" @click="mobileOpen = true">
             <Menu :size="18" />
           </button>
-          <h1 class="page-title">{{ pageTitle }}</h1>
+          <div>
+            <h1 class="page-title">{{ pageTitle }}</h1>
+            <div class="page-date-sub">{{ todayFormatted }}</div>
+          </div>
         </div>
 
         <div class="toolbar-group">
+          <span class="badge" :class="isMaster ? 'badge-master' : 'badge-admin'">
+            <Crown v-if="isMaster" :size="12" />
+            <ShieldCheck v-else :size="12" />
+            {{ roleLabel(authState.user?.role) }}
+          </span>
           <span
             class="badge"
             :class="authState.storageMode === 'supabase' ? 'badge-success' : 'badge-warning'"
             :title="
               authState.storageMode === 'supabase'
                 ? 'Terhubung ke PostgreSQL Supabase'
-                : 'Mode Demo Lokal (isi SUPABASE_URL & SUPABASE_SERVICE_ROLE_KEY di .dev.vars untuk koneksi Supabase)'
+                : 'Mode Demo Lokal'
             "
           >
             <Database :size="12" />
-            {{ authState.storageMode === 'supabase' ? 'Supabase PostgreSQL' : 'Mode Demo Lokal' }}
+            {{ authState.storageMode === 'supabase' ? 'Supabase' : 'Demo Lokal' }}
           </span>
         </div>
       </header>
@@ -122,16 +181,14 @@ async function handleLogout() {
     </div>
 
     <div class="toast-stack">
-      <div v-for="t in toasts" :key="t.id" class="toast" :class="t.type">
-        <span>{{ t.message }}</span>
-        <button
-          type="button"
-          style="background: none; border: none; color: #94a3b8; cursor: pointer; padding: 0; display: flex"
-          @click="dismiss(t.id)"
-        >
-          <X :size="15" />
-        </button>
-      </div>
+      <TransitionGroup name="toast-slide">
+        <div v-for="t in toasts" :key="t.id" class="toast" :class="t.type">
+          <span>{{ t.message }}</span>
+          <button type="button" class="toast-close" @click="dismiss(t.id)">
+            <X :size="15" />
+          </button>
+        </div>
+      </TransitionGroup>
     </div>
   </div>
 </template>

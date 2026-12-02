@@ -1,4 +1,4 @@
-import { reactive } from 'vue'
+import { computed, reactive } from 'vue'
 import type { UserProfile } from '@shared/types'
 import { api } from '@/lib/api'
 
@@ -19,6 +19,8 @@ const state = reactive<AuthState>({
 let initPromise: Promise<void> | null = null
 
 export function useAuth() {
+  const isMaster = computed(() => state.user?.role === 'master')
+
   async function init(force = false): Promise<void> {
     if (state.initialized && !force) return
     if (initPromise && !force) return initPromise
@@ -49,14 +51,6 @@ export function useAuth() {
     return res.user
   }
 
-  async function register(name: string, email: string, password: string): Promise<UserProfile> {
-    const res = await api.auth.register({ name, email, password })
-    state.user = res.user
-    state.storageMode = res.storage_mode
-    state.initialized = true
-    return res.user
-  }
-
   async function logout(): Promise<void> {
     await api.auth.logout().catch(() => {})
     state.user = null
@@ -64,9 +58,9 @@ export function useAuth() {
 
   return {
     state,
+    isMaster,
     init,
     login,
-    register,
     logout,
   }
 }

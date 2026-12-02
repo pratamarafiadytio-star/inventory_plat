@@ -1,7 +1,0 @@
-# Salin file ini menjadi .dev.vars untuk local development (wrangler dev).
-# Untuk production di Cloudflare Pages / Workers, atur 3 variabel ini di
-# Cloudflare Dashboard -> Settings -> Variables and Secrets (atau wrangler secret put).
-
-SUPABASE_URL=https://your-project-id.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
-JWT_SECRET=ganti-dengan-secret-acak-minimal-32-karakter

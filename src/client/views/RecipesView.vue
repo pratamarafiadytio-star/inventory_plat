@@ -1,0 +1,851 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import {
+  AlertCircle,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  Ban,
+  CheckCircle2,
+  Crown,
+  Eye,
+  FileSpreadsheet,
+  History,
+  Pencil,
+  Plus,
+  Search,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-vue-next'
+import type { Item, RecipeRecord, RecipeType } from '@shared/types'
+import { api } from '@/lib/api'
+import { formatDateID, formatDateTimeID, formatQtySummary, roleLabel, todayISO } from '@/lib/format'
+import { useAuth } from '@/composables/useAuth'
+import { useToast } from '@/composables/useToast'
+import ModalDialog from '@/components/ModalDialog.vue'
+import ConfirmModal from '@/components/ConfirmModal.vue'
+
+interface RecipeLineDraft {
+  item_id: string
+  qty: number
+}
+
+const toast = useToast()
+const { isMaster } = useAuth()
+
+const recipes = ref<RecipeRecord[]>([])
+const items = ref<Item[]>([])
+const loading = ref(true)
+const search = ref('')
+const typeFilter = ref<'all' | RecipeType>('all')
+const statusFilter = ref<'all' | 'pending' | 'processed' | 'cancelled'>('all')
+const onlyEdited = ref(false)
+
+// Create Recipe Modal (Master only)
+const createModalOpen = ref(false)
+const createSaving = ref(false)
+const createForm = reactive({
+  recipe_type: 'in' as RecipeType,
+  recipe_code: '',
+  order_date: todayISO(),
+  notes: '',
+  lines: [{ item_id: '', qty: 1 }] as RecipeLineDraft[],
+})
+
+// Edit Recipe Modal (Admin & Master — tracked for Atasan!)
+const editModalOpen = ref(false)
+const editSaving = ref(false)
+const editTarget = ref<RecipeRecord | null>(null)
+const editForm = reactive({
+  order_date: todayISO(),
+  notes: '',
+  reason: '',
+  lines: [{ item_id: '', qty: 1 }] as RecipeLineDraft[],
+})
+
+// Detail / Process Modal
+const detailModalOpen = ref(false)
+const activeRecipe = ref<RecipeRecord | null>(null)
+const processDate = ref(todayISO())
+const processNotes = ref('')
+const processing = ref(false)
+
+// Confirm Cancel / Delete Modal
+const confirmAction = ref<{ type: 'cancel' | 'delete'; recipe: RecipeRecord } | null>(null)
+const actionLoading = ref(false)
+
+const itemMap = computed(() => new Map(items.value.map((i) => [i.id, i])))
+
+const editedCount = computed(() => recipes.value.filter((r) => r.is_edited).length)
+
+const createTotalSummary = computed(() =>
+  formatQtySummary(
+    createForm.lines.map((l) => ({
+      qty: Number(l.qty) || 0,
+      satuan: itemMap.value.get(l.item_id)?.satuan || 'pcs',
+    })),
+  ),
+)
+
+const editTotalSummary = computed(() =>
+  formatQtySummary(
+    editForm.lines.map((l) => ({
+      qty: Number(l.qty) || 0,
+      satuan: itemMap.value.get(l.item_id)?.satuan || 'pcs',
+    })),
+  ),
+)
+
+const filteredRecipes = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  return recipes.value.filter((r) => {
+    if (typeFilter.value !== 'all' && r.recipe_type !== typeFilter.value) return false
+    if (statusFilter.value !== 'all' && r.status !== statusFilter.value) return false
+    if (onlyEdited.value && !r.is_edited) return false
+    if (!q) return true
+    return (
+      r.recipe_code.toLowerCase().includes(q) ||
+      r.notes.toLowerCase().includes(q) ||
+      r.created_by_name.toLowerCase().includes(q) ||
+      (r.edited_by_name || '').toLowerCase().includes(q) ||
+      r.items.some((it) => it.nama_barang.toLowerCase().includes(q) || it.kode_barang.toLowerCase().includes(q))
+    )
+  })
+})
+
+async function loadAll() {
+  loading.value = true
+  try {
+    const [recRes, itRes] = await Promise.all([api.recipes.list(), api.items.list()])
+    recipes.value = recRes.recipes
+    items.value = itRes.items
+    if (activeRecipe.value) {
+      activeRecipe.value = recipes.value.find((r) => r.id === activeRecipe.value?.id) || null
+    }
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal memuat daftar resep.')
+  } finally {
+    loading.value = false
+  }
+}
+
+/* ---------- Create Recipe (Master) ---------- */
+function openCreateModal(dir: RecipeType = 'in') {
+  createForm.recipe_type = dir
+  createForm.recipe_code = ''
+  createForm.order_date = todayISO()
+  createForm.notes = ''
+  createForm.lines = [{ item_id: items.value[0]?.id || '', qty: 1 }]
+  createModalOpen.value = true
+}
+
+function addCreateLine() {
+  createForm.lines.push({ item_id: items.value[0]?.id || '', qty: 1 })
+}
+
+function removeCreateLine(idx: number) {
+  if (createForm.lines.length <= 1) return
+  createForm.lines.splice(idx, 1)
+}
+
+async function submitCreateRecipe() {
+  createSaving.value = true
+  try {
+    const res = await api.recipes.create({
+      recipe_type: createForm.recipe_type,
+      recipe_code: createForm.recipe_code.trim() || undefined,
+      order_date: createForm.order_date,
+      notes: createForm.notes,
+      items: createForm.lines.map((l) => ({ item_id: l.item_id, qty: Number(l.qty) })),
+    })
+    createModalOpen.value = false
+    toast.success(`Resep ${res.recipe.recipe_code} berhasil dibuat.`)
+    await loadAll()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal membuat resep.')
+  } finally {
+    createSaving.value = false
+  }
+}
+
+/* ---------- Edit Recipe (Admin & Master — Tracked!) ---------- */
+function openEditModal(recipe: RecipeRecord) {
+  if (recipe.status !== 'pending') {
+    toast.error('Hanya resep berstatus Menunggu Proses yang dapat diubah.')
+    return
+  }
+  editTarget.value = recipe
+  editForm.order_date = recipe.order_date
+  editForm.notes = recipe.notes || ''
+  editForm.reason = ''
+  editForm.lines =
+    recipe.items.length > 0
+      ? recipe.items.map((it) => ({
+          item_id: it.item_id || items.value[0]?.id || '',
+          qty: it.qty,
+        }))
+      : [{ item_id: items.value[0]?.id || '', qty: 1 }]
+  detailModalOpen.value = false
+  editModalOpen.value = true
+}
+
+function addEditLine() {
+  editForm.lines.push({ item_id: items.value[0]?.id || '', qty: 1 })
+}
+
+function removeEditLine(idx: number) {
+  if (editForm.lines.length <= 1) return
+  editForm.lines.splice(idx, 1)
+}
+
+async function submitEditRecipe() {
+  if (!editTarget.value) return
+  editSaving.value = true
+  try {
+    const res = await api.recipes.update(editTarget.value.id, {
+      order_date: editForm.order_date,
+      notes: editForm.notes,
+      reason: editForm.reason,
+      items: editForm.lines.map((l) => ({ item_id: l.item_id, qty: Number(l.qty) })),
+    })
+    editModalOpen.value = false
+    toast.success(`Resep ${res.recipe.recipe_code} berhasil diubah dan tercatat di tracking Atasan.`)
+    await loadAll()
+    activeRecipe.value = res.recipe
+    detailModalOpen.value = true
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal menyimpan perubahan resep.')
+  } finally {
+    editSaving.value = false
+  }
+}
+
+/* ---------- Detail & Process ---------- */
+function openDetailModal(recipe: RecipeRecord) {
+  activeRecipe.value = recipe
+  processDate.value = todayISO()
+  processNotes.value = recipe.notes || ''
+  detailModalOpen.value = true
+}
+
+async function handleProcessRecipe() {
+  if (!activeRecipe.value) return
+  processing.value = true
+  try {
+    if (activeRecipe.value.recipe_type === 'in') {
+      await api.stockIn.createBatch({
+        tanggal: processDate.value,
+        source: 'recipe',
+        recipe_id: activeRecipe.value.id,
+        catatan: processNotes.value,
+      })
+      toast.success(`Resep ${activeRecipe.value.recipe_code} diterima dan ditambahkan ke stok.`)
+    } else {
+      await api.stockOut.createBatch({
+        tanggal: processDate.value,
+        source: 'recipe',
+        recipe_id: activeRecipe.value.id,
+        catatan: processNotes.value,
+      })
+      toast.success(`Resep ${activeRecipe.value.recipe_code} diproses dan mengurangi stok.`)
+    }
+    detailModalOpen.value = false
+    await loadAll()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal memproses resep.')
+  } finally {
+    processing.value = false
+  }
+}
+
+async function runConfirmAction() {
+  if (!confirmAction.value) return
+  actionLoading.value = true
+  try {
+    if (confirmAction.value.type === 'cancel') {
+      await api.recipes.cancel(confirmAction.value.recipe.id)
+      toast.success(`Resep ${confirmAction.value.recipe.recipe_code} dibatalkan.`)
+    } else {
+      await api.recipes.delete(confirmAction.value.recipe.id)
+      toast.success(`Resep ${confirmAction.value.recipe.recipe_code} dihapus.`)
+    }
+    confirmAction.value = null
+    await loadAll()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal memproses aksi resep.')
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+function statusBadge(status: string) {
+  if (status === 'processed') return 'badge-success'
+  if (status === 'cancelled') return 'badge-danger'
+  return 'badge-warning'
+}
+
+function statusText(status: string) {
+  if (status === 'processed') return 'Sudah Diproses'
+  if (status === 'cancelled') return 'Dibatalkan'
+  return 'Menunggu Proses'
+}
+
+onMounted(loadAll)
+</script>
+
+<template>
+  <div>
+    <!-- Tracking Alert Banner for Atasan (Master) when recipes have been modified -->
+    <div v-if="editedCount > 0" class="recipe-alert-strip">
+      <div style="display: flex; align-items: center; gap: 10px">
+        <div class="kpi-icon warning" style="width: 38px; height: 38px">
+          <AlertCircle :size="19" />
+        </div>
+        <div>
+          <div class="font-bold" style="color: #78350f; font-size: 14px">
+            Tracking Perubahan Resep: {{ editedCount }} Resep Mengalami Perubahan Data
+          </div>
+          <div class="text-xs" style="color: #92400e">
+            {{
+              isMaster
+                ? 'Klik "Rincian" pada resep bertanda "Ada Perubahan" untuk melihat detail siapa yang mengubah, jam, dan item apa yang diubah.'
+                : 'Setiap perubahan yang dilakukan Administrator pada resep akan otomatis ter-tracking dan terlihat oleh Atasan (Master).'
+            }}
+          </div>
+        </div>
+      </div>
+      <button
+        type="button"
+        class="btn btn-sm"
+        :class="onlyEdited ? 'btn-amber' : 'btn-secondary'"
+        @click="onlyEdited = !onlyEdited"
+      >
+        <History :size="14" />
+        {{ onlyEdited ? 'Tampilkan Semua Resep' : `Lihat ${editedCount} Resep Yang Diubah` }}
+      </button>
+    </div>
+
+    <div v-if="!isMaster" class="alert alert-info">
+      <FileSpreadsheet :size="18" style="flex-shrink: 0; margin-top: 1px" />
+      <div>
+        Daftar resep dikirim oleh <strong>Master (Atasan)</strong>. Sebagai Administrator, Anda dapat
+        <strong>mengedit data resep</strong> (jika ada penyesuaian lapangan) sebelum diproses ke stok — seluruh
+        perubahan akan otomatis ter-tracking di akun Atasan.
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="toolbar-group" style="flex: 1; min-width: 240px">
+        <div class="input-icon-wrap" style="flex: 1; max-width: 320px">
+          <Search :size="16" class="input-icon-left" />
+          <input
+            v-model="search"
+            type="text"
+            class="input input-with-icon"
+            placeholder="Cari kode resep, barang, atau PIC..."
+          />
+        </div>
+        <select v-model="typeFilter" class="select select-sm" style="width: auto">
+          <option value="all">Semua Tipe</option>
+          <option value="in">Resep Barang Masuk</option>
+          <option value="out">Resep Barang Keluar</option>
+        </select>
+        <select v-model="statusFilter" class="select select-sm" style="width: auto">
+          <option value="all">Semua Status</option>
+          <option value="pending">Menunggu Proses</option>
+          <option value="processed">Sudah Diproses</option>
+          <option value="cancelled">Dibatalkan</option>
+        </select>
+      </div>
+
+      <div v-if="isMaster" class="toolbar-group">
+        <button type="button" class="btn btn-danger-outline" :disabled="items.length === 0" @click="openCreateModal('out')">
+          <ArrowUpFromLine :size="16" />
+          Buat Resep Keluar
+        </button>
+        <button type="button" class="btn btn-primary" :disabled="items.length === 0" @click="openCreateModal('in')">
+          <Plus :size="16" />
+          Buat Resep Masuk
+        </button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="table-wrap">
+        <table v-if="!loading && filteredRecipes.length > 0" class="table">
+          <thead>
+            <tr>
+              <th>Kode Resep</th>
+              <th>Tipe</th>
+              <th>Tanggal Pesan</th>
+              <th>Rincian Barang</th>
+              <th>Status &amp; Tracking</th>
+              <th>Pembuat / PIC</th>
+              <th class="text-right">Aksi</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="r in filteredRecipes"
+              :key="r.id"
+              :style="r.is_edited ? 'background: #fffdf5' : ''"
+            >
+              <td>
+                <code class="font-bold">{{ r.recipe_code }}</code>
+                <div v-if="r.notes" class="text-xs text-muted" style="margin-top: 3px">{{ r.notes }}</div>
+              </td>
+              <td>
+                <span class="badge" :class="r.recipe_type === 'in' ? 'badge-success' : 'badge-danger'">
+                  <ArrowDownToLine v-if="r.recipe_type === 'in'" :size="12" />
+                  <ArrowUpFromLine v-else :size="12" />
+                  {{ r.recipe_type === 'in' ? 'Barang Masuk' : 'Barang Keluar' }}
+                </span>
+              </td>
+              <td class="text-sm">{{ formatDateID(r.order_date) }}</td>
+              <td>
+                <div class="font-bold text-sm">{{ r.items.length }} jenis barang</div>
+                <div class="text-xs text-muted">
+                  {{ r.items.slice(0, 2).map((x) => `${x.nama_barang} (${x.qty} ${x.satuan})`).join(', ') }}
+                  <span v-if="r.items.length > 2"> +{{ r.items.length - 2 }} lainnya</span>
+                </div>
+              </td>
+              <td>
+                <div style="display: flex; flex-direction: column; align-items: flex-start; gap: 5px">
+                  <span class="badge" :class="statusBadge(r.status)">
+                    {{ statusText(r.status) }}
+                  </span>
+                  <span v-if="r.is_edited" class="badge badge-master" style="font-size: 11px">
+                    <History :size="11" />
+                    Ada Perubahan ({{ r.edit_count }}x)
+                  </span>
+                  <div v-if="r.is_edited && r.edited_by_name" class="text-xs" style="color: #92400e">
+                    Diubah: <strong>{{ r.edited_by_name }}</strong>
+                    <span v-if="r.edited_at"> • {{ formatDateTimeID(r.edited_at) }}</span>
+                  </div>
+                </div>
+              </td>
+              <td class="text-xs">
+                <div class="font-bold">Dibuat: {{ r.created_by_name }}</div>
+                <div class="text-muted">{{ formatDateTimeID(r.created_at) }}</div>
+                <div v-if="r.processed_by_name" class="text-brand font-semibold" style="margin-top: 3px">
+                  Diproses: {{ r.processed_by_name }}
+                </div>
+              </td>
+              <td class="text-right">
+                <div style="display: inline-flex; gap: 7px; align-items: center">
+                  <button type="button" class="btn btn-secondary btn-sm" @click="openDetailModal(r)">
+                    <Eye :size="14" />
+                    {{ r.status === 'pending' ? 'Rincian / Proses' : 'Lihat' }}
+                  </button>
+                  <button
+                    v-if="r.status === 'pending'"
+                    type="button"
+                    class="btn btn-outline-brand btn-sm"
+                    title="Edit data resep (ter-tracking di Atasan)"
+                    @click="openEditModal(r)"
+                  >
+                    <Pencil :size="14" />
+                    Edit
+                  </button>
+                  <button
+                    v-if="isMaster && r.status === 'pending'"
+                    type="button"
+                    class="btn btn-warning-outline btn-sm btn-icon"
+                    title="Batalkan Resep"
+                    @click="confirmAction = { type: 'cancel', recipe: r }"
+                  >
+                    <Ban :size="14" />
+                  </button>
+                  <button
+                    v-if="isMaster && r.status !== 'processed'"
+                    type="button"
+                    class="btn btn-danger-outline btn-sm btn-icon"
+                    title="Hapus Resep"
+                    @click="confirmAction = { type: 'delete', recipe: r }"
+                  >
+                    <Trash2 :size="14" />
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-else-if="loading" class="empty-state">Memuat daftar resep...</div>
+        <div v-else class="empty-state">
+          {{ onlyEdited ? 'Belum ada resep yang mengalami perubahan.' : 'Belum ada resep atasan ditemukan.' }}
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal 1: Buat Resep Atasan (Master Only) -->
+    <ModalDialog
+      :open="createModalOpen"
+      :title="createForm.recipe_type === 'in' ? 'Buat Resep Barang Masuk' : 'Buat Resep Barang Keluar'"
+      subtitle="Bungkus beberapa barang dan jumlahnya ke dalam satu Kode Resep untuk diproses gudang"
+      size="lg"
+      :icon="FileSpreadsheet"
+      :tone="createForm.recipe_type === 'in' ? 'brand' : 'warning'"
+      @close="createModalOpen = false"
+    >
+      <form id="recipe-create-form" @submit.prevent="submitCreateRecipe">
+        <div class="form-grid" style="margin-bottom: 14px">
+          <div class="form-group">
+            <label class="form-label">Tipe Resep <span class="req">*</span></label>
+            <select v-model="createForm.recipe_type" class="select">
+              <option value="in">Resep Barang Masuk (Menambah Stok)</option>
+              <option value="out">Resep Barang Keluar (Mengurangi Stok)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Tanggal Pesan / Instruksi <span class="req">*</span></label>
+            <input v-model="createForm.order_date" type="date" class="input" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Kode Resep (opsional)</label>
+            <input
+              v-model="createForm.recipe_code"
+              type="text"
+              class="input"
+              placeholder="Kosongkan untuk otomatis (RSP-IN / RSP-OUT)"
+            />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Catatan Atasan</label>
+            <input
+              v-model="createForm.notes"
+              type="text"
+              class="input"
+              placeholder="Mis. Restock dari supplier / kebutuhan proyek"
+            />
+          </div>
+        </div>
+
+        <div class="line-items-box">
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px">
+            <span class="font-bold text-sm">Rincian Barang dalam Resep</span>
+            <button type="button" class="btn btn-outline-brand btn-sm" @click="addCreateLine">
+              <Plus :size="14" />
+              Tambah Baris
+            </button>
+          </div>
+
+          <div v-for="(line, idx) in createForm.lines" :key="idx" class="line-item-row no-price">
+            <div class="form-group">
+              <label v-if="idx === 0" class="form-label">Barang &amp; Ukuran *</label>
+              <select v-model="line.item_id" class="select select-sm" required>
+                <option value="" disabled>-- Pilih barang --</option>
+                <option v-for="it in items" :key="it.id" :value="it.id">
+                  {{ it.kode }} — {{ it.nama }} ({{ it.ukuran }}) • Stok: {{ it.stok }} {{ it.satuan }}
+                </option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label v-if="idx === 0" class="form-label">Jumlah *</label>
+              <div class="input-addon-group">
+                <input v-model.number="line.qty" type="number" min="1" step="1" class="input input-sm num" required />
+                <span class="input-addon-suffix">{{ itemMap.get(line.item_id)?.satuan || 'pcs' }}</span>
+              </div>
+            </div>
+            <div>
+              <button
+                type="button"
+                class="btn btn-danger-outline btn-icon"
+                :disabled="createForm.lines.length <= 1"
+                @click="removeCreateLine(idx)"
+              >
+                <Trash2 :size="14" />
+              </button>
+            </div>
+          </div>
+
+          <div class="summary-total-bar" :class="createForm.recipe_type === 'out' ? 'rose' : ''">
+            <span class="font-bold">Total Rincian ({{ createForm.lines.length }} baris)</span>
+            <span class="font-bold num">{{ createTotalSummary }}</span>
+          </div>
+        </div>
+      </form>
+      <template #footer>
+        <button type="button" class="btn btn-secondary" @click="createModalOpen = false">Batal</button>
+        <button type="submit" form="recipe-create-form" class="btn btn-primary" :disabled="createSaving">
+          {{ createSaving ? 'Menyimpan...' : 'Simpan Kode Resep' }}
+        </button>
+      </template>
+    </ModalDialog>
+
+    <!-- Modal 2: Edit Resep (Admin & Master — Otomatis Ter-tracking di Atasan!) -->
+    <ModalDialog
+      :open="editModalOpen"
+      :title="editTarget ? `Edit Resep ${editTarget.recipe_code}` : 'Edit Resep'"
+      subtitle="Perubahan barang, jumlah, atau tanggal akan langsung tercatat di Tracking Perubahan Atasan"
+      size="lg"
+      :icon="Pencil"
+      accent="amber"
+      @close="editModalOpen = false"
+    >
+      <form id="recipe-edit-form" @submit.prevent="submitEditRecipe">
+        <div class="alert alert-warning">
+          <History :size="17" style="flex-shrink: 0; margin-top: 1px" />
+          <div>
+            <strong>Mode Tracking Aktif:</strong> Nama akun Anda, jam edit, dan rincian item/qty sebelum &rarr; sesudah
+            akan tersimpan otomatis di riwayat perubahan resep untuk dilihat oleh <strong>Atasan (Master)</strong>.
+          </div>
+        </div>
+
+        <div class="form-grid" style="margin-bottom: 14px">
+          <div class="form-group">
+            <label class="form-label">Tanggal Pesan / Instruksi <span class="req">*</span></label>
+            <input v-model="editForm.order_date" type="date" class="input" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Catatan Resep</label>
+            <input v-model="editForm.notes" type="text" class="input" placeholder="Catatan tambahan resep" />
+          </div>
+          <div class="form-group full">
+            <label class="form-label">Alasan Perubahan (disarankan — terlihat di Atasan)</label>
+            <input
+              v-model="editForm.reason"
+              type="text"
+              class="input"
+              placeholder="Mis. Barang datang dari supplier hanya 8 lembar / penyesuaian ukuran aktual"
+            />
+          </div>
+        </div>
+
+        <div class="line-items-box">
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px">
+            <span class="font-bold text-sm">Rincian Barang dalam Resep</span>
+            <button type="button" class="btn btn-outline-brand btn-sm" @click="addEditLine">
+              <Plus :size="14" />
+              Tambah Baris
+            </button>
+          </div>
+
+          <div v-for="(line, idx) in editForm.lines" :key="idx" class="line-item-row no-price">
+            <div class="form-group">
+              <label v-if="idx === 0" class="form-label">Barang &amp; Ukuran *</label>
+              <select v-model="line.item_id" class="select select-sm" required>
+                <option value="" disabled>-- Pilih barang --</option>
+                <option v-for="it in items" :key="it.id" :value="it.id">
+                  {{ it.kode }} — {{ it.nama }} ({{ it.ukuran }}) • Stok: {{ it.stok }} {{ it.satuan }}
+                </option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label v-if="idx === 0" class="form-label">Jumlah *</label>
+              <div class="input-addon-group">
+                <input v-model.number="line.qty" type="number" min="1" step="1" class="input input-sm num" required />
+                <span class="input-addon-suffix">{{ itemMap.get(line.item_id)?.satuan || 'pcs' }}</span>
+              </div>
+            </div>
+            <div>
+              <button
+                type="button"
+                class="btn btn-danger-outline btn-icon"
+                :disabled="editForm.lines.length <= 1"
+                @click="removeEditLine(idx)"
+              >
+                <Trash2 :size="14" />
+              </button>
+            </div>
+          </div>
+
+          <div class="summary-total-bar amber">
+            <span class="font-bold" style="color: #92400e">Total Setelah Diubah ({{ editForm.lines.length }} baris)</span>
+            <span class="font-bold num" style="color: #92400e">{{ editTotalSummary }}</span>
+          </div>
+        </div>
+      </form>
+
+      <template #footer>
+        <button type="button" class="btn btn-secondary" @click="editModalOpen = false">Batal</button>
+        <button type="submit" form="recipe-edit-form" class="btn btn-amber" :disabled="editSaving">
+          <Pencil :size="15" />
+          {{ editSaving ? 'Menyimpan Perubahan...' : 'Simpan Perubahan Resep' }}
+        </button>
+      </template>
+    </ModalDialog>
+
+    <!-- Modal 3: Rincian, Tracking Perubahan & Proses Resep -->
+    <ModalDialog
+      :open="detailModalOpen"
+      :title="activeRecipe ? `Rincian Resep ${activeRecipe.recipe_code}` : 'Rincian Resep'"
+      :subtitle="
+        activeRecipe
+          ? activeRecipe.recipe_type === 'in'
+            ? 'Resep Barang Masuk dari Atasan'
+            : 'Resep Barang Keluar dari Atasan'
+          : ''
+      "
+      size="lg"
+      :icon="FileSpreadsheet"
+      :tone="activeRecipe?.recipe_type === 'out' ? 'warning' : 'brand'"
+      @close="detailModalOpen = false"
+    >
+      <div v-if="activeRecipe">
+        <div class="summary-strip" style="grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 14px">
+          <div>
+            <div class="summary-cell-label">Kode Resep</div>
+            <div class="summary-cell-val">{{ activeRecipe.recipe_code }}</div>
+          </div>
+          <div>
+            <div class="summary-cell-label">Tanggal Pesan</div>
+            <div class="summary-cell-val" style="font-size: 14px">{{ formatDateID(activeRecipe.order_date) }}</div>
+          </div>
+          <div>
+            <div class="summary-cell-label">Status</div>
+            <div style="margin-top: 4px; display: flex; gap: 6px; flex-wrap: wrap">
+              <span class="badge" :class="statusBadge(activeRecipe.status)">
+                {{ statusText(activeRecipe.status) }}
+              </span>
+              <span v-if="activeRecipe.is_edited" class="badge badge-master">
+                <History :size="11" />
+                Diubah {{ activeRecipe.edit_count }}x
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="activeRecipe.notes" class="alert alert-info">
+          <span><strong>Catatan:</strong> {{ activeRecipe.notes }}</span>
+        </div>
+
+        <div class="table-wrap" style="border: 1px solid var(--border); border-radius: 12px; margin-bottom: 16px">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Kode</th>
+                <th>Nama Barang</th>
+                <th>Ukuran</th>
+                <th>Satuan</th>
+                <th class="text-right">Jumlah Resep</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="it in activeRecipe.items" :key="it.id">
+                <td><code>{{ it.kode_barang }}</code></td>
+                <td class="font-bold">{{ it.nama_barang }}</td>
+                <td><span class="badge badge-neutral">{{ it.ukuran }}</span></td>
+                <td>{{ it.satuan }}</td>
+                <td class="text-right num font-bold">{{ it.qty }} {{ it.satuan }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- PANEL TRACKING PERUBAHAN RESEP (Terlihat jelas oleh Atasan / Master!) -->
+        <div
+          v-if="activeRecipe.edit_history && activeRecipe.edit_history.length > 0"
+          class="section-card payment-theme"
+          style="margin-bottom: 16px"
+        >
+          <div class="section-card-head">
+            <h4 class="section-card-title">
+              <History :size="16" />
+              Riwayat Perubahan Resep (Tracking Atasan)
+            </h4>
+            <span class="badge badge-master">{{ activeRecipe.edit_history.length }} kali diubah</span>
+          </div>
+          <div class="section-card-body" style="display: flex; flex-direction: column; gap: 10px">
+            <div
+              v-for="rev in activeRecipe.edit_history"
+              :key="rev.id"
+              style="background: #ffffff; border: 1px solid #f2dca6; border-radius: 11px; padding: 12px 14px"
+            >
+              <div
+                style="
+                  display: flex;
+                  align-items: center;
+                  justify-content: space-between;
+                  gap: 10px;
+                  flex-wrap: wrap;
+                  margin-bottom: 6px;
+                "
+              >
+                <div style="display: flex; align-items: center; gap: 7px">
+                  <span class="badge" :class="rev.edited_by_role === 'master' ? 'badge-master' : 'badge-admin'">
+                    <Crown v-if="rev.edited_by_role === 'master'" :size="11" />
+                    <ShieldCheck v-else :size="11" />
+                    {{ roleLabel(rev.edited_by_role) }}
+                  </span>
+                  <strong class="text-sm">{{ rev.edited_by_name }}</strong>
+                </div>
+                <span class="text-xs text-muted num">{{ formatDateTimeID(rev.edited_at) }}</span>
+              </div>
+
+              <ul style="margin: 6px 0 0; padding-left: 18px; font-size: 13px; color: var(--text-primary)">
+                <li v-for="(chg, cIdx) in rev.changes" :key="cIdx" style="margin-bottom: 3px">{{ chg }}</li>
+              </ul>
+
+              <div v-if="rev.reason" class="text-xs" style="margin-top: 7px; color: #92400e">
+                <strong>Alasan:</strong> {{ rev.reason }}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Konfirmasi Proses ke Stok Gudang -->
+        <div v-if="activeRecipe.status === 'pending'" class="section-block section-block-order">
+          <div class="section-block-header">
+            <span class="section-tag order">Konfirmasi Proses ke Stok Gudang</span>
+          </div>
+          <div class="form-grid">
+            <div class="form-group">
+              <label class="form-label">Tanggal Eksekusi Stok *</label>
+              <input v-model="processDate" type="date" class="input" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Catatan Pelaksanaan</label>
+              <input v-model="processNotes" type="text" class="input" placeholder="Opsional" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <template #footer>
+        <button type="button" class="btn btn-secondary" @click="detailModalOpen = false">Tutup</button>
+        <button
+          v-if="activeRecipe?.status === 'pending'"
+          type="button"
+          class="btn btn-amber"
+          @click="openEditModal(activeRecipe)"
+        >
+          <Pencil :size="15" />
+          Edit Data Resep
+        </button>
+        <button
+          v-if="activeRecipe?.status === 'pending'"
+          type="button"
+          class="btn btn-primary"
+          :disabled="processing"
+          @click="handleProcessRecipe"
+        >
+          <CheckCircle2 :size="16" />
+          {{
+            processing
+              ? 'Memproses...'
+              : activeRecipe.recipe_type === 'in'
+                ? 'Terima & Tambah ke Stok'
+                : 'Proses & Kurangi Stok'
+          }}
+        </button>
+      </template>
+    </ModalDialog>
+
+    <!-- Confirm Cancel / Delete Modal -->
+    <ConfirmModal
+      :open="Boolean(confirmAction)"
+      :title="confirmAction?.type === 'cancel' ? 'Batalkan Resep' : 'Hapus Resep'"
+      :message="
+        confirmAction
+          ? confirmAction.type === 'cancel'
+            ? `Batalkan resep '${confirmAction.recipe.recipe_code}'? Resep yang dibatalkan tidak bisa diproses ke stok.`
+            : `Hapus permanen resep '${confirmAction.recipe.recipe_code}'?`
+          : ''
+      "
+      :confirm-text="confirmAction?.type === 'cancel' ? 'Ya, Batalkan' : 'Ya, Hapus'"
+      :variant="confirmAction?.type === 'cancel' ? 'warning' : 'danger'"
+      :loading="actionLoading"
+      @confirm="runConfirmAction"
+      @close="confirmAction = null"
+    />
+  </div>
+</template>

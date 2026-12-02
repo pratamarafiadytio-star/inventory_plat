@@ -4,10 +4,12 @@ import { useAuth } from '@/composables/useAuth'
 import LoginView from '@/views/LoginView.vue'
 import DashboardView from '@/views/DashboardView.vue'
 import ItemsView from '@/views/ItemsView.vue'
+import RecipesView from '@/views/RecipesView.vue'
 import StockInView from '@/views/StockInView.vue'
 import StockOutView from '@/views/StockOutView.vue'
 import PurchaseOrdersView from '@/views/PurchaseOrdersView.vue'
 import StockOpnameView from '@/views/StockOpnameView.vue'
+import ActivityLogView from '@/views/ActivityLogView.vue'
 import SettingsView from '@/views/SettingsView.vue'
 
 const router = createRouter({
@@ -32,6 +34,12 @@ const router = createRouter({
       meta: { title: 'Data Barang' },
     },
     {
+      path: '/resep-atasan',
+      name: 'recipes',
+      component: RecipesView,
+      meta: { title: 'Resep Atasan' },
+    },
+    {
       path: '/barang-masuk',
       name: 'stock-in',
       component: StockInView,
@@ -54,6 +62,12 @@ const router = createRouter({
       name: 'stock-opname',
       component: StockOpnameView,
       meta: { title: 'Stock Opname' },
+    },
+    {
+      path: '/riwayat-aktivitas',
+      name: 'activities',
+      component: ActivityLogView,
+      meta: { title: 'Riwayat Aktivitas' },
     },
     {
       path: '/pengaturan',
