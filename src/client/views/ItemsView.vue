@@ -502,7 +502,7 @@ onMounted(loadData)
 </script>
 
 <template>
-  <div>
+  <div class="desktop-table-page">
     <div class="toolbar">
       <div class="toolbar-group" style="flex: 1; min-width: 240px">
         <div class="input-icon-wrap" style="flex: 1; max-width: 340px">
@@ -553,7 +553,7 @@ onMounted(loadData)
     </div>
 
     <!-- Table View -->
-    <div v-if="viewMode === 'table'" class="card">
+    <div v-if="viewMode === 'table'" class="card table-scroll-card">
       <div class="table-wrap">
         <table v-if="!loading && filteredItems.length > 0" class="table">
           <thead>
@@ -649,12 +649,13 @@ onMounted(loadData)
     </div>
 
     <!-- Gallery Photo View (by Item Name) -->
-    <div v-else>
+    <div v-else class="gallery-scroll-wrap">
       <div v-if="loading" class="card card-body text-muted">Memuat katalog barang...</div>
       <div v-else-if="filteredItems.length === 0" class="card empty-state">Tidak ada barang ditemukan.</div>
       <template v-else>
-        <div class="items-gallery-grid">
-          <article v-for="item in paginatedItems" :key="item.id" class="item-product-card">
+        <div class="gallery-scroll-area">
+          <div class="items-gallery-grid">
+            <article v-for="item in paginatedItems" :key="item.id" class="item-product-card">
           <div class="item-product-media" @click="hasValidPhoto(item) ? (previewItem = item) : openEdit(item)">
             <img
               v-if="hasValidPhoto(item)"
@@ -708,6 +709,7 @@ onMounted(loadData)
             </div>
           </div>
         </article>
+          </div>
         </div>
         <PaginationBar
           v-model:page="currentPage"

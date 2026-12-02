@@ -72,7 +72,7 @@ onMounted(loadLogs)
 </script>
 
 <template>
-  <div>
+  <div class="desktop-table-page">
     <div class="toolbar">
       <div class="toolbar-group" style="flex: 1; min-width: 240px">
         <div class="input-icon-wrap" style="flex: 1; max-width: 320px">
@@ -101,7 +101,7 @@ onMounted(loadLogs)
       </button>
     </div>
 
-    <section class="card">
+    <section class="card table-scroll-card">
       <div class="card-header">
         <div>
           <h2 class="card-title" style="display: flex; align-items: center; gap: 8px">

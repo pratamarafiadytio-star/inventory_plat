@@ -364,7 +364,7 @@ onMounted(loadAll)
 </script>
 
 <template>
-  <div>
+  <div :class="{ 'desktop-table-page': activeTab !== 'master-data' }">
     <div class="tabs">
       <button
         type="button"
@@ -562,7 +562,7 @@ onMounted(loadAll)
     </template>
 
     <!-- TAB 2: HARGA & UPLOAD FOTO BARANG (NO URL INPUT!) -->
-    <section v-else-if="activeTab === 'items'" class="card">
+    <section v-else-if="activeTab === 'items'" class="card table-scroll-card">
       <div class="card-header">
         <div>
           <h2 class="card-title">Daftar Harga &amp; Foto Barang</h2>
@@ -679,7 +679,7 @@ onMounted(loadAll)
     </section>
 
     <!-- TAB 3: MANAJEMEN AKUN (KHUSUS MASTER / ATASAN) -->
-    <section v-else-if="activeTab === 'users'" class="card">
+    <section v-else-if="activeTab === 'users'" class="card table-scroll-card">
       <div class="card-header">
         <div>
           <h2 class="card-title" style="display: flex; align-items: center; gap: 8px">

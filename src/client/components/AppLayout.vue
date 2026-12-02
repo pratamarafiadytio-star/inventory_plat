@@ -36,6 +36,7 @@ watch(
   () => route.fullPath,
   () => {
     scrollAreaRef.value?.scrollTo({ top: 0 })
+    window.scrollTo({ top: 0 })
   },
 )
 

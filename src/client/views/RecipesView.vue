@@ -345,7 +345,7 @@ onMounted(loadAll)
 </script>
 
 <template>
-  <div>
+  <div class="desktop-table-page">
     <!-- Tracking Alert Banner for Atasan (Master) when recipes have been modified -->
     <div v-if="editedCount > 0" class="recipe-alert-strip">
       <div style="display: flex; align-items: center; gap: 10px">
@@ -421,7 +421,7 @@ onMounted(loadAll)
       </div>
     </div>
 
-    <div class="card">
+    <div class="card table-scroll-card">
       <div class="table-wrap">
         <table v-if="!loading && filteredRecipes.length > 0" class="table">
           <thead>

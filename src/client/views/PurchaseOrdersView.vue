@@ -539,7 +539,7 @@ onMounted(loadAll)
 </script>
 
 <template>
-  <div>
+  <div class="desktop-table-page">
     <!-- Toolbar -->
     <div class="toolbar">
       <div class="toolbar-group" style="flex: 1; min-width: 240px">
@@ -578,7 +578,7 @@ onMounted(loadAll)
     </div>
 
     <!-- Table PO -->
-    <div class="card">
+    <div class="card table-scroll-card">
       <div class="table-wrap">
         <table v-if="!loading && filteredPos.length > 0" class="table">
           <thead>

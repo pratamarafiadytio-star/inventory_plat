@@ -453,7 +453,7 @@ onMounted(loadData)
 </script>
 
 <template>
-  <div>
+  <div :class="{ 'desktop-table-page': activeTab === 'manual' }">
     <!-- 2 Tampilan Terpisah: Barang Keluar Manual/PO vs Barang Keluar dari Atasan (Resep) -->
     <div class="toolbar">
       <div class="tabs" style="margin-bottom: 0">
@@ -510,7 +510,7 @@ onMounted(loadData)
     </div>
 
     <!-- TAB 1: BARANG KELUAR MANUAL & PO -->
-    <section v-if="activeTab === 'manual'" class="card">
+    <section v-if="activeTab === 'manual'" class="card table-scroll-card">
       <div class="card-header">
         <div>
           <h2 class="card-title">Riwayat Barang Keluar Manual &amp; PO</h2>

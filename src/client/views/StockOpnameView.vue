@@ -336,7 +336,7 @@ onMounted(loadData)
 </script>
 
 <template>
-  <div>
+  <div class="desktop-table-page">
     <div class="tabs">
       <button type="button" class="tab-btn" :class="{ active: activeTab === 'input' }" @click="activeTab = 'input'">
         <ClipboardCheck :size="15" />
@@ -395,7 +395,7 @@ onMounted(loadData)
         </div>
       </div>
 
-      <section class="card">
+      <section class="card table-scroll-card">
         <div class="card-header">
           <div>
             <h2 class="card-title">Daftar Seluruh Barang di Sistem</h2>
@@ -506,7 +506,7 @@ onMounted(loadData)
     </template>
 
     <!-- TAB 2: ARSIP SURPLUS & KURANG -->
-    <section v-else-if="activeTab === 'archive'" class="card">
+    <section v-else-if="activeTab === 'archive'" class="card table-scroll-card">
       <div class="card-header">
         <div>
           <h2 class="card-title">Arsip Barang Surplus &amp; Kurang (Hilang)</h2>
@@ -638,7 +638,7 @@ onMounted(loadData)
     </section>
 
     <!-- TAB 3: SEMUA RIWAYAT SO -->
-    <section v-else class="card">
+    <section v-else class="card table-scroll-card">
       <div class="card-header">
         <div>
           <h2 class="card-title">Seluruh Riwayat Stock Opname</h2>
