@@ -106,7 +106,8 @@ code {
 /* ---------- Layout Shell ---------- */
 .app-shell {
   display: flex;
-  min-height: 100vh;
+  height: 100vh;
+  overflow: hidden;
 }
 
 .sidebar {
@@ -339,16 +340,16 @@ code {
   margin-left: var(--sidebar-width);
   flex: 1;
   min-width: 0;
-  min-height: 100vh;
+  height: 100vh;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .topbar {
-  position: sticky;
-  top: 0;
+  flex-shrink: 0;
   min-height: var(--topbar-height);
-  background: rgba(245, 244, 239, 0.9);
+  background: rgba(245, 244, 239, 0.96);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
   padding: 12px 28px;
@@ -393,12 +394,19 @@ code {
   cursor: pointer;
 }
 
+.page-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scroll-behavior: smooth;
+}
+
 .page-content {
-  padding: 22px 28px 82px;
+  padding: 22px 28px 44px;
   max-width: 1440px;
   width: 100%;
   margin: 0 auto;
-  flex: 1;
 }
 
 /* ---------- Buttons (Tactile, Well-Spaced, Never Flat) ---------- */
@@ -2331,7 +2339,7 @@ code {
     padding: 10px 16px;
   }
   .page-content {
-    padding: 16px 14px 78px;
+    padding: 16px 14px 36px;
   }
   .grid-2,
   .form-grid,
@@ -2999,20 +3007,15 @@ code {
 }
 
 /* =========================================================
-   Global Fixed Footer — DaySheet.id Transparent Logo & Copyright
+   Global Fixed Footer — Dedicated Bottom Bar (Never Overlaps Data)
    ========================================================= */
 .app-footer {
-  position: fixed;
-  bottom: 0;
-  left: var(--sidebar-width);
-  right: 0;
+  flex-shrink: 0;
   z-index: 24;
-  padding: 9px 24px;
-  background: rgba(245, 244, 239, 0.92);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  padding: 12px 24px;
+  background: #f4f3ee;
   border-top: 1px solid var(--border);
-  box-shadow: 0 -4px 16px rgba(17, 34, 28, 0.04);
+  box-shadow: 0 -3px 12px rgba(17, 34, 28, 0.035);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3020,8 +3023,7 @@ code {
 
 @media (max-width: 860px) {
   .app-footer {
-    left: 0;
-    padding: 8px 14px;
+    padding: 10px 14px;
   }
 }
 
@@ -3091,7 +3093,7 @@ code {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 12px 18px;
+  padding: 14px 20px;
   border-top: 1px solid #eef0ec;
   background: #fbfcfa;
   border-bottom-left-radius: inherit;

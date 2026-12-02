@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDownToLine,
@@ -30,6 +30,14 @@ const { state: authState, isMaster, logout } = useAuth()
 const { toasts, dismiss, info } = useToast()
 
 const mobileOpen = ref(false)
+const scrollAreaRef = ref<HTMLElement | null>(null)
+
+watch(
+  () => route.fullPath,
+  () => {
+    scrollAreaRef.value?.scrollTo({ top: 0 })
+  },
+)
 
 interface NavItem {
   to: string
@@ -193,9 +201,11 @@ async function handleLogout() {
         </div>
       </header>
 
-      <main class="page-content">
-        <slot />
-      </main>
+      <div ref="scrollAreaRef" class="page-scroll">
+        <main class="page-content">
+          <slot />
+        </main>
+      </div>
 
       <footer class="app-footer">
         <a
