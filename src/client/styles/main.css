@@ -1492,17 +1492,23 @@ code {
   flex: 1;
 }
 
-/* ---------- Modal (Polished Popups) ---------- */
+/* ---------- Modal (Strictly Centered, Smooth Pop-in) ---------- */
 .modal-overlay {
   position: fixed;
-  inset: 0;
-  background: rgba(15, 29, 24, 0.52);
-  backdrop-filter: blur(4px);
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100vw;
+  height: 100vh;
+  background: rgba(15, 29, 24, 0.54);
+  backdrop-filter: blur(5px);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 18px;
-  z-index: 100;
+  padding: 20px;
+  z-index: 1000;
+  overflow-y: auto;
 }
 
 .modal-box {
@@ -1510,12 +1516,50 @@ code {
   border-radius: 20px;
   width: 100%;
   max-width: 680px;
-  max-height: 92vh;
+  max-height: min(90vh, 860px);
+  margin: auto;
   display: flex;
   flex-direction: column;
   box-shadow: var(--shadow-lg);
-  border: 1px solid rgba(255, 255, 255, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.78);
   overflow: hidden;
+}
+
+/* Inline item thumbnail next to select in forms */
+.item-select-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.item-select-thumb {
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  background: #f1f4f1;
+  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  flex-shrink: 0;
+  color: #7c9088;
+}
+
+.item-select-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.inline-add-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-border);
 }
 
 .modal-box.modal-sm {

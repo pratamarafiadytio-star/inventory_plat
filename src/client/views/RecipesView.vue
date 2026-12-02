@@ -10,6 +10,7 @@ import {
   Eye,
   FileSpreadsheet,
   History,
+  Image as ImageIcon,
   Pencil,
   Plus,
   Search,
@@ -51,11 +52,13 @@ const createForm = reactive({
   lines: [{ item_id: '', qty: 1 }] as RecipeLineDraft[],
 })
 
-// Edit Recipe Modal (Admin & Master — tracked for Atasan!)
+// Edit Recipe Modal (Master & Admin — tracked!)
 const editModalOpen = ref(false)
 const editSaving = ref(false)
 const editTarget = ref<RecipeRecord | null>(null)
 const editForm = reactive({
+  recipe_code: '',
+  recipe_type: 'in' as RecipeType,
   order_date: todayISO(),
   notes: '',
   reason: '',
@@ -170,10 +173,12 @@ async function submitCreateRecipe() {
 /* ---------- Edit Recipe (Admin & Master — Tracked!) ---------- */
 function openEditModal(recipe: RecipeRecord) {
   if (recipe.status !== 'pending') {
-    toast.error('Hanya resep berstatus Menunggu Proses yang dapat diubah.')
+    toast.error('Hanya resep berstatus Menunggu ACC yang dapat diubah.')
     return
   }
   editTarget.value = recipe
+  editForm.recipe_code = recipe.recipe_code
+  editForm.recipe_type = recipe.recipe_type
   editForm.order_date = recipe.order_date
   editForm.notes = recipe.notes || ''
   editForm.reason = ''
@@ -202,13 +207,15 @@ async function submitEditRecipe() {
   editSaving.value = true
   try {
     const res = await api.recipes.update(editTarget.value.id, {
+      recipe_code: isMaster.value ? editForm.recipe_code.trim() || undefined : undefined,
+      recipe_type: isMaster.value ? editForm.recipe_type : undefined,
       order_date: editForm.order_date,
       notes: editForm.notes,
       reason: editForm.reason,
       items: editForm.lines.map((l) => ({ item_id: l.item_id, qty: Number(l.qty) })),
     })
     editModalOpen.value = false
-    toast.success(`Resep ${res.recipe.recipe_code} berhasil diubah dan tercatat di tracking Atasan.`)
+    toast.success(`Resep ${res.recipe.recipe_code} berhasil diperbarui dan tercatat di riwayat perubahan.`)
     await loadAll()
     activeRecipe.value = res.recipe
     detailModalOpen.value = true
@@ -284,9 +291,9 @@ function statusBadge(status: string) {
 }
 
 function statusText(status: string) {
-  if (status === 'processed') return 'Sudah Diproses'
-  if (status === 'cancelled') return 'Dibatalkan'
-  return 'Menunggu Proses'
+  if (status === 'processed') return 'Sudah Di-ACC'
+  if (status === 'cancelled') return 'Dibatalkan / Ditolak'
+  return 'Menunggu ACC Admin'
 }
 
 onMounted(loadAll)
@@ -434,7 +441,7 @@ onMounted(loadAll)
                 <div style="display: inline-flex; gap: 7px; align-items: center">
                   <button type="button" class="btn btn-secondary btn-sm" @click="openDetailModal(r)">
                     <Eye :size="14" />
-                    {{ r.status === 'pending' ? 'Rincian / Proses' : 'Lihat' }}
+                    {{ !isMaster && r.status === 'pending' ? 'Rincian / ACC' : 'Lihat' }}
                   </button>
                   <button
                     v-if="r.status === 'pending'"
@@ -531,12 +538,22 @@ onMounted(loadAll)
           <div v-for="(line, idx) in createForm.lines" :key="idx" class="line-item-row no-price">
             <div class="form-group">
               <label v-if="idx === 0" class="form-label">Barang &amp; Ukuran *</label>
-              <select v-model="line.item_id" class="select select-sm" required>
-                <option value="" disabled>-- Pilih barang --</option>
-                <option v-for="it in items" :key="it.id" :value="it.id">
-                  {{ it.kode }} — {{ it.nama }} ({{ it.ukuran }}) • Stok: {{ it.stok }} {{ it.satuan }}
-                </option>
-              </select>
+              <div class="item-select-wrap">
+                <div class="item-select-thumb">
+                  <img
+                    v-if="itemMap.get(line.item_id)?.foto"
+                    :src="itemMap.get(line.item_id)?.foto"
+                    :alt="itemMap.get(line.item_id)?.nama"
+                  />
+                  <ImageIcon v-else :size="16" />
+                </div>
+                <select v-model="line.item_id" class="select select-sm" required>
+                  <option value="" disabled>-- Pilih barang --</option>
+                  <option v-for="it in items" :key="it.id" :value="it.id">
+                    {{ it.kode }} — {{ it.nama }} ({{ it.ukuran }}) • Stok: {{ it.stok }} {{ it.satuan }}
+                  </option>
+                </select>
+              </div>
             </div>
             <div class="form-group">
               <label v-if="idx === 0" class="form-label">Jumlah *</label>
@@ -591,6 +608,17 @@ onMounted(loadAll)
         </div>
 
         <div class="form-grid" style="margin-bottom: 14px">
+          <div v-if="isMaster" class="form-group">
+            <label class="form-label">Kode Resep <span class="req">*</span></label>
+            <input v-model="editForm.recipe_code" type="text" class="input" required />
+          </div>
+          <div v-if="isMaster" class="form-group">
+            <label class="form-label">Tipe Resep <span class="req">*</span></label>
+            <select v-model="editForm.recipe_type" class="select">
+              <option value="in">Resep Barang Masuk</option>
+              <option value="out">Resep Barang Keluar</option>
+            </select>
+          </div>
           <div class="form-group">
             <label class="form-label">Tanggal Pesan / Instruksi <span class="req">*</span></label>
             <input v-model="editForm.order_date" type="date" class="input" required />
@@ -600,12 +628,12 @@ onMounted(loadAll)
             <input v-model="editForm.notes" type="text" class="input" placeholder="Catatan tambahan resep" />
           </div>
           <div class="form-group full">
-            <label class="form-label">Alasan Perubahan (disarankan — terlihat di Atasan)</label>
+            <label class="form-label">Alasan Perubahan (terlihat di tracking)</label>
             <input
               v-model="editForm.reason"
               type="text"
               class="input"
-              placeholder="Mis. Barang datang dari supplier hanya 8 lembar / penyesuaian ukuran aktual"
+              placeholder="Mis. Penyesuaian jumlah barang aktual / revisi pengajuan"
             />
           </div>
         </div>
@@ -622,12 +650,22 @@ onMounted(loadAll)
           <div v-for="(line, idx) in editForm.lines" :key="idx" class="line-item-row no-price">
             <div class="form-group">
               <label v-if="idx === 0" class="form-label">Barang &amp; Ukuran *</label>
-              <select v-model="line.item_id" class="select select-sm" required>
-                <option value="" disabled>-- Pilih barang --</option>
-                <option v-for="it in items" :key="it.id" :value="it.id">
-                  {{ it.kode }} — {{ it.nama }} ({{ it.ukuran }}) • Stok: {{ it.stok }} {{ it.satuan }}
-                </option>
-              </select>
+              <div class="item-select-wrap">
+                <div class="item-select-thumb">
+                  <img
+                    v-if="itemMap.get(line.item_id)?.foto"
+                    :src="itemMap.get(line.item_id)?.foto"
+                    :alt="itemMap.get(line.item_id)?.nama"
+                  />
+                  <ImageIcon v-else :size="16" />
+                </div>
+                <select v-model="line.item_id" class="select select-sm" required>
+                  <option value="" disabled>-- Pilih barang --</option>
+                  <option v-for="it in items" :key="it.id" :value="it.id">
+                    {{ it.kode }} — {{ it.nama }} ({{ it.ukuran }}) • Stok: {{ it.stok }} {{ it.satuan }}
+                  </option>
+                </select>
+              </div>
             </div>
             <div class="form-group">
               <label v-if="idx === 0" class="form-label">Jumlah *</label>
@@ -782,10 +820,10 @@ onMounted(loadAll)
           </div>
         </div>
 
-        <!-- Konfirmasi Proses ke Stok Gudang -->
-        <div v-if="activeRecipe.status === 'pending'" class="section-block section-block-order">
+        <!-- Konfirmasi Proses ke Stok Gudang (Khusus Admin — stok tidak berubah sebelum di-ACC Admin!) -->
+        <div v-if="!isMaster && activeRecipe.status === 'pending'" class="section-block section-block-order">
           <div class="section-block-header">
-            <span class="section-tag order">Konfirmasi Proses ke Stok Gudang</span>
+            <span class="section-tag order">ACC &amp; Proses ke Stok Gudang (Administrator)</span>
           </div>
           <div class="form-grid">
             <div class="form-group">
@@ -797,6 +835,12 @@ onMounted(loadAll)
               <input v-model="processNotes" type="text" class="input" placeholder="Opsional" />
             </div>
           </div>
+        </div>
+        <div v-else-if="isMaster && activeRecipe.status === 'pending'" class="alert alert-info" style="margin-bottom: 0">
+          <span>
+            Resep ini berstatus <strong>Menunggu ACC Admin</strong>. Stok gudang belum bertambah/terpotong sebelum
+            Administrator melakukan ACC di menu Barang Masuk / Barang Keluar. Anda masih bisa mengedit resep ini.
+          </span>
         </div>
       </div>
 
@@ -812,7 +856,7 @@ onMounted(loadAll)
           Edit Data Resep
         </button>
         <button
-          v-if="activeRecipe?.status === 'pending'"
+          v-if="!isMaster && activeRecipe?.status === 'pending'"
           type="button"
           class="btn btn-primary"
           :disabled="processing"
@@ -823,8 +867,8 @@ onMounted(loadAll)
             processing
               ? 'Memproses...'
               : activeRecipe.recipe_type === 'in'
-                ? 'Terima & Tambah ke Stok'
-                : 'Proses & Kurangi Stok'
+                ? 'ACC & Tambah ke Stok'
+                : 'ACC & Kurangi Stok'
           }}
         </button>
       </template>

@@ -5,8 +5,8 @@ import {
   CreditCard,
   Eye,
   FileDown,
+  Image as ImageIcon,
   Info,
-  MapPin,
   Plus,
   Receipt,
   Search,
@@ -27,11 +27,11 @@ import { formatDateID, formatDateTimeID, formatRupiah, todayISO } from '@/lib/fo
 import { downloadInvoicePdf, downloadReceiptPdf } from '@/lib/pdf'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
-import LocationPicker from '@/components/LocationPicker.vue'
 
 interface OrderLineDraft {
   item_id: string
   qty: number
+  unit_price: number
 }
 
 const toast = useToast()
@@ -47,18 +47,14 @@ const quickSelectedPoId = ref('')
 // Create PO modal
 const createModalOpen = ref(false)
 const createSaving = ref(false)
-const showDeliveryMap = ref(false)
 const createForm = reactive({
   customer_name: '',
   order_date: todayISO(),
   notes: '',
-  delivery_address: '',
-  delivery_lat: null as number | null,
-  delivery_lng: null as number | null,
   initial_payment_amount: 0,
   initial_payment_date: todayISO(),
   initial_payment_notes: 'Pembayaran awal',
-  lines: [{ item_id: '', qty: 1 }] as OrderLineDraft[],
+  lines: [{ item_id: '', qty: 1, unit_price: 0 }] as OrderLineDraft[],
 })
 
 // Add Order modal
@@ -68,7 +64,7 @@ const addTargetPo = ref<PurchaseOrderDetail | null>(null)
 const addForm = reactive({
   order_date: todayISO(),
   invoice_id: 'new' as string,
-  lines: [{ item_id: '', qty: 1 }] as OrderLineDraft[],
+  lines: [{ item_id: '', qty: 1, unit_price: 0 }] as OrderLineDraft[],
 })
 
 // Detail PO modal
@@ -104,9 +100,8 @@ const filteredPos = computed(() => {
 
 const createEstimatedTotal = computed(() =>
   createForm.lines.reduce((sum, line) => {
-    const it = itemMap.value.get(line.item_id)
-    if (!it) return sum
-    return sum + it.harga * Math.max(0, Number(line.qty) || 0)
+    const price = Math.max(0, Number(line.unit_price) || 0)
+    return sum + price * Math.max(0, Number(line.qty) || 0)
   }, 0),
 )
 
@@ -125,9 +120,8 @@ const createEstimatedStatus = computed(() => {
 
 const addEstimatedTotal = computed(() =>
   addForm.lines.reduce((sum, line) => {
-    const it = itemMap.value.get(line.item_id)
-    if (!it) return sum
-    return sum + it.harga * Math.max(0, Number(line.qty) || 0)
+    const price = Math.max(0, Number(line.unit_price) || 0)
+    return sum + price * Math.max(0, Number(line.qty) || 0)
   }, 0),
 )
 
@@ -152,8 +146,14 @@ function getLineItem(itemId: string): Item | undefined {
 }
 
 function lineSubtotal(line: OrderLineDraft): number {
+  return Math.max(0, Number(line.unit_price) || 0) * Math.max(0, Number(line.qty) || 0)
+}
+
+function onLineItemChange(line: OrderLineDraft) {
   const it = itemMap.value.get(line.item_id)
-  return it ? it.harga * Math.max(0, Number(line.qty) || 0) : 0
+  if (it) {
+    line.unit_price = it.harga
+  }
 }
 
 async function loadAll() {
@@ -179,22 +179,20 @@ async function loadAll() {
 
 /* ---------- Create PO ---------- */
 function openCreateModal() {
+  const first = items.value[0]
   createForm.customer_name = ''
   createForm.order_date = todayISO()
   createForm.notes = ''
-  createForm.delivery_address = ''
-  createForm.delivery_lat = null
-  createForm.delivery_lng = null
   createForm.initial_payment_amount = 0
   createForm.initial_payment_date = todayISO()
   createForm.initial_payment_notes = 'Pembayaran awal'
-  createForm.lines = [{ item_id: items.value[0]?.id || '', qty: 1 }]
-  showDeliveryMap.value = false
+  createForm.lines = [{ item_id: first?.id || '', qty: 1, unit_price: first?.harga ?? 0 }]
   createModalOpen.value = true
 }
 
 function addCreateLine() {
-  createForm.lines.push({ item_id: items.value[0]?.id || '', qty: 1 })
+  const first = items.value[0]
+  createForm.lines.push({ item_id: first?.id || '', qty: 1, unit_price: first?.harga ?? 0 })
 }
 
 function removeCreateLine(idx: number) {
@@ -209,10 +207,11 @@ async function submitCreatePO() {
       customer_name: createForm.customer_name,
       order_date: createForm.order_date,
       notes: createForm.notes,
-      delivery_address: createForm.delivery_address,
-      delivery_lat: createForm.delivery_lat,
-      delivery_lng: createForm.delivery_lng,
-      items: createForm.lines.map((l) => ({ item_id: l.item_id, qty: Number(l.qty) })),
+      items: createForm.lines.map((l) => ({
+        item_id: l.item_id,
+        qty: Number(l.qty),
+        unit_price: Math.max(0, Number(l.unit_price) || 0),
+      })),
       initial_payment_amount: Number(createForm.initial_payment_amount) || 0,
       initial_payment_date: createForm.initial_payment_date || createForm.order_date,
       initial_payment_notes: createForm.initial_payment_notes,
@@ -255,10 +254,11 @@ async function openAddOrderModal(poId: string) {
   try {
     const [poRes, itemsRes] = await Promise.all([api.pos.get(poId), api.items.list()])
     items.value = itemsRes.items
+    const first = items.value[0]
     addTargetPo.value = poRes.po
     addForm.order_date = todayISO()
     addForm.invoice_id = poRes.po.invoices[0]?.id || 'new'
-    addForm.lines = [{ item_id: items.value[0]?.id || '', qty: 1 }]
+    addForm.lines = [{ item_id: first?.id || '', qty: 1, unit_price: first?.harga ?? 0 }]
     addModalOpen.value = true
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal membuka form tambah pesanan.')
@@ -266,7 +266,8 @@ async function openAddOrderModal(poId: string) {
 }
 
 function addExtraLine() {
-  addForm.lines.push({ item_id: items.value[0]?.id || '', qty: 1 })
+  const first = items.value[0]
+  addForm.lines.push({ item_id: first?.id || '', qty: 1, unit_price: first?.harga ?? 0 })
 }
 
 function removeExtraLine(idx: number) {
@@ -281,7 +282,11 @@ async function submitAddOrder() {
     const res = await api.pos.addItems(addTargetPo.value.id, {
       order_date: addForm.order_date,
       invoice_id: addForm.invoice_id,
-      items: addForm.lines.map((l) => ({ item_id: l.item_id, qty: Number(l.qty) })),
+      items: addForm.lines.map((l) => ({
+        item_id: l.item_id,
+        qty: Number(l.qty),
+        unit_price: Math.max(0, Number(l.unit_price) || 0),
+      })),
     })
     addModalOpen.value = false
     toast.success(`Tambahan pesanan berhasil disimpan ke ${res.po.po_number}.`)
@@ -493,31 +498,7 @@ onMounted(loadAll)
               </div>
             </div>
 
-            <!-- Opsional Peta Pengiriman -->
-            <div style="margin-bottom: 14px">
-              <button
-                type="button"
-                class="btn btn-ghost btn-sm"
-                style="padding-left: 0; color: var(--brand)"
-                @click="showDeliveryMap = !showDeliveryMap"
-              >
-                <MapPin :size="14" />
-                {{ showDeliveryMap ? 'Sembunyikan Alamat & Peta Pengiriman' : '+ Tambah Alamat & Titik Peta Pengiriman (opsional)' }}
-              </button>
-              <div v-if="showDeliveryMap" style="margin-top: 8px; padding: 12px; background: #fff; border-radius: 10px; border: 1px solid var(--border)">
-                <div class="form-group">
-                  <label class="form-label">Alamat Pengiriman</label>
-                  <input v-model="createForm.delivery_address" type="text" class="input" placeholder="Alamat lengkap tujuan" />
-                </div>
-                <LocationPicker
-                  v-model:latitude="createForm.delivery_lat"
-                  v-model:longitude="createForm.delivery_lng"
-                  height="210px"
-                />
-              </div>
-            </div>
-
-            <!-- Barang Dipesan -->
+            <!-- Barang Dipesan (Dengan Gambar per Baris & Harga Bisa Di-Adjust Tanpa Ubah Master) -->
             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px">
               <span class="font-bold" style="font-size: 13.5px; color: var(--brand-deep)">Barang Dipesan</span>
               <button type="button" class="btn btn-outline-brand btn-sm" @click="addCreateLine">
@@ -530,7 +511,8 @@ onMounted(loadAll)
               <thead>
                 <tr>
                   <th>Barang &amp; Ukuran</th>
-                  <th style="width: 140px">Jumlah</th>
+                  <th style="width: 155px">Harga (Rp.)</th>
+                  <th style="width: 120px">Jumlah</th>
                   <th style="width: 125px" class="text-right">Subtotal</th>
                   <th style="width: 42px"></th>
                 </tr>
@@ -538,29 +520,54 @@ onMounted(loadAll)
               <tbody>
                 <tr v-for="(line, idx) in createForm.lines" :key="idx">
                   <td>
-                    <select v-model="line.item_id" class="select" required>
-                      <option value="" disabled>-- Pilih barang --</option>
-                      <option v-for="it in items" :key="it.id" :value="it.id">
-                        {{ it.kode }} • {{ it.nama }} ({{ it.ukuran }})
-                      </option>
-                    </select>
-                    <div v-if="getLineItem(line.item_id)" class="text-xs text-muted" style="margin-top: 3px">
-                      {{ formatRupiah(getLineItem(line.item_id)!.harga) }}/{{ getLineItem(line.item_id)!.satuan }} &bull;
-                      Stok tersedia: <strong>{{ getLineItem(line.item_id)!.stok }}</strong>
+                    <div class="item-select-wrap">
+                      <div class="item-select-thumb">
+                        <img
+                          v-if="getLineItem(line.item_id)?.foto"
+                          :src="getLineItem(line.item_id)?.foto"
+                          :alt="getLineItem(line.item_id)?.nama"
+                        />
+                        <ImageIcon v-else :size="16" />
+                      </div>
+                      <div style="flex: 1; min-width: 0">
+                        <select v-model="line.item_id" class="select select-sm" required @change="onLineItemChange(line)">
+                          <option value="" disabled>-- Pilih barang --</option>
+                          <option v-for="it in items" :key="it.id" :value="it.id">
+                            {{ it.kode }} • {{ it.nama }} ({{ it.ukuran }})
+                          </option>
+                        </select>
+                        <div v-if="getLineItem(line.item_id)" class="text-xs text-muted" style="margin-top: 3px">
+                          Default: {{ formatRupiah(getLineItem(line.item_id)!.harga) }}/{{ getLineItem(line.item_id)!.satuan }} &bull;
+                          Stok: <strong>{{ getLineItem(line.item_id)!.stok }}</strong>
+                        </div>
+                      </div>
                     </div>
                   </td>
                   <td>
-                    <div class="input-addon-wrap">
+                    <div class="input-addon-group">
+                      <span class="input-addon left" style="padding: 0 8px; font-size: 11.5px">Rp.</span>
+                      <input
+                        v-model.number="line.unit_price"
+                        type="number"
+                        min="0"
+                        step="1"
+                        class="input input-sm num"
+                        required
+                      />
+                    </div>
+                  </td>
+                  <td>
+                    <div class="input-addon-group">
                       <input
                         v-model.number="line.qty"
                         type="number"
                         min="1"
                         :max="getLineItem(line.item_id)?.stok ?? undefined"
                         step="1"
-                        class="num"
+                        class="input input-sm num"
                         required
                       />
-                      <span class="input-addon">{{ getLineItem(line.item_id)?.satuan || 'pcs' }}</span>
+                      <span class="input-addon-suffix">{{ getLineItem(line.item_id)?.satuan || 'pcs' }}</span>
                     </div>
                   </td>
                   <td class="text-right num font-bold" style="padding-top: 10px">
@@ -580,9 +587,9 @@ onMounted(loadAll)
               </tbody>
             </table>
 
-            <div class="form-hint" style="margin-top: 4px">
+            <div class="form-hint" style="margin-top: 6px">
               <Info :size="13" />
-              Jika stok salah satu barang kurang, seluruh pesanan tidak dapat disimpan.
+              Harga dapat disesuaikan langsung di kolom Harga khusus PO ini tanpa mengubah harga satuan di Data Barang / Pengaturan.
             </div>
 
             <div class="summary-total-bar">
@@ -605,9 +612,9 @@ onMounted(loadAll)
           <div class="section-card-body">
             <div class="form-grid" style="margin-bottom: 10px">
               <div class="form-group">
-                <label class="form-label">Nominal Pembayaran Awal (Rp)</label>
+                <label class="form-label">Nominal Pembayaran Awal (Rp.)</label>
                 <div class="input-addon-wrap">
-                  <span class="input-addon left">Rp</span>
+                  <span class="input-addon left">Rp.</span>
                   <input
                     v-model.number="createForm.initial_payment_amount"
                     type="number"
@@ -960,7 +967,8 @@ onMounted(loadAll)
               <thead>
                 <tr>
                   <th>Barang &amp; Ukuran</th>
-                  <th style="width: 140px">Jumlah</th>
+                  <th style="width: 155px">Harga (Rp.)</th>
+                  <th style="width: 120px">Jumlah</th>
                   <th style="width: 120px" class="text-right">Subtotal</th>
                   <th style="width: 42px"></th>
                 </tr>
@@ -968,24 +976,40 @@ onMounted(loadAll)
               <tbody>
                 <tr v-for="(line, idx) in addForm.lines" :key="idx">
                   <td>
-                    <select v-model="line.item_id" class="select" required>
-                      <option v-for="it in items" :key="it.id" :value="it.id">
-                        {{ it.kode }} • {{ it.nama }} ({{ it.ukuran }}) — Stok: {{ it.stok }}
-                      </option>
-                    </select>
+                    <div class="item-select-wrap">
+                      <div class="item-select-thumb">
+                        <img
+                          v-if="getLineItem(line.item_id)?.foto"
+                          :src="getLineItem(line.item_id)?.foto"
+                          :alt="getLineItem(line.item_id)?.nama"
+                        />
+                        <ImageIcon v-else :size="16" />
+                      </div>
+                      <select v-model="line.item_id" class="select select-sm" required @change="onLineItemChange(line)">
+                        <option v-for="it in items" :key="it.id" :value="it.id">
+                          {{ it.kode }} • {{ it.nama }} ({{ it.ukuran }}) — Stok: {{ it.stok }}
+                        </option>
+                      </select>
+                    </div>
                   </td>
                   <td>
-                    <div class="input-addon-wrap">
+                    <div class="input-addon-group">
+                      <span class="input-addon left" style="padding: 0 8px; font-size: 11.5px">Rp.</span>
+                      <input v-model.number="line.unit_price" type="number" min="0" step="1" class="input input-sm num" required />
+                    </div>
+                  </td>
+                  <td>
+                    <div class="input-addon-group">
                       <input
                         v-model.number="line.qty"
                         type="number"
                         min="1"
                         :max="getLineItem(line.item_id)?.stok ?? undefined"
                         step="1"
-                        class="num"
+                        class="input input-sm num"
                         required
                       />
-                      <span class="input-addon">{{ getLineItem(line.item_id)?.satuan || 'pcs' }}</span>
+                      <span class="input-addon-suffix">{{ getLineItem(line.item_id)?.satuan || 'pcs' }}</span>
                     </div>
                   </td>
                   <td class="text-right num font-bold" style="padding-top: 10px">
@@ -1051,7 +1075,7 @@ onMounted(loadAll)
           <div class="form-group">
             <label class="form-label">Nominal Pembayaran <span class="req">*</span></label>
             <div class="input-addon-wrap">
-              <span class="input-addon left">Rp</span>
+              <span class="input-addon left">Rp.</span>
               <input
                 v-model.number="paymentForm.amount"
                 type="number"

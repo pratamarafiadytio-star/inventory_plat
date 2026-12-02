@@ -65,6 +65,8 @@ export interface CreateRecipeInput {
 }
 
 export interface UpdateRecipeInput {
+  recipe_code?: string
+  recipe_type?: RecipeType
   order_date: string
   notes?: string
   reason?: string
@@ -95,7 +97,7 @@ export interface CreatePOInput {
   delivery_address?: string
   delivery_lat?: number | null
   delivery_lng?: number | null
-  items: Array<{ item_id: string; qty: number }>
+  items: Array<{ item_id: string; qty: number; unit_price?: number }>
   initial_payment_amount?: number
   initial_payment_date?: string
   initial_payment_notes?: string
@@ -104,7 +106,7 @@ export interface CreatePOInput {
 export interface AddPOItemsInput {
   order_date: string
   invoice_id: string | 'new'
-  items: Array<{ item_id: string; qty: number }>
+  items: Array<{ item_id: string; qty: number; unit_price?: number }>
 }
 
 export interface CreatePOPaymentInput {
@@ -177,7 +179,7 @@ export interface InventoryStore {
   listRecipes(type?: RecipeType): Promise<RecipeRecord[]>
   createRecipe(input: CreateRecipeInput, actor: ActivityActor): Promise<RecipeRecord>
   updateRecipe(id: string, input: UpdateRecipeInput, actor: ActivityActor): Promise<RecipeRecord>
-  cancelRecipe(id: string, actor: ActivityActor): Promise<RecipeRecord>
+  cancelRecipe(id: string, actor: ActivityActor, reason?: string): Promise<RecipeRecord>
   deleteRecipe(id: string, actor: ActivityActor): Promise<void>
 
   listStockIn(): Promise<StockInRecord[]>
@@ -485,7 +487,7 @@ class SupabaseStore implements InventoryStore {
   async findUserByEmail(email: string): Promise<UserRow | null> {
     const { data, error } = await this.sb
       .from('users')
-      .select('id, email, name, role, password_hash, created_at')
+      .select('id, email, name, role, is_active, password_hash, created_at')
       .eq('email', email.trim().toLowerCase())
       .maybeSingle()
     if (error) throw new AppError(`Gagal membaca akun: ${error.message}`, 500)
@@ -493,13 +495,14 @@ class SupabaseStore implements InventoryStore {
     return {
       ...data,
       role: normalizeRole(data.role),
+      is_active: data.is_active !== false,
     } as UserRow
   }
 
   async findUserById(id: string): Promise<UserProfile | null> {
     const { data, error } = await this.sb
       .from('users')
-      .select('id, email, name, role, created_at')
+      .select('id, email, name, role, is_active, created_at')
       .eq('id', id)
       .maybeSingle()
     if (error) throw new AppError(`Gagal membaca profil pengguna: ${error.message}`, 500)
@@ -507,18 +510,20 @@ class SupabaseStore implements InventoryStore {
     return {
       ...data,
       role: normalizeRole(data.role),
+      is_active: data.is_active !== false,
     } as UserProfile
   }
 
   async listUsers(): Promise<UserProfile[]> {
     const { data, error } = await this.sb
       .from('users')
-      .select('id, email, name, role, created_at')
+      .select('id, email, name, role, is_active, created_at')
       .order('created_at', { ascending: true })
     if (error) throw new AppError(`Gagal memuat daftar akun: ${error.message}`, 500)
     return (data || []).map((u) => ({
       ...u,
       role: normalizeRole(u.role),
+      is_active: u.is_active !== false,
     })) as UserProfile[]
   }
 
@@ -535,14 +540,19 @@ class SupabaseStore implements InventoryStore {
         name: input.name.trim(),
         password_hash: input.password_hash,
         role,
+        is_active: true,
       })
-      .select('id, email, name, role, created_at')
+      .select('id, email, name, role, is_active, created_at')
       .single()
     if (error) {
       if (error.code === '23505') throw new AppError('Email sudah terdaftar.', 409)
       throw new AppError(`Gagal mendaftarkan akun: ${error.message}`, 500)
     }
-    const created: UserProfile = { ...data, role: normalizeRole(data.role) }
+    const created: UserProfile = {
+      ...data,
+      role: normalizeRole(data.role),
+      is_active: data.is_active !== false,
+    }
     if (actor) {
       await this.logActivity({
         action: 'USER_CREATE',
@@ -561,6 +571,20 @@ class SupabaseStore implements InventoryStore {
     input: { name?: string; email?: string; password_hash?: string; role?: UserRole; is_active?: boolean },
     actor: ActivityActor,
   ): Promise<UserProfile> {
+    if (id === actor.id && input.is_active === false) {
+      throw new AppError('Anda tidak dapat menonaktifkan akun yang sedang aktif dipakai.', 400)
+    }
+    const existing = await this.findUserById(id)
+    if (!existing) throw new AppError('Akun tidak ditemukan.', 404)
+
+    if (existing.role === 'master' && input.is_active === false) {
+      const all = await this.listUsers()
+      const activeMasterCount = all.filter((u) => u.role === 'master' && u.is_active !== false).length
+      if (activeMasterCount <= 1) {
+        throw new AppError('Minimal harus tersisa 1 akun Master aktif.', 400)
+      }
+    }
+
     const patch: Record<string, unknown> = {}
     if (input.name !== undefined) {
       const name = input.name.trim()
@@ -580,20 +604,38 @@ class SupabaseStore implements InventoryStore {
       .from('users')
       .update(patch)
       .eq('id', id)
-      .select('id, email, name, role, created_at')
+      .select('id, email, name, role, is_active, created_at')
       .maybeSingle()
     if (error) {
       if (error.code === '23505') throw new AppError('Email sudah digunakan akun lain.', 409)
       throw new AppError(`Gagal memperbarui akun: ${error.message}`, 500)
     }
     if (!data) throw new AppError('Akun tidak ditemukan.', 404)
-    const updated: UserProfile = { ...data, role: normalizeRole(data.role) }
+    const updated: UserProfile = {
+      ...data,
+      role: normalizeRole(data.role),
+      is_active: data.is_active !== false,
+    }
+
+    const onlyStatusToggle =
+      input.is_active !== undefined &&
+      input.name === undefined &&
+      input.email === undefined &&
+      input.password_hash === undefined &&
+      input.role === undefined
+
+    const desc = onlyStatusToggle
+      ? updated.is_active
+        ? `Mengaktifkan kembali akun ${updated.name} (${updated.email})`
+        : `Menonaktifkan akun ${updated.name} (${updated.email})`
+      : `Memperbarui akun ${updated.name} (${updated.email}) [${updated.role}]`
+
     await this.logActivity({
-      action: 'USER_UPDATE',
+      action: onlyStatusToggle ? (updated.is_active ? 'USER_ACTIVATE' : 'USER_DEACTIVATE') : 'USER_UPDATE',
       module: 'Manajemen Akun',
       entity_id: updated.id,
       entity_label: updated.email,
-      description: `Memperbarui akun ${updated.name} (${updated.email}) [${updated.role}]`,
+      description: desc,
       actor,
     })
     return updated
@@ -1061,6 +1103,15 @@ class SupabaseStore implements InventoryStore {
     }
 
     const nextNotes = (input.notes ?? existing.notes ?? '').trim()
+    const nextCode =
+      actor.role === 'master' && input.recipe_code !== undefined && input.recipe_code.trim()
+        ? input.recipe_code.trim().toUpperCase()
+        : existing.recipe_code
+    const nextType: RecipeType =
+      actor.role === 'master' && (input.recipe_type === 'in' || input.recipe_type === 'out')
+        ? input.recipe_type
+        : (existing.recipe_type as RecipeType)
+
     const nextPayloads = input.items.map((l) => {
       const it = itemMap.get(l.item_id)!
       return {
@@ -1078,6 +1129,14 @@ class SupabaseStore implements InventoryStore {
       { order_date: existing.order_date, notes: existing.notes || '', items: prevItems },
       { order_date: orderDate, notes: nextNotes, items: nextPayloads },
     )
+    if (nextCode !== existing.recipe_code) {
+      changes.unshift(`Kode Resep: ${existing.recipe_code} → ${nextCode}`)
+    }
+    if (nextType !== existing.recipe_type) {
+      changes.unshift(
+        `Jenis: ${existing.recipe_type === 'in' ? 'Barang Masuk' : 'Barang Keluar'} → ${nextType === 'in' ? 'Barang Masuk' : 'Barang Keluar'}`,
+      )
+    }
     if (changes.length === 0) {
       throw new AppError('Tidak ada perubahan data pada resep ini.', 400)
     }
@@ -1085,11 +1144,16 @@ class SupabaseStore implements InventoryStore {
     const { error: upErr } = await this.sb
       .from('recipes')
       .update({
+        recipe_code: nextCode,
+        recipe_type: nextType,
         order_date: orderDate,
         notes: nextNotes,
       })
       .eq('id', id)
-    if (upErr) throw new AppError(`Gagal memperbarui resep: ${upErr.message}`, 500)
+    if (upErr) {
+      if (upErr.code === '23505') throw new AppError(`Kode resep "${nextCode}" sudah digunakan.`, 409)
+      throw new AppError(`Gagal memperbarui resep: ${upErr.message}`, 500)
+    }
 
     const { error: delErr } = await this.sb.from('recipe_items').delete().eq('recipe_id', id)
     if (delErr) throw new AppError(`Gagal memperbarui baris resep: ${delErr.message}`, 500)
@@ -1102,8 +1166,8 @@ class SupabaseStore implements InventoryStore {
       action: 'RECIPE_EDIT',
       module: 'Resep Atasan',
       entity_id: id,
-      entity_label: existing.recipe_code,
-      description: formatRecipeEditDescription(existing.recipe_code, changes, reason),
+      entity_label: nextCode,
+      description: formatRecipeEditDescription(nextCode, changes, reason),
       actor,
     })
 
@@ -1113,12 +1177,12 @@ class SupabaseStore implements InventoryStore {
     return updated
   }
 
-  async cancelRecipe(id: string, actor: ActivityActor): Promise<RecipeRecord> {
+  async cancelRecipe(id: string, actor: ActivityActor, reason?: string): Promise<RecipeRecord> {
     const { data: existing, error: exErr } = await this.sb.from('recipes').select('*').eq('id', id).maybeSingle()
     if (exErr) throw new AppError(`Gagal membaca resep: ${exErr.message}`, 500)
     if (!existing) throw new AppError('Resep tidak ditemukan.', 404)
     if (existing.status !== 'pending') {
-      throw new AppError('Hanya resep berstatus Menunggu yang dapat dibatalkan.', 400)
+      throw new AppError('Hanya resep berstatus Menunggu yang dapat dibatalkan/ditolak.', 400)
     }
 
     const { data: updated, error } = await this.sb
@@ -1131,12 +1195,14 @@ class SupabaseStore implements InventoryStore {
 
     const { data: lines } = await this.sb.from('recipe_items').select('*').eq('recipe_id', id)
 
+    const cleanReason = (reason || '').trim()
+    const verb = actor.role === 'master' ? 'Membatalkan resep' : 'Menolak (Tidak ACC) resep'
     await this.logActivity({
       action: 'RECIPE_CANCEL',
       module: 'Resep Atasan',
       entity_id: id,
       entity_label: existing.recipe_code,
-      description: `Membatalkan resep ${existing.recipe_code}`,
+      description: cleanReason ? `${verb} ${existing.recipe_code} — Alasan: ${cleanReason}` : `${verb} ${existing.recipe_code}`,
       actor,
     })
 
@@ -1631,7 +1697,9 @@ class SupabaseStore implements InventoryStore {
     const linePayloads = input.items.map((l) => {
       const item = itemMap.get(l.item_id)!
       const qty = Math.floor(Number(l.qty))
-      return { item, qty, unit_price: item.harga, subtotal: item.harga * qty }
+      const rawPrice = l.unit_price !== undefined ? Number(l.unit_price) : item.harga
+      const unitPrice = Number.isFinite(rawPrice) && rawPrice >= 0 ? rawPrice : item.harga
+      return { item, qty, unit_price: unitPrice, subtotal: unitPrice * qty }
     })
     const grandTotal = linePayloads.reduce((s, x) => s + x.subtotal, 0)
 
@@ -1805,7 +1873,9 @@ class SupabaseStore implements InventoryStore {
     const linePayloads = input.items.map((l) => {
       const item = itemMap.get(l.item_id)!
       const qty = Math.floor(Number(l.qty))
-      return { item, qty, unit_price: item.harga, subtotal: item.harga * qty }
+      const rawPrice = l.unit_price !== undefined ? Number(l.unit_price) : item.harga
+      const unitPrice = Number.isFinite(rawPrice) && rawPrice >= 0 ? rawPrice : item.harga
+      return { item, qty, unit_price: unitPrice, subtotal: unitPrice * qty }
     })
 
     const { error: piErr } = await this.sb.from('po_items').insert(
@@ -2443,7 +2513,14 @@ class LocalDemoStore implements InventoryStore {
   async findUserById(id: string): Promise<UserProfile | null> {
     const u = this.state.users.find((x) => x.id === id)
     if (!u) return null
-    return { id: u.id, email: u.email, name: u.name, role: normalizeRole(u.role), created_at: u.created_at }
+    return {
+      id: u.id,
+      email: u.email,
+      name: u.name,
+      role: normalizeRole(u.role),
+      is_active: u.is_active !== false,
+      created_at: u.created_at,
+    }
   }
 
   async listUsers(): Promise<UserProfile[]> {
@@ -2452,6 +2529,7 @@ class LocalDemoStore implements InventoryStore {
       email: u.email,
       name: u.name,
       role: normalizeRole(u.role),
+      is_active: u.is_active !== false,
       created_at: u.created_at,
     }))
   }
@@ -2470,6 +2548,7 @@ class LocalDemoStore implements InventoryStore {
       name: input.name.trim(),
       role: normalizeRole(input.role),
       password_hash: input.password_hash,
+      is_active: true,
       created_at: new Date().toISOString(),
     }
     this.state.users.push(row)
@@ -2483,7 +2562,7 @@ class LocalDemoStore implements InventoryStore {
         actor,
       })
     }
-    return { id: row.id, email: row.email, name: row.name, role: row.role, created_at: row.created_at }
+    return { id: row.id, email: row.email, name: row.name, role: row.role, is_active: true, created_at: row.created_at }
   }
 
   async updateUser(
@@ -2491,8 +2570,16 @@ class LocalDemoStore implements InventoryStore {
     input: { name?: string; email?: string; password_hash?: string; role?: UserRole; is_active?: boolean },
     actor: ActivityActor,
   ): Promise<UserProfile> {
+    if (id === actor.id && input.is_active === false) {
+      throw new AppError('Anda tidak dapat menonaktifkan akun yang sedang aktif dipakai.', 400)
+    }
     const u = this.state.users.find((x) => x.id === id)
     if (!u) throw new AppError('Akun tidak ditemukan.', 404)
+    if (u.role === 'master' && input.is_active === false) {
+      const activeMasters = this.state.users.filter((x) => x.role === 'master' && x.is_active !== false).length
+      if (activeMasters <= 1) throw new AppError('Minimal harus tersisa 1 akun Master aktif.', 400)
+    }
+
     if (input.name !== undefined) u.name = input.name.trim() || u.name
     if (input.email !== undefined) {
       const email = input.email.trim().toLowerCase()
@@ -2505,15 +2592,33 @@ class LocalDemoStore implements InventoryStore {
     if (input.role !== undefined) u.role = normalizeRole(input.role)
     if (input.is_active !== undefined) u.is_active = Boolean(input.is_active)
 
+    const onlyStatusToggle =
+      input.is_active !== undefined &&
+      input.name === undefined &&
+      input.email === undefined &&
+      input.password_hash === undefined &&
+      input.role === undefined
+
     this.addLog({
-      action: 'USER_UPDATE',
+      action: onlyStatusToggle ? (u.is_active !== false ? 'USER_ACTIVATE' : 'USER_DEACTIVATE') : 'USER_UPDATE',
       module: 'Manajemen Akun',
       entity_id: u.id,
       entity_label: u.email,
-      description: `Memperbarui akun ${u.name} (${u.email})`,
+      description: onlyStatusToggle
+        ? u.is_active !== false
+          ? `Mengaktifkan kembali akun ${u.name} (${u.email})`
+          : `Menonaktifkan akun ${u.name} (${u.email})`
+        : `Memperbarui akun ${u.name} (${u.email})`,
       actor,
     })
-    return { id: u.id, email: u.email, name: u.name, role: u.role, is_active: u.is_active, created_at: u.created_at }
+    return {
+      id: u.id,
+      email: u.email,
+      name: u.name,
+      role: u.role,
+      is_active: u.is_active !== false,
+      created_at: u.created_at,
+    }
   }
 
   async deleteUser(id: string, actor: ActivityActor): Promise<void> {
@@ -2837,17 +2942,19 @@ class LocalDemoStore implements InventoryStore {
     return all.find((x) => x.id === id) || rec
   }
 
-  async cancelRecipe(id: string, actor: ActivityActor): Promise<RecipeRecord> {
+  async cancelRecipe(id: string, actor: ActivityActor, reason?: string): Promise<RecipeRecord> {
     const rec = this.state.recipes.find((r) => r.id === id)
     if (!rec) throw new AppError('Resep tidak ditemukan.', 404)
-    if (rec.status !== 'pending') throw new AppError('Hanya resep Menunggu yang bisa dibatalkan.', 400)
+    if (rec.status !== 'pending') throw new AppError('Hanya resep Menunggu yang bisa dibatalkan/ditolak.', 400)
     rec.status = 'cancelled'
+    const cleanReason = (reason || '').trim()
+    const verb = actor.role === 'master' ? 'Membatalkan resep' : 'Menolak (Tidak ACC) resep'
     this.addLog({
       action: 'RECIPE_CANCEL',
       module: 'Resep Atasan',
       entity_id: id,
       entity_label: rec.recipe_code,
-      description: `Membatalkan resep ${rec.recipe_code}`,
+      description: cleanReason ? `${verb} ${rec.recipe_code} — Alasan: ${cleanReason}` : `${verb} ${rec.recipe_code}`,
       actor,
     })
     return rec
@@ -3128,7 +3235,9 @@ class LocalDemoStore implements InventoryStore {
     const { itemMap, requestedMap } = this.validateStockLocal(input.items)
     const grandTotal = input.items.reduce((s, l) => {
       const it = itemMap.get(l.item_id)!
-      return s + it.harga * Math.floor(Number(l.qty))
+      const rawPrice = l.unit_price !== undefined ? Number(l.unit_price) : it.harga
+      const unitPrice = Number.isFinite(rawPrice) && rawPrice >= 0 ? rawPrice : it.harga
+      return s + unitPrice * Math.floor(Number(l.qty))
     }, 0)
 
     const initialPay = Number(input.initial_payment_amount || 0)
@@ -3173,6 +3282,8 @@ class LocalDemoStore implements InventoryStore {
     for (const line of input.items) {
       const item = itemMap.get(line.item_id)!
       const qty = Math.floor(Number(line.qty))
+      const rawPrice = line.unit_price !== undefined ? Number(line.unit_price) : item.harga
+      const unitPrice = Number.isFinite(rawPrice) && rawPrice >= 0 ? rawPrice : item.harga
       this.state.poItems.push({
         id: crypto.randomUUID(),
         po_id: poId,
@@ -3185,8 +3296,8 @@ class LocalDemoStore implements InventoryStore {
         ukuran: item.ukuran,
         satuan: item.satuan,
         qty,
-        unit_price: item.harga,
-        subtotal: item.harga * qty,
+        unit_price: unitPrice,
+        subtotal: unitPrice * qty,
         created_at: now,
       })
       this.state.stockOut.unshift({
@@ -3279,6 +3390,8 @@ class LocalDemoStore implements InventoryStore {
     for (const line of input.items) {
       const item = itemMap.get(line.item_id)!
       const qty = Math.floor(Number(line.qty))
+      const rawPrice = line.unit_price !== undefined ? Number(line.unit_price) : item.harga
+      const unitPrice = Number.isFinite(rawPrice) && rawPrice >= 0 ? rawPrice : item.harga
       this.state.poItems.push({
         id: crypto.randomUUID(),
         po_id: poId,
@@ -3291,8 +3404,8 @@ class LocalDemoStore implements InventoryStore {
         ukuran: item.ukuran,
         satuan: item.satuan,
         qty,
-        unit_price: item.harga,
-        subtotal: item.harga * qty,
+        unit_price: unitPrice,
+        subtotal: unitPrice * qty,
         created_at: now,
       })
       this.state.stockOut.unshift({

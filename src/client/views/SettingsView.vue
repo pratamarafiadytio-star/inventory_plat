@@ -10,8 +10,10 @@ import {
   Tag,
   Trash2,
   Upload,
+  UserCheck,
   UserPlus,
   Users,
+  UserX,
   X,
 } from 'lucide-vue-next'
 import type { Item, UserProfile, UserRole } from '@shared/types'
@@ -67,6 +69,8 @@ const userForm = reactive({
 
 const deleteUserTarget = ref<UserProfile | null>(null)
 const deletingUser = ref(false)
+const toggleUserTarget = ref<UserProfile | null>(null)
+const togglingUser = ref(false)
 
 async function loadAll() {
   loading.value = true
@@ -250,6 +254,27 @@ async function confirmDeleteUser() {
   }
 }
 
+async function confirmToggleUserStatus() {
+  if (!toggleUserTarget.value) return
+  togglingUser.value = true
+  try {
+    const nextActive = toggleUserTarget.value.is_active === false
+    await api.users.update(toggleUserTarget.value.id, { is_active: nextActive })
+    toast.success(
+      nextActive
+        ? `Akun "${toggleUserTarget.value.name}" diaktifkan kembali.`
+        : `Akun "${toggleUserTarget.value.name}" dinonaktifkan dan tidak bisa login.`,
+    )
+    toggleUserTarget.value = null
+    const uRes = await api.users.list()
+    users.value = uRes.users
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal mengubah status akun.')
+  } finally {
+    togglingUser.value = false
+  }
+}
+
 onMounted(loadAll)
 </script>
 
@@ -412,7 +437,7 @@ onMounted(loadAll)
               </td>
               <td>
                 <div class="input-addon-wrap">
-                  <span class="input-addon left">Rp</span>
+                  <span class="input-addon left">Rp.</span>
                   <input v-model.number="drafts[item.id].harga" type="number" min="0" step="1" class="num" />
                 </div>
               </td>
@@ -491,12 +516,17 @@ onMounted(loadAll)
               <th>Nama Pengguna</th>
               <th>Email Login</th>
               <th>Peran (Role)</th>
+              <th>Status</th>
               <th>Dibuat Pada</th>
               <th class="text-right">Aksi</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="u in users" :key="u.id">
+            <tr
+              v-for="u in users"
+              :key="u.id"
+              :style="u.is_active === false ? 'background: #faf6f6; opacity: 0.78' : ''"
+            >
               <td class="font-bold">
                 {{ u.name }}
                 <span v-if="u.id === authState.user?.id" class="badge badge-info" style="margin-left: 6px">Anda</span>
@@ -509,17 +539,36 @@ onMounted(loadAll)
                   {{ roleLabel(u.role) }}
                 </span>
               </td>
+              <td>
+                <span class="badge" :class="u.is_active === false ? 'badge-danger' : 'badge-success'">
+                  {{ u.is_active === false ? 'Nonaktif' : 'Aktif' }}
+                </span>
+              </td>
               <td class="text-sm text-muted">{{ formatDateTimeID(u.created_at) }}</td>
               <td class="text-right">
-                <button
-                  type="button"
-                  class="btn btn-danger-outline btn-sm"
-                  :disabled="u.id === authState.user?.id"
-                  title="Hapus akun"
-                  @click="deleteUserTarget = u"
-                >
-                  <Trash2 :size="14" />
-                </button>
+                <div style="display: inline-flex; gap: 7px; align-items: center">
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    :class="u.is_active === false ? 'btn-outline-brand' : 'btn-warning-outline'"
+                    :disabled="u.id === authState.user?.id"
+                    :title="u.is_active === false ? 'Aktifkan kembali akun ini' : 'Nonaktifkan akun ini'"
+                    @click="toggleUserTarget = u"
+                  >
+                    <UserCheck v-if="u.is_active === false" :size="14" />
+                    <UserX v-else :size="14" />
+                    {{ u.is_active === false ? 'Aktifkan' : 'Nonaktifkan' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger-outline btn-sm btn-icon"
+                    :disabled="u.id === authState.user?.id"
+                    title="Hapus akun"
+                    @click="deleteUserTarget = u"
+                  >
+                    <Trash2 :size="14" />
+                  </button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -577,6 +626,24 @@ onMounted(loadAll)
         </button>
       </template>
     </ModalDialog>
+
+    <!-- Confirm Toggle User Active/Inactive -->
+    <ConfirmModal
+      :open="Boolean(toggleUserTarget)"
+      :title="toggleUserTarget?.is_active === false ? 'Aktifkan Kembali Akun' : 'Nonaktifkan Akun Pengguna'"
+      :message="
+        toggleUserTarget
+          ? toggleUserTarget.is_active === false
+            ? `Aktifkan kembali akun '${toggleUserTarget.name}' (${toggleUserTarget.email})? Pengguna ini akan dapat login kembali ke Stokruang.`
+            : `Nonaktifkan akun '${toggleUserTarget.name}' (${toggleUserTarget.email})? Pengguna ini tidak akan bisa login atau mengakses sistem sampai diaktifkan kembali oleh Master.`
+          : ''
+      "
+      :confirm-text="toggleUserTarget?.is_active === false ? 'Ya, Aktifkan' : 'Ya, Nonaktifkan'"
+      :variant="toggleUserTarget?.is_active === false ? 'brand' : 'warning'"
+      :loading="togglingUser"
+      @confirm="confirmToggleUserStatus"
+      @close="toggleUserTarget = null"
+    />
 
     <!-- Confirm Delete User -->
     <ConfirmModal

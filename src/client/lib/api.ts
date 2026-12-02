@@ -121,13 +121,19 @@ export const api = {
     update: (
       id: string,
       payload: {
+        recipe_code?: string
+        recipe_type?: RecipeType
         order_date: string
         notes?: string
         reason?: string
         items: Array<{ item_id: string; qty: number }>
       },
     ) => request<{ recipe: RecipeRecord }>(`/api/recipes/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
-    cancel: (id: string) => request<{ recipe: RecipeRecord }>(`/api/recipes/${id}/cancel`, { method: 'POST' }),
+    cancel: (id: string, reason?: string) =>
+      request<{ recipe: RecipeRecord }>(`/api/recipes/${id}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: reason || '' }),
+      }),
     delete: (id: string) => request<{ ok: boolean }>(`/api/recipes/${id}`, { method: 'DELETE' }),
   },
 
@@ -172,7 +178,7 @@ export const api = {
       delivery_address?: string
       delivery_lat?: number | null
       delivery_lng?: number | null
-      items: Array<{ item_id: string; qty: number }>
+      items: Array<{ item_id: string; qty: number; unit_price?: number }>
       initial_payment_amount?: number
       initial_payment_date?: string
       initial_payment_notes?: string
@@ -182,7 +188,7 @@ export const api = {
       payload: {
         order_date: string
         invoice_id: string | 'new'
-        items: Array<{ item_id: string; qty: number }>
+        items: Array<{ item_id: string; qty: number; unit_price?: number }>
       },
     ) => request<{ po: PurchaseOrderDetail }>(`/api/pos/${poId}/items`, { method: 'POST', body: JSON.stringify(payload) }),
     recordPayment: (

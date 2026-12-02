@@ -9,6 +9,7 @@ import StockInView from '@/views/StockInView.vue'
 import StockOutView from '@/views/StockOutView.vue'
 import PurchaseOrdersView from '@/views/PurchaseOrdersView.vue'
 import StockOpnameView from '@/views/StockOpnameView.vue'
+import ReportsView from '@/views/ReportsView.vue'
 import ActivityLogView from '@/views/ActivityLogView.vue'
 import SettingsView from '@/views/SettingsView.vue'
 
@@ -43,19 +44,19 @@ const router = createRouter({
       path: '/barang-masuk',
       name: 'stock-in',
       component: StockInView,
-      meta: { title: 'Barang Masuk' },
+      meta: { title: 'Barang Masuk', adminOnly: true },
     },
     {
       path: '/barang-keluar',
       name: 'stock-out',
       component: StockOutView,
-      meta: { title: 'Barang Keluar' },
+      meta: { title: 'Barang Keluar', adminOnly: true },
     },
     {
       path: '/pesanan',
       name: 'pos',
       component: PurchaseOrdersView,
-      meta: { title: 'Pesanan / PO' },
+      meta: { title: 'Pesanan / PO', adminOnly: true },
     },
     {
       path: '/stock-opname',
@@ -64,7 +65,14 @@ const router = createRouter({
       meta: { title: 'Stock Opname' },
     },
     {
+      path: '/laporan',
+      name: 'reports',
+      component: ReportsView,
+      meta: { title: 'Laporan' },
+    },
+    {
       path: '/riwayat-aktivitas',
+      alias: '/riwayat',
       name: 'activities',
       component: ActivityLogView,
       meta: { title: 'Riwayat Aktivitas' },
@@ -95,6 +103,10 @@ router.beforeEach(async (to) => {
 
   if (!state.user) {
     return { path: '/login', query: { redirect: to.fullPath } }
+  }
+
+  if (to.meta.adminOnly && state.user.role === 'master') {
+    return { path: '/resep-atasan' }
   }
 
   return true

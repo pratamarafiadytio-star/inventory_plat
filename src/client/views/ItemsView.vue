@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
+  Calendar,
   FileDown,
+  FileSpreadsheet,
+  Filter,
   Image as ImageIcon,
   Info,
   LayoutGrid,
@@ -10,14 +13,14 @@ import {
   Pencil,
   Plus,
   Search,
-  Settings,
   Trash2,
   Upload,
 } from 'lucide-vue-next'
-import type { AppSettings, Item } from '@shared/types'
+import type { AppSettings, Item, StockInRecord, StockOutRecord } from '@shared/types'
 import { api } from '@/lib/api'
-import { formatRupiah } from '@/lib/format'
-import { downloadStockReportPdf } from '@/lib/pdf'
+import { formatQtySummary, formatRupiah, todayISO } from '@/lib/format'
+import { downloadStockMovementReportPdf } from '@/lib/pdf'
+import { exportStockMovementCsv } from '@/lib/export'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
@@ -38,6 +41,13 @@ const saving = ref(false)
 const uploadingPhoto = ref(false)
 const nameInputMode = ref<'select' | 'manual'>('manual')
 
+// Inline quick-add options (Req #12: tambah ukuran / satuan langsung tanpa ke Pengaturan!)
+const addingSize = ref(false)
+const newInlineSize = ref('')
+const addingUnit = ref(false)
+const newInlineUnit = ref('')
+const savingQuickOption = ref(false)
+
 const form = reactive({
   kode: '',
   nama: '',
@@ -54,6 +64,67 @@ const deleting = ref(false)
 
 // Photo Lightbox Modal
 const previewItem = ref<Item | null>(null)
+
+// PDF Filter Modal (Filter Nama Barang + Rentang Tanggal + Stok Saat Ini)
+const pdfModalOpen = ref(false)
+const pdfLoading = ref(false)
+const allStockIn = ref<StockInRecord[]>([])
+const allStockOut = ref<StockOutRecord[]>([])
+const pdfFilter = reactive({
+  selectedNames: [] as string[],
+  dateFrom: '',
+  dateTo: todayISO(),
+  includeDetails: true,
+})
+
+const uniqueItemNames = computed(() => {
+  const seen = new Map<string, string>()
+  for (const it of items.value) {
+    const key = it.nama.trim().toLowerCase()
+    if (key && !seen.has(key)) seen.set(key, it.nama.trim())
+  }
+  return [...seen.values()].sort((a, b) => a.localeCompare(b))
+})
+
+const pdfMatchedItems = computed(() => {
+  if (pdfFilter.selectedNames.length === 0) return items.value
+  const allowed = new Set(pdfFilter.selectedNames.map((n) => n.toLowerCase()))
+  return items.value.filter((it) => allowed.has(it.nama.trim().toLowerCase()))
+})
+
+const pdfMatchedItemIds = computed(() => new Set(pdfMatchedItems.value.map((i) => i.id)))
+
+function inDateRange(dateStr: string, from: string, to: string): boolean {
+  const d = (dateStr || '').slice(0, 10)
+  if (!d) return false
+  if (from && d < from) return false
+  if (to && d > to) return false
+  return true
+}
+
+const pdfMatchedStockIn = computed(() =>
+  allStockIn.value.filter(
+    (r) => pdfMatchedItemIds.value.has(r.item_id) && inDateRange(r.tanggal, pdfFilter.dateFrom, pdfFilter.dateTo),
+  ),
+)
+
+const pdfMatchedStockOut = computed(() =>
+  allStockOut.value.filter(
+    (r) => pdfMatchedItemIds.value.has(r.item_id) && inDateRange(r.tanggal, pdfFilter.dateFrom, pdfFilter.dateTo),
+  ),
+)
+
+const pdfMasukSummary = computed(() =>
+  formatQtySummary(pdfMatchedStockIn.value.map((r) => ({ qty: r.jumlah, satuan: r.satuan }))),
+)
+
+const pdfKeluarSummary = computed(() =>
+  formatQtySummary(pdfMatchedStockOut.value.map((r) => ({ qty: r.jumlah, satuan: r.satuan }))),
+)
+
+const pdfStokNowSummary = computed(() =>
+  formatQtySummary(pdfMatchedItems.value.map((it) => ({ qty: it.stok, satuan: it.satuan }))),
+)
 
 const lowStockThreshold = computed(() => settings.value?.low_stock_threshold ?? 5)
 
@@ -151,6 +222,66 @@ function switchNameMode(mode: 'select' | 'manual') {
   }
 }
 
+async function saveInlineOption(kind: 'size' | 'unit') {
+  const raw = (kind === 'size' ? newInlineSize.value : newInlineUnit.value).trim()
+  if (!raw || !settings.value) return
+  savingQuickOption.value = true
+  try {
+    const nextSizes = [...(settings.value.size_options || [])]
+    const nextUnits = [...(settings.value.unit_options || [])]
+    if (kind === 'size') {
+      if (!nextSizes.some((x) => x.toLowerCase() === raw.toLowerCase())) nextSizes.push(raw)
+    } else {
+      if (!nextUnits.some((x) => x.toLowerCase() === raw.toLowerCase())) nextUnits.push(raw)
+    }
+    const res = await api.settings.update({
+      store_name: settings.value.store_name,
+      store_address: settings.value.store_address,
+      store_phone: settings.value.store_phone,
+      low_stock_threshold: settings.value.low_stock_threshold,
+      latitude: settings.value.latitude,
+      longitude: settings.value.longitude,
+      size_options: nextSizes,
+      unit_options: nextUnits,
+      item_name_options: settings.value.item_name_options || [],
+    })
+    settings.value = res.settings
+    if (kind === 'size') {
+      form.ukuran = raw
+      newInlineSize.value = ''
+      addingSize.value = false
+      toast.success(`Ukuran "${raw}" ditambahkan ke Pengaturan & langsung dipilih!`)
+    } else {
+      form.satuan = raw
+      newInlineUnit.value = ''
+      addingUnit.value = false
+      toast.success(`Satuan "${raw}" ditambahkan ke Pengaturan & langsung dipilih!`)
+    }
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal menambah pilihan baru.')
+  } finally {
+    savingQuickOption.value = false
+  }
+}
+
+function onSizeSelectChange(ev: Event) {
+  const val = (ev.target as HTMLSelectElement).value
+  if (val === '__ADD_NEW__') {
+    addingSize.value = true
+    newInlineSize.value = ''
+    form.ukuran = sizeOptions.value[0] || ''
+  }
+}
+
+function onUnitSelectChange(ev: Event) {
+  const val = (ev.target as HTMLSelectElement).value
+  if (val === '__ADD_NEW__') {
+    addingUnit.value = true
+    newInlineUnit.value = ''
+    form.satuan = unitOptions.value[0] || 'pcs'
+  }
+}
+
 async function handleFileUpload(ev: Event) {
   const input = ev.target as HTMLInputElement
   const file = input.files?.[0]
@@ -201,6 +332,27 @@ async function handleSave() {
       })
       toast.success(`Barang baru "${form.nama}" (${form.stok_awal} ${activeUnit.value}) berhasil ditambahkan.`)
     }
+    // Auto-simpan nama barang manual ke Master Nama Barang Pengaturan jika belum ada
+    const cleanName = form.nama.trim()
+    if (
+      settings.value &&
+      cleanName &&
+      !(settings.value.item_name_options || []).some((n) => n.toLowerCase() === cleanName.toLowerCase())
+    ) {
+      await api.settings
+        .update({
+          store_name: settings.value.store_name,
+          store_address: settings.value.store_address,
+          store_phone: settings.value.store_phone,
+          low_stock_threshold: settings.value.low_stock_threshold,
+          latitude: settings.value.latitude,
+          longitude: settings.value.longitude,
+          size_options: settings.value.size_options || [],
+          unit_options: settings.value.unit_options || [],
+          item_name_options: [...(settings.value.item_name_options || []), cleanName],
+        })
+        .catch(() => {})
+    }
     modalOpen.value = false
     await loadData()
   } catch (err) {
@@ -225,8 +377,92 @@ async function confirmDelete() {
   }
 }
 
-function exportPdf() {
-  downloadStockReportPdf(filteredItems.value, settings.value)
+async function openPdfModal() {
+  pdfModalOpen.value = true
+  pdfLoading.value = true
+  // Default rentang bulan ini
+  const now = new Date()
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  pdfFilter.dateFrom = `${y}-${m}-01`
+  pdfFilter.dateTo = todayISO()
+  pdfFilter.selectedNames = []
+  pdfFilter.includeDetails = true
+  try {
+    const [inRes, outRes] = await Promise.all([api.stockIn.list(), api.stockOut.list()])
+    allStockIn.value = inRes.records
+    allStockOut.value = outRes.records
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal memuat riwayat mutasi barang.')
+  } finally {
+    pdfLoading.value = false
+  }
+}
+
+function togglePdfName(name: string) {
+  const idx = pdfFilter.selectedNames.indexOf(name)
+  if (idx >= 0) pdfFilter.selectedNames.splice(idx, 1)
+  else pdfFilter.selectedNames.push(name)
+}
+
+function setPdfDatePreset(preset: 'today' | '7d' | 'month' | 'all') {
+  const today = todayISO()
+  if (preset === 'all') {
+    pdfFilter.dateFrom = ''
+    pdfFilter.dateTo = ''
+    return
+  }
+  if (preset === 'today') {
+    pdfFilter.dateFrom = today
+    pdfFilter.dateTo = today
+    return
+  }
+  if (preset === '7d') {
+    const d = new Date()
+    d.setDate(d.getDate() - 6)
+    pdfFilter.dateFrom = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    pdfFilter.dateTo = today
+    return
+  }
+  const now = new Date()
+  pdfFilter.dateFrom = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`
+  pdfFilter.dateTo = today
+}
+
+function handleDownloadPdf() {
+  if (pdfMatchedItems.value.length === 0) {
+    toast.error('Tidak ada barang yang cocok dengan filter.')
+    return
+  }
+  downloadStockMovementReportPdf({
+    items: pdfMatchedItems.value,
+    stockIn: pdfMatchedStockIn.value,
+    stockOut: pdfMatchedStockOut.value,
+    settings: settings.value,
+    dateFrom: pdfFilter.dateFrom,
+    dateTo: pdfFilter.dateTo,
+    selectedNames: [...pdfFilter.selectedNames],
+    includeDetails: pdfFilter.includeDetails,
+  })
+  toast.success('Laporan Stok & Mutasi (PDF) berhasil diunduh.')
+}
+
+function handleDownloadCsv() {
+  if (pdfMatchedItems.value.length === 0) return
+  const inMap = new Map<string, number>()
+  for (const r of pdfMatchedStockIn.value) inMap.set(r.item_id, (inMap.get(r.item_id) ?? 0) + r.jumlah)
+  const outMap = new Map<string, number>()
+  for (const r of pdfMatchedStockOut.value) outMap.set(r.item_id, (outMap.get(r.item_id) ?? 0) + r.jumlah)
+  exportStockMovementCsv(
+    pdfMatchedItems.value.map((item) => ({
+      item,
+      masukPeriode: inMap.get(item.id) ?? 0,
+      keluarPeriode: outMap.get(item.id) ?? 0,
+    })),
+    pdfFilter.dateFrom,
+    pdfFilter.dateTo,
+  )
+  toast.success('Laporan Stok & Mutasi (Excel/CSV) berhasil diunduh.')
 }
 
 onMounted(loadData)
@@ -272,7 +508,7 @@ onMounted(loadData)
             Galeri Foto
           </button>
         </div>
-        <button type="button" class="btn btn-secondary" :disabled="filteredItems.length === 0" @click="exportPdf">
+        <button type="button" class="btn btn-secondary" :disabled="items.length === 0" @click="openPdfModal">
           <FileDown :size="16" />
           Laporan PDF
         </button>
@@ -517,28 +753,46 @@ onMounted(loadData)
             <input v-model="form.kode" type="text" class="input" placeholder="Mis. PLT-001" required />
           </div>
           <div class="form-group">
-            <div style="display: flex; align-items: center; justify-content: space-between">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px">
               <label class="form-label">Ukuran <span class="req">*</span></label>
-              <RouterLink
-                to="/pengaturan"
+              <button
+                type="button"
                 class="text-xs text-brand font-bold"
-                style="display: inline-flex; align-items: center; gap: 4px"
-                @click="modalOpen = false"
+                style="background: none; border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; padding: 0"
+                @click="addingSize = !addingSize"
               >
-                <Settings :size="12" />
-                Kelola Ukuran
-              </RouterLink>
+                <Plus :size="12" />
+                {{ addingSize ? 'Tutup' : 'Tambah Baru' }}
+              </button>
             </div>
-            <select v-model="form.ukuran" class="select" required>
+            <select v-model="form.ukuran" class="select" required @change="onSizeSelectChange">
               <option value="" disabled>-- Pilih ukuran --</option>
               <option v-for="sz in sizeOptions" :key="sz" :value="sz">{{ sz }}</option>
+              <option value="__ADD_NEW__">+ Tambah ukuran baru...</option>
             </select>
+            <div v-if="addingSize" class="inline-add-box">
+              <input
+                v-model="newInlineSize"
+                type="text"
+                class="input input-sm"
+                placeholder="Ketik ukuran baru (mis. 4mm)"
+                @keydown.enter.prevent="saveInlineOption('size')"
+              />
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                :disabled="savingQuickOption || !newInlineSize.trim()"
+                @click="saveInlineOption('size')"
+              >
+                Simpan
+              </button>
+            </div>
           </div>
         </div>
 
         <div class="form-hint" style="margin-bottom: 18px">
           <Info :size="13" />
-          Kombinasi kode dan ukuran harus unik.
+          Kombinasi kode dan ukuran harus unik. Ukuran/satuan baru yang ditambahkan langsung tersimpan ke Pengaturan.
         </div>
 
         <!-- Harga & Stok (Satuan mengikuti Pengaturan) -->
@@ -546,27 +800,45 @@ onMounted(loadData)
 
         <div :class="editingId ? 'form-grid' : 'form-grid-3'">
           <div class="form-group">
-            <div style="display: flex; align-items: center; justify-content: space-between">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px">
               <label class="form-label">Satuan <span class="req">*</span></label>
-              <RouterLink
-                to="/pengaturan"
+              <button
+                type="button"
                 class="text-xs text-brand font-bold"
-                style="display: inline-flex; align-items: center; gap: 4px"
-                @click="modalOpen = false"
+                style="background: none; border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; padding: 0"
+                @click="addingUnit = !addingUnit"
               >
-                <Settings :size="12" />
-                Atur
-              </RouterLink>
+                <Plus :size="12" />
+                {{ addingUnit ? 'Tutup' : 'Tambah Baru' }}
+              </button>
             </div>
-            <select v-model="form.satuan" class="select" required>
+            <select v-model="form.satuan" class="select" required @change="onUnitSelectChange">
               <option v-for="u in unitOptions" :key="u" :value="u">{{ u }}</option>
+              <option value="__ADD_NEW__">+ Tambah satuan baru...</option>
             </select>
+            <div v-if="addingUnit" class="inline-add-box">
+              <input
+                v-model="newInlineUnit"
+                type="text"
+                class="input input-sm"
+                placeholder="Mis. pc, roll, ikat"
+                @keydown.enter.prevent="saveInlineOption('unit')"
+              />
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                :disabled="savingQuickOption || !newInlineUnit.trim()"
+                @click="saveInlineOption('unit')"
+              >
+                Simpan
+              </button>
+            </div>
           </div>
 
           <div class="form-group">
             <label class="form-label">Harga Satuan <span class="req">*</span></label>
             <div class="input-addon-wrap">
-              <span class="input-addon left">Rp</span>
+              <span class="input-addon left">Rp.</span>
               <input v-model.number="form.harga" type="number" min="0" step="1" class="num" required />
               <span class="input-addon">/{{ activeUnit }}</span>
             </div>
@@ -629,6 +901,144 @@ onMounted(loadData)
           style="max-width: 100%; max-height: 60vh; border-radius: 14px; object-fit: contain; border: 1px solid var(--border)"
         />
       </div>
+    </ModalDialog>
+
+    <!-- Modal Filter Unduh Laporan PDF (Nama Barang + Rentang Tanggal + Stok Saat Ini) -->
+    <ModalDialog
+      :open="pdfModalOpen"
+      title="Unduh Laporan Stok & Mutasi Barang"
+      subtitle="Filter berdasarkan Nama Barang dan Rentang Tanggal — menarik Barang Masuk, Barang Keluar, serta Stok Saat Ini"
+      size="lg"
+      :icon="FileDown"
+      accent="emerald"
+      @close="pdfModalOpen = false"
+    >
+      <div v-if="pdfLoading" class="empty-state">Menyiapkan data mutasi barang masuk &amp; keluar...</div>
+      <template v-else>
+        <!-- Filter Nama Barang -->
+        <div class="section-card order-theme">
+          <div class="section-card-head">
+            <h4 class="section-card-title">
+              <Filter :size="15" />
+              1. Filter Nama Barang
+            </h4>
+            <button
+              v-if="pdfFilter.selectedNames.length > 0"
+              type="button"
+              class="btn btn-ghost btn-sm"
+              @click="pdfFilter.selectedNames = []"
+            >
+              Reset (Semua Barang)
+            </button>
+          </div>
+          <div class="section-card-body">
+            <div class="chip-list" style="margin-top: 0">
+              <button
+                type="button"
+                class="btn btn-sm"
+                :class="pdfFilter.selectedNames.length === 0 ? 'btn-primary' : 'btn-secondary'"
+                @click="pdfFilter.selectedNames = []"
+              >
+                Semua Nama Barang ({{ uniqueItemNames.length }})
+              </button>
+              <button
+                v-for="nm in uniqueItemNames"
+                :key="nm"
+                type="button"
+                class="btn btn-sm"
+                :class="pdfFilter.selectedNames.includes(nm) ? 'btn-primary' : 'btn-secondary'"
+                @click="togglePdfName(nm)"
+              >
+                {{ nm }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Filter Rentang Tanggal -->
+        <div class="section-card recipe-theme">
+          <div class="section-card-head">
+            <h4 class="section-card-title">
+              <Calendar :size="15" />
+              2. Rentang Tanggal Barang Masuk &amp; Keluar
+            </h4>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap">
+              <button type="button" class="btn btn-secondary btn-sm" @click="setPdfDatePreset('today')">Hari Ini</button>
+              <button type="button" class="btn btn-secondary btn-sm" @click="setPdfDatePreset('7d')">7 Hari</button>
+              <button type="button" class="btn btn-secondary btn-sm" @click="setPdfDatePreset('month')">Bulan Ini</button>
+              <button type="button" class="btn btn-secondary btn-sm" @click="setPdfDatePreset('all')">Semua Tanggal</button>
+            </div>
+          </div>
+          <div class="section-card-body">
+            <div class="form-grid">
+              <div class="form-group">
+                <label class="form-label">Dari Tanggal</label>
+                <input v-model="pdfFilter.dateFrom" type="date" class="input" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Sampai Tanggal</label>
+                <input v-model="pdfFilter.dateTo" type="date" class="input" />
+              </div>
+            </div>
+            <label
+              style="
+                display: inline-flex;
+                align-items: center;
+                gap: 8px;
+                margin-top: 12px;
+                font-size: 13px;
+                font-weight: 600;
+                cursor: pointer;
+              "
+            >
+              <input v-model="pdfFilter.includeDetails" type="checkbox" />
+              Sertakan tabel rincian transaksi Barang Masuk &amp; Barang Keluar pada periode terpilih
+            </label>
+          </div>
+        </div>
+
+        <!-- Live Preview Summary -->
+        <div class="summary-strip" style="background: #ffffff">
+          <div>
+            <div class="summary-cell-label">Barang Terpilih</div>
+            <div class="summary-cell-val">{{ pdfMatchedItems.length }}</div>
+          </div>
+          <div>
+            <div class="summary-cell-label">Masuk (Periode)</div>
+            <div class="summary-cell-val text-success" style="font-size: 15px">+{{ pdfMasukSummary }}</div>
+          </div>
+          <div>
+            <div class="summary-cell-label">Keluar (Periode)</div>
+            <div class="summary-cell-val text-danger" style="font-size: 15px">-{{ pdfKeluarSummary }}</div>
+          </div>
+          <div>
+            <div class="summary-cell-label">Stok Sampai Saat Ini</div>
+            <div class="summary-cell-val text-brand" style="font-size: 15px">{{ pdfStokNowSummary }}</div>
+          </div>
+        </div>
+      </template>
+
+      <template #footer>
+        <button type="button" class="btn btn-secondary" @click="pdfModalOpen = false">Tutup</button>
+        <button
+          type="button"
+          class="btn btn-outline-brand"
+          :disabled="pdfLoading || pdfMatchedItems.length === 0"
+          @click="handleDownloadCsv"
+        >
+          <FileSpreadsheet :size="15" />
+          Unduh Excel (CSV)
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          :disabled="pdfLoading || pdfMatchedItems.length === 0"
+          @click="handleDownloadPdf"
+        >
+          <FileDown :size="16" />
+          Unduh Laporan PDF
+        </button>
+      </template>
     </ModalDialog>
 
     <!-- Custom Delete Confirmation Modal -->

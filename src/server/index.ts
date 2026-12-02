@@ -59,9 +59,21 @@ async function requireAuth(
     if (!decoded || !decoded.sub) {
       return c.json({ error: 'Token sesi tidak valid.' }, 401)
     }
+    const store = createStore(c.env)
+    const dbUser = await store.findUserById(decoded.sub)
+    if (!dbUser) {
+      deleteCookie(c, AUTH_COOKIE_NAME, { path: '/' })
+      return c.json({ error: 'Akun tidak ditemukan. Silakan login kembali.' }, 401)
+    }
+    if (dbUser.is_active === false) {
+      deleteCookie(c, AUTH_COOKIE_NAME, { path: '/' })
+      return c.json({ error: 'Akun Anda telah dinonaktifkan oleh Master (Atasan).' }, 403)
+    }
     c.set('user', {
-      ...decoded,
-      role: normalizeRole(decoded.role),
+      sub: dbUser.id,
+      email: dbUser.email,
+      name: dbUser.name,
+      role: normalizeRole(dbUser.role),
     })
   } catch {
     deleteCookie(c, AUTH_COOKIE_NAME, { path: '/' })
@@ -126,6 +138,10 @@ app.post('/api/auth/login', async (c) => {
     throw new AppError('Email atau kata sandi salah.', 401)
   }
 
+  if (user.is_active === false) {
+    throw new AppError('Akun Anda sedang dinonaktifkan oleh Master (Atasan). Hubungi Master untuk mengaktifkan kembali.', 403)
+  }
+
   const role = normalizeRole(user.role)
   await issueAuthCookie(c, {
     sub: user.id,
@@ -140,6 +156,7 @@ app.post('/api/auth/login', async (c) => {
       email: user.email,
       name: user.name,
       role,
+      is_active: true,
       created_at: user.created_at,
     },
     storage_mode: store.mode,
@@ -160,7 +177,7 @@ app.get('/api/auth/me', async (c) => {
   try {
     const decoded = (await verify(token, getJwtSecret(c), 'HS256')) as unknown as AuthUser
     const user = await store.findUserById(decoded.sub)
-    if (!user) {
+    if (!user || user.is_active === false) {
       deleteCookie(c, AUTH_COOKIE_NAME, { path: '/' })
       return c.json({ user: null, storage_mode: store.mode })
     }
@@ -411,10 +428,12 @@ app.put('/api/recipes/:id', async (c) => {
   return c.json({ recipe })
 })
 
-app.post('/api/recipes/:id/cancel', requireMaster, async (c) => {
+// Master & Admin bisa batalkan/tolak resep yang masih pending (tercatat di audit log)
+app.post('/api/recipes/:id/cancel', async (c) => {
   const store = createStore(c.env)
   const actor = actorFromAuth(c.get('user'))
-  const recipe = await store.cancelRecipe(c.req.param('id') || '', actor)
+  const body = await c.req.json<{ reason?: string }>().catch(() => ({ reason: '' }))
+  const recipe = await store.cancelRecipe(c.req.param('id') || '', actor, body.reason)
   return c.json({ recipe })
 })
 

@@ -1,6 +1,6 @@
 export function formatRupiah(amount: number): string {
   const n = Number.isFinite(amount) ? Math.round(amount) : 0
-  return `Rp${n.toLocaleString('id-ID')}`
+  return `Rp. ${n.toLocaleString('id-ID')}`
 }
 
 export function formatDateID(isoDate: string): string {

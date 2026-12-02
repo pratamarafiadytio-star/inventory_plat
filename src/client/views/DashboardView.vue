@@ -15,9 +15,11 @@ import {
 import type { DashboardSummary } from '@shared/types'
 import { api } from '@/lib/api'
 import { formatDateShortID, formatRupiah, formatTimeID } from '@/lib/format'
+import { useAuth } from '@/composables/useAuth'
 import { useToast } from '@/composables/useToast'
 
 const router = useRouter()
+const { isMaster } = useAuth()
 const toast = useToast()
 
 const loading = ref(true)
@@ -106,14 +108,26 @@ onMounted(loadDashboard)
         <div class="text-muted text-sm">Pantau stok gudang, resep atasan, pesanan pelanggan, dan riwayat pergerakan barang</div>
       </div>
       <div class="toolbar-group">
-        <button type="button" class="btn btn-secondary" @click="router.push('/barang-masuk')">
-          <Plus :size="16" />
-          Catat Barang Masuk
-        </button>
-        <button type="button" class="btn btn-primary" @click="router.push('/pesanan')">
-          <ShoppingBag :size="16" />
-          Buat Pesanan / PO
-        </button>
+        <template v-if="isMaster">
+          <button type="button" class="btn btn-secondary" @click="router.push('/laporan')">
+            <FileSpreadsheet :size="16" />
+            Unduh Laporan
+          </button>
+          <button type="button" class="btn btn-primary" @click="router.push('/resep-atasan')">
+            <Plus :size="16" />
+            Kelola Resep Atasan
+          </button>
+        </template>
+        <template v-else>
+          <button type="button" class="btn btn-secondary" @click="router.push('/barang-masuk')">
+            <Plus :size="16" />
+            Catat Barang Masuk
+          </button>
+          <button type="button" class="btn btn-primary" @click="router.push('/pesanan')">
+            <ShoppingBag :size="16" />
+            Buat Pesanan / PO
+          </button>
+        </template>
       </div>
     </div>
 
@@ -157,16 +171,16 @@ onMounted(loadDashboard)
       </div>
       <div class="toolbar-group">
         <button
-          v-if="(summary.edited_recipes_count || 0) > 0"
+          v-if="(summary.edited_recipes_count || 0) > 0 || isMaster"
           type="button"
           class="btn btn-amber btn-sm"
           @click="router.push('/resep-atasan')"
         >
           <FileSpreadsheet :size="14" />
-          Cek Perubahan Resep
+          {{ (summary.edited_recipes_count || 0) > 0 ? 'Cek Perubahan Resep' : 'Buka Resep Atasan' }}
         </button>
         <button
-          v-if="summary.pending_recipe_in_count > 0"
+          v-if="!isMaster && summary.pending_recipe_in_count > 0"
           type="button"
           class="btn btn-secondary btn-sm"
           @click="router.push('/barang-masuk')"
@@ -175,7 +189,7 @@ onMounted(loadDashboard)
           Proses Masuk
         </button>
         <button
-          v-if="summary.pending_recipe_out_count > 0"
+          v-if="!isMaster && summary.pending_recipe_out_count > 0"
           type="button"
           class="btn btn-secondary btn-sm"
           @click="router.push('/barang-keluar')"
@@ -268,7 +282,7 @@ onMounted(loadDashboard)
                 <h2 class="card-title">Pesanan terbaru</h2>
                 <p class="card-subtitle">Status pembayaran gabungan setiap PO</p>
               </div>
-              <RouterLink to="/pesanan" class="btn btn-ghost btn-sm">Buka PO</RouterLink>
+              <RouterLink v-if="!isMaster" to="/pesanan" class="btn btn-ghost btn-sm">Buka PO</RouterLink>
             </div>
             <div class="table-wrap">
               <table v-if="summary.recent_pos.length > 0" class="table">
@@ -380,10 +394,11 @@ onMounted(loadDashboard)
             <h2 class="card-title">Riwayat barang</h2>
             <p class="card-subtitle">Gabungan pergerakan barang masuk dan keluar terbaru</p>
           </div>
-          <div class="toolbar-group">
+          <div v-if="!isMaster" class="toolbar-group">
             <RouterLink to="/barang-masuk" class="btn btn-ghost btn-sm">Barang Masuk</RouterLink>
             <RouterLink to="/barang-keluar" class="btn btn-ghost btn-sm">Barang Keluar</RouterLink>
           </div>
+          <RouterLink v-else to="/laporan" class="btn btn-ghost btn-sm">Lihat Laporan</RouterLink>
         </div>
         <div class="table-wrap">
           <table v-if="unifiedMovements.length > 0" class="table">

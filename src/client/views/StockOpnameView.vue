@@ -6,6 +6,7 @@ import {
   ClipboardCheck,
   FileDown,
   History,
+  Image as ImageIcon,
   Save,
   Search,
   TrendingDown,
@@ -36,8 +37,51 @@ const confirmOpen = ref(false)
 const opnameDate = ref(todayISO())
 const inputSearch = ref('')
 const historySearch = ref('')
+const historyDateFrom = ref('')
+const historyDateTo = ref('')
 const archiveFilter = ref<'all' | 'surplus' | 'kurang'>('all')
 const drafts = reactive<Record<string, OpnameDraftRow>>({})
+
+function inDateRange(dateStr: string): boolean {
+  const d = (dateStr || '').slice(0, 10)
+  if (!d) return false
+  if (historyDateFrom.value && d < historyDateFrom.value) return false
+  if (historyDateTo.value && d > historyDateTo.value) return false
+  return true
+}
+
+const historyPeriodLabel = computed(() => {
+  if (historyDateFrom.value && historyDateTo.value) {
+    return `${formatDateID(historyDateFrom.value)} s/d ${formatDateID(historyDateTo.value)}`
+  }
+  if (historyDateFrom.value) return `Mulai ${formatDateID(historyDateFrom.value)}`
+  if (historyDateTo.value) return `Sampai ${formatDateID(historyDateTo.value)}`
+  return 'Semua Tanggal'
+})
+
+function setHistoryPreset(preset: 'today' | '7d' | 'month' | 'all') {
+  const today = todayISO()
+  if (preset === 'all') {
+    historyDateFrom.value = ''
+    historyDateTo.value = ''
+    return
+  }
+  if (preset === 'today') {
+    historyDateFrom.value = today
+    historyDateTo.value = today
+    return
+  }
+  if (preset === '7d') {
+    const d = new Date()
+    d.setDate(d.getDate() - 6)
+    historyDateFrom.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    historyDateTo.value = today
+    return
+  }
+  const now = new Date()
+  historyDateFrom.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`
+  historyDateTo.value = today
+}
 
 const filteredInputItems = computed(() => {
   const q = inputSearch.value.trim().toLowerCase()
@@ -67,10 +111,11 @@ const diffSummary = computed(() => {
   return { total: items.value.length, changed, surplus, kurang, withNotes }
 })
 
-// Arsip Barang Surplus / Kurang (atau yang memiliki catatan)
+// Arsip Barang Surplus / Kurang (atau yang memiliki catatan) + filter rentang tanggal
 const archiveRecords = computed(() => {
   const q = historySearch.value.trim().toLowerCase()
   return records.value.filter((r) => {
+    if (!inDateRange(r.tanggal)) return false
     const isArchived = r.selisih !== 0 || Boolean(r.catatan.trim())
     if (!isArchived) return false
     if (archiveFilter.value === 'surplus' && r.selisih <= 0) return false
@@ -88,16 +133,18 @@ const archiveRecords = computed(() => {
 
 const filteredAllRecords = computed(() => {
   const q = historySearch.value.trim().toLowerCase()
-  if (!q) return records.value
-  return records.value.filter(
-    (r) =>
+  return records.value.filter((r) => {
+    if (!inDateRange(r.tanggal)) return false
+    if (!q) return true
+    return (
       r.nama_barang.toLowerCase().includes(q) ||
       r.kode_barang.toLowerCase().includes(q) ||
       r.ukuran.toLowerCase().includes(q) ||
       (r.batch_code || '').toLowerCase().includes(q) ||
       (r.created_by_name || '').toLowerCase().includes(q) ||
-      r.catatan.toLowerCase().includes(q),
-  )
+      r.catatan.toLowerCase().includes(q)
+    )
+  })
 })
 
 function rowDiff(item: Item): number {
@@ -259,8 +306,16 @@ onMounted(loadData)
               >
                 <td><code>{{ item.kode }}</code></td>
                 <td>
-                  <div class="font-bold">{{ item.nama }} ({{ item.ukuran }})</div>
-                  <div class="text-xs text-muted">Satuan: {{ item.satuan }}</div>
+                  <div class="item-cell">
+                    <div class="item-thumb" style="width: 38px; height: 38px">
+                      <img v-if="item.foto" :src="item.foto" :alt="item.nama" />
+                      <ImageIcon v-else :size="16" />
+                    </div>
+                    <div>
+                      <div class="font-bold">{{ item.nama }} ({{ item.ukuran }})</div>
+                      <div class="text-xs text-muted">Satuan: {{ item.satuan }}</div>
+                    </div>
+                  </div>
                 </td>
                 <td class="text-right num font-bold">{{ item.stok }} {{ item.satuan }}</td>
                 <td>
@@ -314,23 +369,28 @@ onMounted(loadData)
       <div class="card-header">
         <div>
           <h2 class="card-title">Arsip Barang Surplus &amp; Kurang (Hilang)</h2>
-          <p class="card-subtitle">Rekap seluruh barang yang memiliki selisih (+/-) atau catatan saat Stock Opname</p>
+          <p class="card-subtitle">Periode: <strong>{{ historyPeriodLabel }}</strong> • {{ archiveRecords.length }} baris arsip</p>
         </div>
         <div class="toolbar-group">
+          <input v-model="historyDateFrom" type="date" class="input input-sm" style="width: 145px" title="Dari Tanggal" />
+          <span class="text-xs text-muted">s/d</span>
+          <input v-model="historyDateTo" type="date" class="input input-sm" style="width: 145px" title="Sampai Tanggal" />
+          <button type="button" class="btn btn-ghost btn-sm" @click="setHistoryPreset('month')">Bulan Ini</button>
+          <button type="button" class="btn btn-ghost btn-sm" @click="setHistoryPreset('all')">Semua</button>
           <select v-model="archiveFilter" class="select select-sm" style="width: auto">
             <option value="all">Semua Selisih &amp; Catatan</option>
             <option value="surplus">Hanya Surplus (+)</option>
             <option value="kurang">Hanya Kurang / Hilang (-)</option>
           </select>
-          <div class="input-icon-wrap" style="width: 210px">
+          <div class="input-icon-wrap" style="width: 190px">
             <Search :size="15" class="input-icon-left" />
-            <input v-model="historySearch" type="text" class="input input-sm input-with-icon" placeholder="Cari barang / catatan..." />
+            <input v-model="historySearch" type="text" class="input input-sm input-with-icon" placeholder="Cari barang..." />
           </div>
           <button
             type="button"
-            class="btn btn-secondary btn-sm"
+            class="btn btn-primary btn-sm"
             :disabled="archiveRecords.length === 0"
-            @click="downloadStockOpnameReportPdf(archiveRecords, settings)"
+            @click="downloadStockOpnameReportPdf(archiveRecords, settings, historyPeriodLabel)"
           >
             <FileDown :size="15" />
             PDF Arsip
@@ -389,21 +449,27 @@ onMounted(loadData)
       <div class="card-header">
         <div>
           <h2 class="card-title">Seluruh Riwayat Stock Opname</h2>
-          <p class="card-subtitle">{{ filteredAllRecords.length }} baris opname tercatat</p>
+          <p class="card-subtitle">Periode: <strong>{{ historyPeriodLabel }}</strong> • {{ filteredAllRecords.length }} baris opname</p>
         </div>
         <div class="toolbar-group">
-          <div class="input-icon-wrap" style="width: 210px">
+          <input v-model="historyDateFrom" type="date" class="input input-sm" style="width: 145px" title="Dari Tanggal" />
+          <span class="text-xs text-muted">s/d</span>
+          <input v-model="historyDateTo" type="date" class="input input-sm" style="width: 145px" title="Sampai Tanggal" />
+          <button type="button" class="btn btn-ghost btn-sm" @click="setHistoryPreset('7d')">7 Hari</button>
+          <button type="button" class="btn btn-ghost btn-sm" @click="setHistoryPreset('month')">Bulan Ini</button>
+          <button type="button" class="btn btn-ghost btn-sm" @click="setHistoryPreset('all')">Semua</button>
+          <div class="input-icon-wrap" style="width: 190px">
             <Search :size="15" class="input-icon-left" />
             <input v-model="historySearch" type="text" class="input input-sm input-with-icon" placeholder="Cari..." />
           </div>
           <button
             type="button"
-            class="btn btn-secondary btn-sm"
+            class="btn btn-primary btn-sm"
             :disabled="filteredAllRecords.length === 0"
-            @click="downloadStockOpnameReportPdf(filteredAllRecords, settings)"
+            @click="downloadStockOpnameReportPdf(filteredAllRecords, settings, historyPeriodLabel)"
           >
             <FileDown :size="15" />
-            PDF
+            PDF SO
           </button>
         </div>
       </div>

@@ -9,6 +9,7 @@ import {
   Crown,
   Database,
   FileSpreadsheet,
+  FileText,
   History,
   LayoutDashboard,
   LogOut,
@@ -48,23 +49,33 @@ const navGroups = computed<Array<{ label: string; items: NavItem[] }>>(() => [
   },
   {
     label: 'Operasional Gudang',
-    items: [
-      {
-        to: '/resep-atasan',
-        label: isMaster.value ? 'Resep Atasan' : 'Daftar Resep',
-        icon: FileSpreadsheet,
-        badge: isMaster.value ? 'Master' : undefined,
-      },
-      { to: '/barang-masuk', label: 'Barang Masuk', icon: ArrowDownToLine },
-      { to: '/barang-keluar', label: 'Barang Keluar', icon: ArrowUpFromLine },
-      { to: '/pesanan', label: 'Pesanan / PO', icon: ShoppingBag },
-      { to: '/stock-opname', label: 'Stock Opname', icon: ClipboardCheck },
-    ],
+    items: isMaster.value
+      ? [
+          {
+            to: '/resep-atasan',
+            label: 'Resep Atasan',
+            icon: FileSpreadsheet,
+            badge: 'Master',
+          },
+          { to: '/stock-opname', label: 'Stock Opname', icon: ClipboardCheck },
+        ]
+      : [
+          {
+            to: '/resep-atasan',
+            label: 'Daftar Resep',
+            icon: FileSpreadsheet,
+          },
+          { to: '/barang-masuk', label: 'Barang Masuk', icon: ArrowDownToLine },
+          { to: '/barang-keluar', label: 'Barang Keluar', icon: ArrowUpFromLine },
+          { to: '/pesanan', label: 'Pesanan / PO', icon: ShoppingBag },
+          { to: '/stock-opname', label: 'Stock Opname', icon: ClipboardCheck },
+        ],
   },
   {
     label: 'Kontrol & Sistem',
     items: [
-      { to: '/riwayat', label: 'Riwayat Aktivitas', icon: History },
+      { to: '/laporan', label: 'Laporan', icon: FileText },
+      { to: '/riwayat-aktivitas', label: 'Riwayat Aktivitas', icon: History },
       { to: '/pengaturan', label: 'Pengaturan', icon: Settings },
     ],
   },
