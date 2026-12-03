@@ -95,6 +95,11 @@ async function loadDashboard() {
   }
 }
 
+const paymentProgressPct = computed(() => {
+  if (!summary.value || summary.value.total_po_amount <= 0) return 0
+  return Math.min(100, Math.round((summary.value.total_po_paid / summary.value.total_po_amount) * 100))
+})
+
 function statusBadge(status: string) {
   if (status === 'Lunas') return 'badge-success'
   if (status === 'Sebagian') return 'badge-warning'
@@ -105,43 +110,38 @@ onMounted(loadDashboard)
 </script>
 
 <template>
-  <div>
-    <div v-if="summary && summary.storage_mode === 'local-demo'" class="alert alert-info">
-      <div>
-        <strong>Mode Demo Lokal aktif.</strong> Isi <code>SUPABASE_URL</code> dan
-        <code>SUPABASE_SERVICE_ROLE_KEY</code> pada <code>.dev.vars</code> untuk persistensi PostgreSQL Supabase.
+  <div class="dashboard-page">
+    <div class="dash-top-banner">
+      <div class="dash-top-copy">
+        <div class="dash-top-eyebrow">Ringkasan Operasional Gudang</div>
+        <div class="dash-top-sub">
+          Pantau stok aktif, resep atasan, pesanan pelanggan, dan arus keluar-masuk barang secara real-time.
+        </div>
       </div>
-    </div>
-
-    <div class="toolbar">
-      <div>
-        <div class="text-muted text-sm">Pantau stok gudang, resep atasan, pesanan pelanggan, dan riwayat pergerakan barang</div>
-      </div>
-      <div class="toolbar-group">
+      <div class="dash-top-actions">
         <template v-if="isMaster">
           <button type="button" class="btn btn-secondary" @click="router.push('/laporan')">
             <FileSpreadsheet :size="16" />
-            Unduh Laporan
+            <span>Unduh Laporan</span>
           </button>
           <button type="button" class="btn btn-primary" @click="router.push('/resep-atasan')">
             <Plus :size="16" />
-            Kelola Resep Atasan
+            <span>Kelola Resep</span>
           </button>
         </template>
         <template v-else>
           <button type="button" class="btn btn-secondary" @click="router.push('/barang-masuk')">
             <Plus :size="16" />
-            Catat Barang Masuk
+            <span>Barang Masuk</span>
           </button>
           <button type="button" class="btn btn-primary" @click="router.push('/pesanan')">
             <ShoppingBag :size="16" />
-            Buat Pesanan / PO
+            <span>Buat PO</span>
           </button>
         </template>
       </div>
     </div>
 
-    <!-- Pending Recipe / Edited Recipe Alert Strip -->
     <div
       v-if="
         summary &&
@@ -213,10 +213,10 @@ onMounted(loadDashboard)
     <div v-if="loading" class="card card-body text-muted">Memuat ringkasan dashboard...</div>
 
     <template v-else-if="summary">
-      <!-- 4 KPI Strip (Image 4 Style) -->
+
       <div class="dash-kpi-strip">
-        <div class="dash-kpi-cell">
-          <div>
+        <div class="dash-kpi-cell accent-emerald">
+          <div class="kpi-body">
             <div class="kpi-label">Jenis barang</div>
             <div class="kpi-value">{{ summary.total_item_types }}</div>
             <div class="kpi-meta">Kombinasi kode &amp; ukuran</div>
@@ -224,8 +224,8 @@ onMounted(loadDashboard)
           <div class="kpi-icon brand"><Package :size="20" /></div>
         </div>
 
-        <div class="dash-kpi-cell">
-          <div>
+        <div class="dash-kpi-cell accent-sky">
+          <div class="kpi-body">
             <div class="kpi-label">Stok gudang</div>
             <div class="kpi-value">
               {{ summary.total_stock.toLocaleString('id-ID') }}<span class="kpi-unit">unit</span>
@@ -235,8 +235,8 @@ onMounted(loadDashboard)
           <div class="kpi-icon info"><Boxes :size="20" /></div>
         </div>
 
-        <div class="dash-kpi-cell">
-          <div>
+        <div class="dash-kpi-cell" :class="summary.low_stock_count > 0 ? 'accent-rose' : 'accent-emerald'">
+          <div class="kpi-body">
             <div class="kpi-label">Stok menipis</div>
             <div class="kpi-value" :class="{ 'text-danger': summary.low_stock_count > 0 }">
               {{ summary.low_stock_count }}
@@ -248,8 +248,8 @@ onMounted(loadDashboard)
           </div>
         </div>
 
-        <div class="dash-kpi-cell">
-          <div>
+        <div class="dash-kpi-cell accent-amber">
+          <div class="kpi-body">
             <div class="kpi-label">Pesanan / PO</div>
             <div class="kpi-value">{{ summary.total_po_count }}</div>
             <div class="kpi-meta">{{ summary.po_paid_count }} lunas &bull; {{ summary.po_unpaid_count + summary.po_partial_count }} berjalan</div>
@@ -258,13 +258,11 @@ onMounted(loadDashboard)
         </div>
       </div>
 
-      <!-- Grafik Arus Barang Masuk & Keluar -->
       <StockFlowChart :stock-in="allStockIn" :stock-out="allStockOut" style="margin-bottom: 18px" />
 
-      <!-- Main 2-Column Layout (Image 4 Style) -->
       <div class="dash-main-grid">
         <div class="dash-col-stack">
-          <!-- Low Stock Warm Peach Panel -->
+
           <section class="low-stock-panel">
             <div class="low-stock-panel-head">
               <h2 class="low-stock-title">
@@ -288,7 +286,6 @@ onMounted(loadDashboard)
             </div>
           </section>
 
-          <!-- Recent Orders -->
           <section class="card">
             <div class="card-header">
               <div>
@@ -338,9 +335,15 @@ onMounted(loadDashboard)
         </div>
 
         <div class="dash-col-stack">
-          <!-- Deep Forest Emerald Payment Hero Card -->
+
           <section class="payment-hero-card">
-            <h2 class="payment-hero-title">Ringkasan pembayaran</h2>
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px">
+              <h2 class="payment-hero-title" style="margin: 0">Ringkasan pembayaran</h2>
+              <span class="payment-pct-pill num">{{ paymentProgressPct }}% Lunas</span>
+            </div>
+            <div class="payment-hero-bar">
+              <div class="payment-hero-bar-fill" :style="{ width: `${paymentProgressPct}%` }" />
+            </div>
             <div class="payment-hero-row">
               <span class="payment-hero-label">Total nilai PO</span>
               <span class="payment-hero-val">{{ formatRupiah(summary.total_po_amount) }}</span>
@@ -355,7 +358,6 @@ onMounted(loadDashboard)
             </div>
           </section>
 
-          <!-- Quick Action Tiles -->
           <div class="quick-actions-grid">
             <RouterLink to="/stock-opname" class="quick-action-tile">
               <ClipboardCheck :size="19" class="text-brand" />
@@ -367,7 +369,6 @@ onMounted(loadDashboard)
             </RouterLink>
           </div>
 
-          <!-- Recent Audit Snapshot -->
           <section class="card">
             <div class="card-header">
               <div>
@@ -400,7 +401,6 @@ onMounted(loadDashboard)
         </div>
       </div>
 
-      <!-- Bottom Full-Width Unified Riwayat Barang Table (Image 4 Style) -->
       <section class="card">
         <div class="card-header">
           <div>

@@ -250,10 +250,17 @@ export const api = {
     list: (limit = 200) => request<{ logs: ActivityLogRecord[] }>(`/api/activities?limit=${limit}`),
   },
 
+  branding: {
+    get: () =>
+      request<{ store_name: string; store_logo: string; store_tagline: string }>('/api/public/branding'),
+  },
+
   settings: {
     get: () => request<{ settings: AppSettings }>('/api/settings'),
     update: (payload: {
       store_name: string
+      store_logo?: string
+      store_tagline?: string
       store_address: string
       store_phone: string
       low_stock_threshold: number

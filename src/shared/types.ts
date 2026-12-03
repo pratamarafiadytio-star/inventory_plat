@@ -20,9 +20,17 @@ export interface SizeCategoryGroup {
   sizes: string[]
 }
 
+export interface PublicBranding {
+  store_name: string
+  store_logo: string
+  store_tagline: string
+}
+
 export interface AppSettings {
   id: number
   store_name: string
+  store_logo?: string
+  store_tagline?: string
   store_address: string
   store_phone: string
   low_stock_threshold: number

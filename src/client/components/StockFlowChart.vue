@@ -64,7 +64,6 @@ const totalMasuk = computed(() => buckets.value.reduce((s, b) => s + b.masuk, 0)
 const totalKeluar = computed(() => buckets.value.reduce((s, b) => s + b.keluar, 0))
 const netFlow = computed(() => totalMasuk.value - totalKeluar.value)
 
-// SVG coordinate system
 const SVG_W = 760
 const SVG_H = 250
 const PAD = { top: 20, right: 18, bottom: 36, left: 46 }
@@ -216,7 +215,7 @@ const tooltipLeftPct = computed(() => {
     </div>
 
     <div class="card-body" style="padding-top: 14px">
-      <!-- Legend + Period KPIs -->
+
       <div class="chart-legend-bar">
         <div class="chart-legend-items">
           <span class="chart-legend-pill in">
@@ -242,7 +241,6 @@ const tooltipLeftPct = computed(() => {
         <span class="text-xs text-muted">Arahkan kursor ke grafik untuk detail harian</span>
       </div>
 
-      <!-- Interactive SVG Chart -->
       <div class="chart-stage" @mouseleave="hoveredIdx = null">
         <svg
           :viewBox="`0 0 ${SVG_W} ${SVG_H}`"
@@ -269,7 +267,6 @@ const tooltipLeftPct = computed(() => {
             </linearGradient>
           </defs>
 
-          <!-- Horizontal gridlines & Y ticks -->
           <g v-for="t in yTicks" :key="t.val">
             <line
               :x1="PAD.left"
@@ -290,7 +287,6 @@ const tooltipLeftPct = computed(() => {
             </text>
           </g>
 
-          <!-- Hover highlight band -->
           <rect
             v-if="hoveredIdx !== null"
             :x="PAD.left + hoveredIdx * slotW"
@@ -302,10 +298,9 @@ const tooltipLeftPct = computed(() => {
             rx="6"
           />
 
-          <!-- BAR MODE -->
           <g v-if="chartStyle === 'bar'">
             <g v-for="(b, i) in buckets" :key="b.iso">
-              <!-- Masuk bar -->
+
               <rect
                 v-if="b.masuk > 0"
                 :x="slotCenterX(i) - barWidth - 1.5"
@@ -317,7 +312,7 @@ const tooltipLeftPct = computed(() => {
                 :opacity="hoveredIdx === null || hoveredIdx === i ? 1 : 0.45"
                 class="chart-bar"
               />
-              <!-- Keluar bar -->
+
               <rect
                 v-if="b.keluar > 0"
                 :x="slotCenterX(i) + 1.5"
@@ -329,7 +324,7 @@ const tooltipLeftPct = computed(() => {
                 :opacity="hoveredIdx === null || hoveredIdx === i ? 1 : 0.45"
                 class="chart-bar"
               />
-              <!-- Tiny baseline tick when both 0 -->
+
               <rect
                 v-if="b.masuk === 0 && b.keluar === 0"
                 :x="slotCenterX(i) - 4"
@@ -342,7 +337,6 @@ const tooltipLeftPct = computed(() => {
             </g>
           </g>
 
-          <!-- AREA / LINE MODE -->
           <g v-else>
             <path :d="masukAreaPath" fill="url(#gradMasukArea)" />
             <path :d="keluarAreaPath" fill="url(#gradKeluarArea)" />
@@ -370,7 +364,6 @@ const tooltipLeftPct = computed(() => {
             </g>
           </g>
 
-          <!-- X Axis labels -->
           <g v-for="(b, i) in buckets" :key="`lbl-${b.iso}`">
             <text
               v-if="shouldShowXLabel(i)"
@@ -384,7 +377,6 @@ const tooltipLeftPct = computed(() => {
             </text>
           </g>
 
-          <!-- Invisible hit zones for smooth hover -->
           <rect
             v-for="(b, i) in buckets"
             :key="`hit-${b.iso}`"
@@ -395,10 +387,11 @@ const tooltipLeftPct = computed(() => {
             fill="transparent"
             style="cursor: pointer"
             @mouseenter="hoveredIdx = i"
+            @click="hoveredIdx = hoveredIdx === i ? null : i"
+            @touchstart.passive="hoveredIdx = i"
           />
         </svg>
 
-        <!-- Floating Tooltip -->
         <div
           v-if="hoveredBucket"
           class="chart-tooltip"

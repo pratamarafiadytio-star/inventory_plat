@@ -48,7 +48,6 @@ const historyDateTo = ref('')
 const archiveFilter = ref<'all' | 'surplus' | 'kurang'>('all')
 const drafts = reactive<Record<string, OpnameDraftRow>>({})
 
-// CRUD modals + Lightbox
 const detailRecord = ref<StockOpnameRecord | null>(null)
 const editTarget = ref<StockOpnameRecord | null>(null)
 const returnToDetail = ref(false)
@@ -209,7 +208,6 @@ const diffSummary = computed(() => {
   return { total: items.value.length, changed, surplus, kurang, withNotes }
 })
 
-// Arsip Barang Surplus / Kurang (atau yang memiliki catatan) + filter rentang tanggal
 const archiveRecords = computed(() => {
   const q = historySearch.value.trim().toLowerCase()
   return records.value.filter((r) => {
@@ -352,7 +350,6 @@ onMounted(loadData)
       </button>
     </div>
 
-    <!-- TAB 1: INPUT SO SEMUA BARANG SEKALIGUS -->
     <template v-if="activeTab === 'input'">
       <div class="card" style="margin-bottom: 18px">
         <div class="card-body" style="padding: 16px 20px">
@@ -505,7 +502,6 @@ onMounted(loadData)
       </section>
     </template>
 
-    <!-- TAB 2: ARSIP SURPLUS & KURANG -->
     <section v-else-if="activeTab === 'archive'" class="card table-scroll-card">
       <div class="card-header">
         <div>
@@ -637,7 +633,6 @@ onMounted(loadData)
       />
     </section>
 
-    <!-- TAB 3: SEMUA RIWAYAT SO -->
     <section v-else class="card table-scroll-card">
       <div class="card-header">
         <div>
@@ -765,7 +760,6 @@ onMounted(loadData)
       />
     </section>
 
-    <!-- Konfirmasi Simpan Batch SO -->
     <ConfirmModal
       :open="confirmOpen"
       title="Simpan Hasil Stock Opname"
@@ -777,7 +771,6 @@ onMounted(loadData)
       @close="confirmOpen = false"
     />
 
-    <!-- Detail Stock Opname Modal -->
     <ModalDialog
       :open="Boolean(detailRecord)"
       :title="detailRecord ? `Detail Stock Opname — ${detailRecord.batch_code || 'SO'}` : 'Detail Stock Opname'"
@@ -887,7 +880,6 @@ onMounted(loadData)
       </template>
     </ModalDialog>
 
-    <!-- Edit Stock Opname Modal -->
     <ModalDialog
       :open="Boolean(editTarget)"
       :title="editTarget ? `Edit Stock Opname — ${editTarget.nama_barang}` : 'Edit Stock Opname'"
@@ -949,7 +941,6 @@ onMounted(loadData)
       </template>
     </ModalDialog>
 
-    <!-- Konfirmasi Hapus Stock Opname -->
     <ConfirmModal
       :open="Boolean(deleteTarget)"
       title="Hapus Riwayat Stock Opname"
@@ -965,7 +956,6 @@ onMounted(loadData)
       @close="deleteTarget = null"
     />
 
-    <!-- Lightbox Foto Barang -->
     <PhotoLightbox
       :open="Boolean(lightbox)"
       :src="lightbox?.src || ''"

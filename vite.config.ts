@@ -22,7 +22,7 @@ const EXT_TO_MIME: Record<string, string> = {
 }
 
 const SAFE_MEDIA_KEY = /^[a-zA-Z0-9._-]+$/
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024 // 5 MB
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 
 function readRequestBody(req: IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -42,12 +42,6 @@ function readRequestBody(req: IncomingMessage): Promise<Buffer> {
   })
 }
 
-/**
- * Local dev media storage plugin:
- * Saat lokal (npm run dev), foto disimpan langsung di folder ./uploads/ (tanpa Cloudflare R2).
- * Saat deploy ke Cloudflare Workers/Pages, middleware ini tidak dipakai — semua /api/media/*
- * langsung ditangani oleh Hono Worker + Cloudflare R2 (binding MEDIA_BUCKET).
- */
 function localMediaStoragePlugin(): Plugin {
   const uploadsDir = fileURLToPath(new URL('./uploads', import.meta.url))
 
@@ -62,7 +56,7 @@ function localMediaStoragePlugin(): Plugin {
 
         if (pathname === '/api/media/upload' && req.method === 'POST') {
           try {
-            // Verifikasi sesi login ke worker lokal
+
             const authCheck = await fetch('http://127.0.0.1:8181/api/auth/me', {
               headers: { cookie: req.headers.cookie || '' },
             })
@@ -174,6 +168,29 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
-    emptyOutDir: true,
+    emptyOutDir: false,
+    target: 'es2022',
+    cssCodeSplit: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (id.includes('html2canvas')) {
+              return 'html2canvas'
+            }
+            if (id.includes('jspdf') || id.includes('dompurify')) {
+              return 'pdf-vendor'
+            }
+            if (id.includes('lucide-vue-next')) {
+              return 'icons'
+            }
+            if (id.includes('vue')) {
+              return 'vue-vendor'
+            }
+          }
+          return undefined
+        },
+      },
+    },
   },
 })

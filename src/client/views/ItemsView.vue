@@ -37,14 +37,12 @@ const search = ref('')
 const onlyLowStock = ref(false)
 const viewMode = ref<'table' | 'gallery'>('table')
 
-// Create/Edit Modal
 const modalOpen = ref(false)
 const editingId = ref<string | null>(null)
 const saving = ref(false)
 const uploadingPhoto = ref(false)
 const nameInputMode = ref<'select' | 'manual'>('manual')
 
-// Inline quick-add options (Req #12: tambah ukuran / satuan langsung tanpa ke Pengaturan!)
 const addingSize = ref(false)
 const newInlineSize = ref('')
 const addingUnit = ref(false)
@@ -61,11 +59,9 @@ const form = reactive({
   stok_awal: 0,
 })
 
-// Delete Confirm Modal
 const deleteTarget = ref<Item | null>(null)
 const deleting = ref(false)
 
-// Detail & Photo Lightbox Modal
 const detailItem = ref<Item | null>(null)
 const returnToDetailAfterEdit = ref(false)
 const previewItem = ref<Item | null>(null)
@@ -75,7 +71,6 @@ function hasValidPhoto(item: Item): boolean {
   return Boolean(item.foto) && !brokenImgIds[item.id]
 }
 
-// PDF Filter Modal (Filter Nama Barang + Rentang Tanggal + Stok Saat Ini)
 const pdfModalOpen = ref(false)
 const pdfLoading = ref(false)
 const allStockIn = ref<StockInRecord[]>([])
@@ -158,7 +153,6 @@ const estimatedStockValue = computed(
   () => Math.max(0, Number(form.harga) || 0) * Math.max(0, Number(form.stok_awal) || 0),
 )
 
-// Auto-ikutkan satuan barang jika nama barang sudah ada di daftar & satuannya terdaftar di Pengaturan
 watch(
   () => form.nama,
   (newName) => {
@@ -365,7 +359,7 @@ async function handleSave() {
       })
       toast.success(`Barang baru "${form.nama}" (${form.stok_awal} ${activeUnit.value}) berhasil ditambahkan.`)
     }
-    // Auto-simpan nama barang manual ke Master Nama Barang Pengaturan jika belum ada
+
     const cleanName = form.nama.trim()
     if (
       settings.value &&
@@ -413,7 +407,7 @@ async function confirmDelete() {
 async function openPdfModal() {
   pdfModalOpen.value = true
   pdfLoading.value = true
-  // Default rentang bulan ini
+
   const now = new Date()
   const y = now.getFullYear()
   const m = String(now.getMonth() + 1).padStart(2, '0')
@@ -552,7 +546,6 @@ onMounted(loadData)
       </div>
     </div>
 
-    <!-- Table View -->
     <div v-if="viewMode === 'table'" class="card table-scroll-card">
       <div class="table-wrap">
         <table v-if="!loading && filteredItems.length > 0" class="table">
@@ -648,7 +641,6 @@ onMounted(loadData)
       />
     </div>
 
-    <!-- Gallery Photo View (by Item Name) -->
     <div v-else class="gallery-scroll-wrap">
       <div v-if="loading" class="card card-body text-muted">Memuat katalog barang...</div>
       <div v-else-if="filteredItems.length === 0" class="card empty-state">Tidak ada barang ditemukan.</div>
@@ -721,7 +713,6 @@ onMounted(loadData)
       </template>
     </div>
 
-    <!-- Create / Edit Item Modal (Compact Photo Strip + Dynamic Units from Settings) -->
     <ModalDialog
       :open="modalOpen"
       :title="editingId ? 'Ubah Data Barang' : 'Tambah Barang Baru'"
@@ -739,7 +730,7 @@ onMounted(loadData)
       </template>
 
       <form id="item-form" @submit.prevent="handleSave">
-        <!-- Compact Horizontal Photo Upload Strip (No Giant Box, Upload Only) -->
+
         <div class="photo-upload-card">
           <div class="photo-upload-preview">
             <img v-if="form.foto" :src="form.foto" :alt="form.nama || 'Preview'" />
@@ -777,7 +768,6 @@ onMounted(loadData)
           </div>
         </div>
 
-        <!-- Identitas Barang -->
         <h4 class="modal-section-heading">Identitas Barang</h4>
 
         <div class="form-group">
@@ -872,7 +862,6 @@ onMounted(loadData)
           Kombinasi kode dan ukuran harus unik. Ukuran/satuan baru yang ditambahkan langsung tersimpan ke Pengaturan.
         </div>
 
-        <!-- Harga & Stok (Satuan mengikuti Pengaturan) -->
         <h4 class="modal-section-heading">Satuan, Harga &amp; Stok</h4>
 
         <div :class="editingId ? 'form-grid' : 'form-grid-3'">
@@ -930,7 +919,6 @@ onMounted(loadData)
           </div>
         </div>
 
-        <!-- Live Preview Satuan & Nilai -->
         <div class="unit-live-preview">
           <div>
             <strong>{{ form.nama || 'Barang Baru' }}</strong>
@@ -959,7 +947,6 @@ onMounted(loadData)
       </template>
     </ModalDialog>
 
-    <!-- Detail Barang Modal (Mata / Eye) -->
     <ModalDialog
       :open="Boolean(detailItem)"
       :title="detailItem ? `${detailItem.nama} (${detailItem.ukuran})` : 'Detail Barang'"
@@ -1042,7 +1029,6 @@ onMounted(loadData)
       </template>
     </ModalDialog>
 
-    <!-- Photo Lightbox -->
     <PhotoLightbox
       :open="Boolean(previewItem?.foto)"
       :src="previewItem?.foto || ''"
@@ -1051,7 +1037,6 @@ onMounted(loadData)
       @close="previewItem = null"
     />
 
-    <!-- Modal Filter Unduh Laporan PDF (Nama Barang + Rentang Tanggal + Stok Saat Ini) -->
     <ModalDialog
       :open="pdfModalOpen"
       title="Unduh Laporan Stok & Mutasi Barang"
@@ -1063,7 +1048,7 @@ onMounted(loadData)
     >
       <div v-if="pdfLoading" class="empty-state">Menyiapkan data mutasi barang masuk &amp; keluar...</div>
       <template v-else>
-        <!-- Filter Nama Barang -->
+
         <div class="section-card order-theme">
           <div class="section-card-head">
             <h4 class="section-card-title">
@@ -1103,7 +1088,6 @@ onMounted(loadData)
           </div>
         </div>
 
-        <!-- Filter Rentang Tanggal -->
         <div class="section-card recipe-theme">
           <div class="section-card-head">
             <h4 class="section-card-title">
@@ -1145,7 +1129,6 @@ onMounted(loadData)
           </div>
         </div>
 
-        <!-- Live Preview Summary -->
         <div class="summary-strip" style="background: #ffffff">
           <div>
             <div class="summary-cell-label">Barang Terpilih</div>
@@ -1189,7 +1172,6 @@ onMounted(loadData)
       </template>
     </ModalDialog>
 
-    <!-- Custom Delete Confirmation Modal -->
     <ConfirmModal
       :open="Boolean(deleteTarget)"
       title="Hapus Data Barang"

@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
+  Boxes,
+  Building2,
   CheckCircle2,
   Crown,
   Image as ImageIcon,
   Layers,
   Package,
   Plus,
+  RotateCcw,
   Ruler,
   Save,
   Scale,
@@ -24,6 +27,7 @@ import type { Item, UserProfile, UserRole } from '@shared/types'
 import { api } from '@/lib/api'
 import { formatDateTimeID, roleLabel } from '@/lib/format'
 import { useAuth } from '@/composables/useAuth'
+import { resizeLogoToDataUrl, useBranding } from '@/composables/useBranding'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
@@ -37,9 +41,11 @@ interface ItemDraft {
 }
 
 const { state: authState, isMaster } = useAuth()
+const { applyBranding } = useBranding()
 const toast = useToast()
 
-const activeTab = ref<'master-data' | 'items' | 'users'>('master-data')
+const activeTab = ref<'branding' | 'master-data' | 'items' | 'users'>('master-data')
+const logoProcessing = ref(false)
 const loading = ref(true)
 const items = ref<Item[]>([])
 const users = ref<UserProfile[]>([])
@@ -47,16 +53,16 @@ const drafts = reactive<Record<string, ItemDraft>>({})
 const brokenFotoIds = reactive<Record<string, boolean>>({})
 const lightbox = ref<{ src: string; title: string; subtitle: string } | null>(null)
 
-// Search filters
 const itemSearch = ref('')
 const sizeFilter = ref('')
 const nameFilter = ref('')
 const unitFilter = ref('')
 
-// Store & Master Data Form
 const storeSaving = ref(false)
 const storeForm = reactive({
   store_name: 'Stokruang',
+  store_logo: '',
+  store_tagline: 'Inventori & Pesanan',
   store_address: '',
   store_phone: '',
   low_stock_threshold: 5,
@@ -71,7 +77,6 @@ const newSizeInput = ref('')
 const newUnitInput = ref('')
 const newItemNameInput = ref('')
 
-// Create User Modal (Master Only)
 const userModalOpen = ref(false)
 const userSaving = ref(false)
 const userForm = reactive({
@@ -169,7 +174,9 @@ async function loadAll() {
       }
     }
     const s = setRes.settings
-    storeForm.store_name = s.store_name
+    storeForm.store_name = s.store_name || 'Stokruang'
+    storeForm.store_logo = s.store_logo || ''
+    storeForm.store_tagline = s.store_tagline || 'Inventori & Pesanan'
     storeForm.store_address = s.store_address
     storeForm.store_phone = s.store_phone
     storeForm.low_stock_threshold = s.low_stock_threshold
@@ -190,7 +197,6 @@ async function loadAll() {
   }
 }
 
-/* ---------- Master Data Lists (Ukuran, Satuan, Nama Barang) — Auto-Save! ---------- */
 async function addChip(target: 'size' | 'unit' | 'name') {
   const raw =
     target === 'size'
@@ -231,11 +237,34 @@ async function removeChip(target: 'size' | 'unit' | 'name', idx: number) {
   await saveStoreAndMasterSettings(`${label} "${removed}" dihapus & pengaturan tersimpan.`)
 }
 
+async function handleBrandLogoUpload(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  logoProcessing.value = true
+  try {
+    storeForm.store_logo = await resizeLogoToDataUrl(file, 256)
+    toast.info('Pratinjau logo siap. Klik "Simpan Profil Web" untuk menerapkan.')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal memproses file logo.')
+  } finally {
+    logoProcessing.value = false
+    input.value = ''
+  }
+}
+
+async function resetBrandLogo() {
+  storeForm.store_logo = ''
+  await saveStoreAndMasterSettings('Logo web dikembalikan ke ikon bawaan.')
+}
+
 async function saveStoreAndMasterSettings(message = 'Pengaturan berhasil disimpan.') {
   storeSaving.value = true
   try {
     const res = await api.settings.update({
       store_name: storeForm.store_name,
+      store_logo: storeForm.store_logo,
+      store_tagline: storeForm.store_tagline,
       store_address: storeForm.store_address,
       store_phone: storeForm.store_phone,
       low_stock_threshold: Number(storeForm.low_stock_threshold) || 0,
@@ -245,9 +274,17 @@ async function saveStoreAndMasterSettings(message = 'Pengaturan berhasil disimpa
       unit_options: storeForm.unit_options,
       item_name_options: storeForm.item_name_options,
     })
+    storeForm.store_name = res.settings.store_name
+    storeForm.store_logo = res.settings.store_logo || ''
+    storeForm.store_tagline = res.settings.store_tagline || 'Inventori & Pesanan'
     storeForm.size_options = [...res.settings.size_options]
     storeForm.unit_options = [...res.settings.unit_options]
     storeForm.item_name_options = [...res.settings.item_name_options]
+    applyBranding({
+      store_name: res.settings.store_name,
+      store_logo: res.settings.store_logo || '',
+      store_tagline: res.settings.store_tagline || 'Inventori & Pesanan',
+    })
     toast.success(message)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.')
@@ -256,7 +293,6 @@ async function saveStoreAndMasterSettings(message = 'Pengaturan berhasil disimpa
   }
 }
 
-/* ---------- Quick Photo Upload (No URL!) & Price ---------- */
 async function handlePhotoUpload(itemId: string, ev: Event) {
   const input = ev.target as HTMLInputElement
   const file = input.files?.[0]
@@ -294,7 +330,6 @@ async function saveItemPricePhoto(item: Item) {
   }
 }
 
-/* ---------- User Management (Master Only) ---------- */
 function openCreateUser() {
   userForm.name = ''
   userForm.email = ''
@@ -364,8 +399,8 @@ onMounted(loadAll)
 </script>
 
 <template>
-  <div :class="{ 'desktop-table-page': activeTab !== 'master-data' }">
-    <div class="tabs">
+  <div :class="{ 'desktop-table-page': activeTab === 'items' || activeTab === 'users' }">
+    <div class="tabs settings-tabs-scroll">
       <button
         type="button"
         class="tab-btn"
@@ -377,7 +412,18 @@ onMounted(loadAll)
       </button>
       <button type="button" class="tab-btn" :class="{ active: activeTab === 'items' }" @click="activeTab = 'items'">
         <Tag :size="15" />
-        Harga &amp; Upload Foto Barang ({{ items.length }})
+        Harga &amp; Foto Barang ({{ items.length }})
+      </button>
+      <button
+        v-if="isMaster"
+        type="button"
+        class="tab-btn"
+        :class="{ active: activeTab === 'branding' }"
+        @click="activeTab = 'branding'"
+      >
+        <Building2 :size="15" />
+        Profil &amp; Logo Web
+        <span class="nav-pill-tag" style="margin-left: 2px">Master</span>
       </button>
       <button type="button" class="tab-btn" :class="{ active: activeTab === 'users' }" @click="activeTab = 'users'">
         <Users :size="15" />
@@ -388,7 +434,156 @@ onMounted(loadAll)
 
     <div v-if="loading" class="card card-body text-muted">Memuat pengaturan...</div>
 
-    <!-- TAB 1: MASTER DATA (NEAT STRUCTURED LISTS) -->
+    <section v-else-if="activeTab === 'branding' && isMaster" class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title" style="display: flex; align-items: center; gap: 8px">
+            <Crown :size="18" style="color: #d97706" />
+            Profil &amp; Logo Perusahaan (Tampilan Web)
+          </h2>
+          <p class="card-subtitle">
+            Mengganti logo &amp; nama profil web pada Sidebar, Halaman Login, Tab Browser, dan Kop PDF. Layar loading &amp; footer tetap menggunakan logo DaySheet.id.
+          </p>
+        </div>
+      </div>
+
+      <div class="card-body">
+        <div class="branding-settings-grid">
+          <form
+            class="branding-form-col"
+            @submit.prevent="saveStoreAndMasterSettings('Profil & logo perusahaan berhasil diperbarui!')"
+          >
+            <div class="branding-upload-box">
+              <div class="branding-logo-preview" :class="{ 'has-img': Boolean(storeForm.store_logo) }">
+                <img v-if="storeForm.store_logo" :src="storeForm.store_logo" :alt="storeForm.store_name" />
+                <Boxes v-else :size="30" />
+              </div>
+              <div style="flex: 1; min-width: 0">
+                <div class="font-bold" style="font-size: 14px; margin-bottom: 4px">Logo Perusahaan / Toko</div>
+                <p class="text-xs text-muted" style="margin: 0 0 10px; line-height: 1.45">
+                  Gunakan PNG transparan, JPG, atau WebP (rasio persegi disarankan, maks. 5 MB).
+                </p>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap">
+                  <label class="btn btn-primary btn-sm" style="cursor: pointer">
+                    <Upload :size="14" />
+                    {{ logoProcessing ? 'Memproses...' : storeForm.store_logo ? 'Ganti Logo' : 'Unggah Logo' }}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                      style="display: none"
+                      @change="handleBrandLogoUpload"
+                    />
+                  </label>
+                  <button
+                    v-if="storeForm.store_logo"
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    :disabled="storeSaving"
+                    @click="resetBrandLogo"
+                  >
+                    <RotateCcw :size="14" />
+                    Reset Default
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="form-grid" style="margin-top: 16px">
+              <div class="form-group">
+                <label class="form-label">Nama Profil Web / Perusahaan <span class="req">*</span></label>
+                <input
+                  v-model="storeForm.store_name"
+                  type="text"
+                  class="input"
+                  placeholder="Mis. Stokruang / PT Maju Jaya"
+                  required
+                />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Subjudul / Tagline Sidebar</label>
+                <input
+                  v-model="storeForm.store_tagline"
+                  type="text"
+                  class="input"
+                  placeholder="Mis. Inventori & Pesanan"
+                />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Nomor Telepon (Kop PDF)</label>
+                <input v-model="storeForm.store_phone" type="text" class="input" placeholder="0812-xxxx-xxxx" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Batas Peringatan Stok Menipis</label>
+                <input v-model.number="storeForm.low_stock_threshold" type="number" min="0" step="1" class="input num" />
+              </div>
+              <div class="form-group full">
+                <label class="form-label">Alamat Perusahaan / Gudang (Kop Invoice &amp; Laporan PDF)</label>
+                <input v-model="storeForm.store_address" type="text" class="input" placeholder="Alamat lengkap perusahaan / gudang" />
+              </div>
+            </div>
+
+            <div style="display: flex; justify-content: flex-end; margin-top: 6px">
+              <button type="submit" class="btn btn-primary" :disabled="storeSaving">
+                <Save :size="16" />
+                {{ storeSaving ? 'Menyimpan...' : 'Simpan Profil Web' }}
+              </button>
+            </div>
+          </form>
+
+          <div class="branding-preview-col">
+            <div class="text-xs font-bold text-muted" style="text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 10px">
+              Pratinjau Tampilan Langsung
+            </div>
+
+            <div class="branding-mock-card">
+              <div class="text-xs text-muted" style="margin-bottom: 8px">Header Sidebar Aplikasi</div>
+              <div class="branding-mock-sidebar">
+                <div class="brand-mark" :class="{ 'has-custom-logo': Boolean(storeForm.store_logo) }">
+                  <img v-if="storeForm.store_logo" :src="storeForm.store_logo" alt="Preview" class="brand-mark-img" />
+                  <Boxes v-else :size="20" />
+                </div>
+                <div class="brand-text">
+                  <span class="brand-name">{{ storeForm.store_name || 'Stokruang' }}</span>
+                  <span class="brand-sub">{{ storeForm.store_tagline || 'Inventori & Pesanan' }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="branding-mock-card" style="margin-top: 12px">
+              <div class="text-xs text-muted" style="margin-bottom: 10px">Kartu Login &amp; Identitas Sistem</div>
+              <div style="text-align: center; padding: 10px 8px">
+                <div
+                  class="login-app-emblem"
+                  :class="{ 'has-custom': Boolean(storeForm.store_logo) }"
+                  style="margin: 0 auto 8px; width: 52px; height: 52px"
+                >
+                  <img v-if="storeForm.store_logo" :src="storeForm.store_logo" alt="Preview" />
+                  <Boxes v-else :size="24" />
+                </div>
+                <div class="font-bold" style="font-size: 17px">{{ storeForm.store_name || 'Stokruang' }}</div>
+                <div class="text-xs text-muted">Masuk ke akun Anda</div>
+              </div>
+              <div
+                style="
+                  margin-top: 10px;
+                  padding-top: 10px;
+                  border-top: 1px dashed #dce4df;
+                  display: flex;
+                  align-items: center;
+                  justify-content: space-between;
+                  font-size: 11px;
+                  color: var(--text-muted);
+                "
+              >
+                <span>Loading &amp; Footer tetap:</span>
+                <img src="/daysheet-logo.png" alt="DaySheet.id" style="height: 16px; width: auto" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <template v-else-if="activeTab === 'master-data'">
       <div class="settings-master-banner">
         <div style="display: flex; align-items: center; gap: 10px">
@@ -403,7 +598,7 @@ onMounted(loadAll)
       </div>
 
       <div class="grid-3">
-        <!-- 1. Daftar Ukuran -->
+
         <section class="card settings-list-card">
           <div class="card-header">
             <div style="display: flex; align-items: center; gap: 10px">
@@ -455,7 +650,6 @@ onMounted(loadAll)
           </div>
         </section>
 
-        <!-- 2. Daftar Master Nama Barang -->
         <section class="card settings-list-card">
           <div class="card-header">
             <div style="display: flex; align-items: center; gap: 10px">
@@ -507,7 +701,6 @@ onMounted(loadAll)
           </div>
         </section>
 
-        <!-- 3. Daftar Satuan -->
         <section class="card settings-list-card">
           <div class="card-header">
             <div style="display: flex; align-items: center; gap: 10px">
@@ -561,7 +754,6 @@ onMounted(loadAll)
       </div>
     </template>
 
-    <!-- TAB 2: HARGA & UPLOAD FOTO BARANG (NO URL INPUT!) -->
     <section v-else-if="activeTab === 'items'" class="card table-scroll-card">
       <div class="card-header">
         <div>
@@ -678,7 +870,6 @@ onMounted(loadAll)
       />
     </section>
 
-    <!-- TAB 3: MANAJEMEN AKUN (KHUSUS MASTER / ATASAN) -->
     <section v-else-if="activeTab === 'users'" class="card table-scroll-card">
       <div class="card-header">
         <div>
@@ -800,7 +991,6 @@ onMounted(loadAll)
       />
     </section>
 
-    <!-- Modal Buat Akun Baru (Master Only) -->
     <ModalDialog
       :open="userModalOpen"
       title="Buat Akun Pengguna Baru"
@@ -850,7 +1040,6 @@ onMounted(loadAll)
       </template>
     </ModalDialog>
 
-    <!-- Confirm Toggle User Active/Inactive -->
     <ConfirmModal
       :open="Boolean(toggleUserTarget)"
       :title="toggleUserTarget?.is_active === false ? 'Aktifkan Kembali Akun' : 'Nonaktifkan Akun Pengguna'"
@@ -868,7 +1057,6 @@ onMounted(loadAll)
       @close="toggleUserTarget = null"
     />
 
-    <!-- Confirm Delete User -->
     <ConfirmModal
       :open="Boolean(deleteUserTarget)"
       title="Hapus Akun Pengguna"
@@ -884,7 +1072,6 @@ onMounted(loadAll)
       @close="deleteUserTarget = null"
     />
 
-    <!-- Lightbox Foto -->
     <PhotoLightbox
       :open="Boolean(lightbox)"
       :src="lightbox?.src || ''"

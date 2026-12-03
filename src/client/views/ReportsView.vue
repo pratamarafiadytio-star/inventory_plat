@@ -140,7 +140,6 @@ const periodLabel = computed(() => {
   return 'Semua Tanggal'
 })
 
-// Filtered datasets
 const filteredItems = computed(() => items.value.filter((it) => matchItemName(it.nama)))
 const filteredStockIn = computed(() =>
   stockIn.value.filter((r) => inRange(r.tanggal) && matchItemName(r.nama_barang)),
@@ -234,7 +233,6 @@ async function loadAll() {
   }
 }
 
-/* ---------- Download Handlers ---------- */
 function dlSelectedPdf() {
   const keys = checkedSectionKeys.value
   if (keys.length === 0) {
@@ -298,7 +296,7 @@ onMounted(loadAll)
 
 <template>
   <div>
-    <!-- Top Filter & Multi-Select Download Center -->
+
     <section class="card report-hero-card" style="margin-bottom: 20px">
       <div class="card-header report-hero-head">
         <div>
@@ -337,9 +335,9 @@ onMounted(loadAll)
       </div>
 
       <div class="card-body report-hero-body">
-        <!-- 2 Clean Tinted Filter Boxes -->
+
         <div class="report-filter-grid">
-          <!-- Box 1: Rentang Tanggal -->
+
           <div class="report-filter-box">
             <div class="report-filter-box-head">
               <span class="report-filter-label">
@@ -412,7 +410,6 @@ onMounted(loadAll)
             </div>
           </div>
 
-          <!-- Box 2: Filter Nama Barang -->
           <div class="report-filter-box">
             <div class="report-filter-box-head">
               <span class="report-filter-label">
@@ -458,7 +455,6 @@ onMounted(loadAll)
           </div>
         </div>
 
-        <!-- Clean Summary KPI Bar -->
         <div class="summary-strip report-summary-bar">
           <div>
             <div class="summary-cell-label">Periode Aktif</div>
@@ -482,7 +478,6 @@ onMounted(loadAll)
           </div>
         </div>
 
-        <!-- Checklist Control Strip -->
         <div class="report-checklist-bar">
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
             <span class="badge badge-success" style="font-size: 12px; padding: 4px 10px">
@@ -519,9 +514,8 @@ onMounted(loadAll)
 
     <div v-if="loading" class="card card-body text-muted">Menyiapkan seluruh data laporan sistem...</div>
 
-    <!-- Grid Kartu Laporan Per Modul (Dengan Ceklis Pilihan) -->
     <div v-else class="grid-2">
-      <!-- 1. Stok & Mutasi Barang -->
+
       <article class="card report-module-card" :class="{ selected: selectedSections.stock }">
         <div class="card-body" style="display: flex; flex-direction: column; gap: 12px; height: 100%">
           <div class="report-card-top" @click="toggleSection('stock')">
@@ -562,7 +556,6 @@ onMounted(loadAll)
         </div>
       </article>
 
-      <!-- 2. Barang Masuk -->
       <article class="card report-module-card" :class="{ selected: selectedSections.stock_in }">
         <div class="card-body" style="display: flex; flex-direction: column; gap: 12px; height: 100%">
           <div class="report-card-top" @click="toggleSection('stock_in')">
@@ -613,7 +606,6 @@ onMounted(loadAll)
         </div>
       </article>
 
-      <!-- 3. Barang Keluar -->
       <article class="card report-module-card" :class="{ selected: selectedSections.stock_out }">
         <div class="card-body" style="display: flex; flex-direction: column; gap: 12px; height: 100%">
           <div class="report-card-top" @click="toggleSection('stock_out')">
@@ -664,7 +656,6 @@ onMounted(loadAll)
         </div>
       </article>
 
-      <!-- 4. Pesanan / PO & Pembayaran -->
       <article class="card report-module-card" :class="{ selected: selectedSections.pos }">
         <div class="card-body" style="display: flex; flex-direction: column; gap: 12px; height: 100%">
           <div class="report-card-top" @click="toggleSection('pos')">
@@ -716,7 +707,6 @@ onMounted(loadAll)
         </div>
       </article>
 
-      <!-- 5. Stock Opname & Arsip Surplus/Kurang -->
       <article class="card report-module-card" :class="{ selected: selectedSections.opnames }">
         <div class="card-body" style="display: flex; flex-direction: column; gap: 12px; height: 100%">
           <div class="report-card-top" @click="toggleSection('opnames')">
@@ -768,7 +758,6 @@ onMounted(loadAll)
         </div>
       </article>
 
-      <!-- 6. Resep Atasan & Tracking Perubahan -->
       <article class="card report-module-card" :class="{ selected: selectedSections.recipes }">
         <div class="card-body" style="display: flex; flex-direction: column; gap: 12px; height: 100%">
           <div class="report-card-top" @click="toggleSection('recipes')">
@@ -819,7 +808,6 @@ onMounted(loadAll)
         </div>
       </article>
 
-      <!-- 7. Riwayat Aktivitas (Audit Log PIC & Jam) -->
       <article class="card report-module-card" :class="{ selected: selectedSections.activities }" style="grid-column: 1 / -1">
         <div class="card-body" style="display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap">
           <div class="report-card-top" style="flex: 1; min-width: 280px" @click="toggleSection('activities')">

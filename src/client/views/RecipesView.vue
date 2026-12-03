@@ -43,7 +43,6 @@ const typeFilter = ref<'all' | RecipeType>('all')
 const statusFilter = ref<'all' | 'pending' | 'processed' | 'cancelled'>('all')
 const onlyEdited = ref(false)
 
-// Create Recipe Modal (Master only)
 const createModalOpen = ref(false)
 const createSaving = ref(false)
 const createForm = reactive({
@@ -54,7 +53,6 @@ const createForm = reactive({
   lines: [{ item_id: '', qty: 1 }] as RecipeLineDraft[],
 })
 
-// Edit Recipe Modal (Master & Admin — tracked!)
 const editModalOpen = ref(false)
 const editSaving = ref(false)
 const editTarget = ref<RecipeRecord | null>(null)
@@ -67,17 +65,14 @@ const editForm = reactive({
   lines: [{ item_id: '', qty: 1 }] as RecipeLineDraft[],
 })
 
-// Detail / Process Modal
 const detailModalOpen = ref(false)
 const activeRecipe = ref<RecipeRecord | null>(null)
 const processNotes = ref('')
 const processing = ref(false)
 const returnToDetailOnCancel = ref(false)
 
-// Photo Lightbox
 const lightbox = ref<{ src: string; title: string; subtitle: string } | null>(null)
 
-// Confirm Cancel / Delete Modal
 const confirmAction = ref<{ type: 'cancel' | 'delete'; recipe: RecipeRecord } | null>(null)
 const actionLoading = ref(false)
 
@@ -167,7 +162,6 @@ async function loadAll() {
   }
 }
 
-/* ---------- Create Recipe (Master) ---------- */
 function openCreateModal(dir: RecipeType = 'in') {
   createForm.recipe_type = dir
   createForm.recipe_code = ''
@@ -206,7 +200,6 @@ async function submitCreateRecipe() {
   }
 }
 
-/* ---------- Edit Recipe (Admin & Master — Tracked!) ---------- */
 function openEditModal(recipe: RecipeRecord, fromDetail = false) {
   if (recipe.status !== 'pending') {
     toast.error('Hanya resep berstatus Menunggu ACC yang dapat diubah.')
@@ -271,7 +264,6 @@ async function submitEditRecipe() {
   }
 }
 
-/* ---------- Detail & Process ---------- */
 function openDetailModal(recipe: RecipeRecord) {
   activeRecipe.value = recipe
   processNotes.value = recipe.notes || ''
@@ -346,7 +338,7 @@ onMounted(loadAll)
 
 <template>
   <div class="desktop-table-page">
-    <!-- Tracking Alert Banner for Atasan (Master) when recipes have been modified -->
+
     <div v-if="editedCount > 0" class="recipe-alert-strip">
       <div style="display: flex; align-items: center; gap: 10px">
         <div class="kpi-icon warning" style="width: 38px; height: 38px">
@@ -535,7 +527,6 @@ onMounted(loadAll)
       />
     </div>
 
-    <!-- Modal 1: Buat Resep Atasan (Master Only) -->
     <ModalDialog
       :open="createModalOpen"
       :title="createForm.recipe_type === 'in' ? 'Buat Resep Barang Masuk' : 'Buat Resep Barang Keluar'"
@@ -640,7 +631,6 @@ onMounted(loadAll)
       </template>
     </ModalDialog>
 
-    <!-- Modal 2: Edit Resep (Admin & Master — Otomatis Ter-tracking di Atasan!) -->
     <ModalDialog
       :open="editModalOpen"
       :title="editTarget ? `Edit Resep ${editTarget.recipe_code}` : 'Edit Resep'"
@@ -754,7 +744,6 @@ onMounted(loadAll)
       </template>
     </ModalDialog>
 
-    <!-- Modal 3: Rincian, Tracking Perubahan & Proses Resep -->
     <ModalDialog
       :open="detailModalOpen"
       :title="activeRecipe ? `Rincian Resep ${activeRecipe.recipe_code}` : 'Rincian Resep'"
@@ -839,7 +828,6 @@ onMounted(loadAll)
           </table>
         </div>
 
-        <!-- PANEL TRACKING PERUBAHAN RESEP (Terlihat jelas oleh Atasan / Master!) -->
         <div
           v-if="activeRecipe.edit_history && activeRecipe.edit_history.length > 0"
           class="section-card payment-theme"
@@ -890,7 +878,6 @@ onMounted(loadAll)
           </div>
         </div>
 
-        <!-- Konfirmasi Proses ke Stok Gudang (Khusus Admin — tanggal otomatis hari input!) -->
         <div v-if="!isMaster && activeRecipe.status === 'pending'" class="section-block section-block-order">
           <div class="section-block-header">
             <span class="section-tag order">ACC &amp; Proses ke Stok Gudang (Administrator)</span>
@@ -938,7 +925,6 @@ onMounted(loadAll)
       </template>
     </ModalDialog>
 
-    <!-- Photo Lightbox (Menutup lightbox otomatis kembali ke Rincian Resep) -->
     <PhotoLightbox
       :open="Boolean(lightbox)"
       :src="lightbox?.src || ''"
@@ -947,7 +933,6 @@ onMounted(loadAll)
       @close="lightbox = null"
     />
 
-    <!-- Confirm Cancel / Delete Modal -->
     <ConfirmModal
       :open="Boolean(confirmAction)"
       :title="confirmAction?.type === 'cancel' ? 'Batalkan Resep' : 'Hapus Resep'"

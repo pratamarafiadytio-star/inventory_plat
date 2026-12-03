@@ -148,6 +148,8 @@ export interface UpdateStockOpnameInput {
 
 export interface UpdateSettingsInput {
   store_name: string
+  store_logo?: string
+  store_tagline?: string
   store_address: string
   store_phone: string
   low_stock_threshold: number
@@ -485,10 +487,6 @@ function parseRecipeEditEntry(log: {
   }
 }
 
-/* ============================================================================
- * 1. SUPABASE POSTGRESQL STORE (Production & Local with .dev.vars)
- * ========================================================================== */
-
 class SupabaseStore implements InventoryStore {
   readonly mode = 'supabase' as const
   private sb: SupabaseClient
@@ -513,7 +511,7 @@ class SupabaseStore implements InventoryStore {
         actor_role: input.actor.role,
       })
     } catch {
-      // Jangan gagalkan operasi utama jika tabel activity_logs belum dimigrasi
+
     }
   }
 
@@ -734,9 +732,17 @@ class SupabaseStore implements InventoryStore {
       [...sizeCategories.flatMap((g) => g.sizes), ...sanitizeOptions(raw.size_options, [])],
       DEFAULT_SIZE_OPTIONS,
     )
+    const rawPhotos = sanitizePhotoMap(raw.item_name_photos)
+    const storeLogo = String(raw.store_logo || rawPhotos.__store_logo__ || '').trim()
+    const storeTagline = String(raw.store_tagline || rawPhotos.__store_tagline__ || 'Inventori & Pesanan').trim()
+    delete rawPhotos.__store_logo__
+    delete rawPhotos.__store_tagline__
+
     return {
       id: toNum(raw.id) || 1,
       store_name: String(raw.store_name || 'Stokruang'),
+      store_logo: storeLogo,
+      store_tagline: storeTagline || 'Inventori & Pesanan',
       store_address: String(raw.store_address || ''),
       store_phone: String(raw.store_phone || ''),
       low_stock_threshold: toNum(raw.low_stock_threshold),
@@ -746,7 +752,7 @@ class SupabaseStore implements InventoryStore {
       size_categories: sizeCategories,
       unit_options: sanitizeOptions(raw.unit_options, DEFAULT_UNIT_OPTIONS),
       item_name_options: sanitizeOptions(raw.item_name_options, []),
-      item_name_photos: sanitizePhotoMap(raw.item_name_photos),
+      item_name_photos: rawPhotos,
       updated_at: String(raw.updated_at || new Date().toISOString()),
     }
   }
@@ -771,14 +777,41 @@ class SupabaseStore implements InventoryStore {
   }
 
   async updateSettings(input: UpdateSettingsInput, actor: ActivityActor): Promise<AppSettings> {
+    const current = await this.getSettings()
+    const isMasterActor = actor.role === 'master'
+
+    const mergedPhotos: Record<string, string> = {
+      ...(input.item_name_photos !== undefined
+        ? sanitizePhotoMap(input.item_name_photos)
+        : current.item_name_photos),
+    }
+
+    const nextLogo =
+      isMasterActor && input.store_logo !== undefined
+        ? input.store_logo.trim()
+        : (current.store_logo || '').trim()
+    const nextTagline =
+      isMasterActor && input.store_tagline !== undefined
+        ? input.store_tagline.trim() || 'Inventori & Pesanan'
+        : (current.store_tagline || 'Inventori & Pesanan').trim()
+    const nextStoreName =
+      isMasterActor && input.store_name !== undefined
+        ? input.store_name.trim() || 'Stokruang'
+        : current.store_name || 'Stokruang'
+
+    if (nextLogo) mergedPhotos.__store_logo__ = nextLogo
+    else delete mergedPhotos.__store_logo__
+    if (nextTagline) mergedPhotos.__store_tagline__ = nextTagline
+
     const payload: Record<string, unknown> = {
       id: 1,
-      store_name: input.store_name.trim() || 'Stokruang',
-      store_address: input.store_address.trim(),
-      store_phone: input.store_phone.trim(),
-      low_stock_threshold: Math.max(0, Math.floor(Number(input.low_stock_threshold) || 0)),
-      latitude: input.latitude,
-      longitude: input.longitude,
+      store_name: nextStoreName,
+      store_address: (input.store_address ?? current.store_address).trim(),
+      store_phone: (input.store_phone ?? current.store_phone).trim(),
+      low_stock_threshold: Math.max(0, Math.floor(Number(input.low_stock_threshold ?? current.low_stock_threshold) || 0)),
+      latitude: input.latitude !== undefined ? input.latitude : current.latitude,
+      longitude: input.longitude !== undefined ? input.longitude : current.longitude,
+      item_name_photos: mergedPhotos,
       updated_at: new Date().toISOString(),
     }
 
@@ -794,9 +827,6 @@ class SupabaseStore implements InventoryStore {
     }
     if (input.item_name_options !== undefined) {
       payload.item_name_options = sanitizeOptions(input.item_name_options, [])
-    }
-    if (input.item_name_photos !== undefined) {
-      payload.item_name_photos = sanitizePhotoMap(input.item_name_photos)
     }
 
     const { data, error } = await this.sb.from('app_settings').upsert(payload).select('*').single()
@@ -954,8 +984,6 @@ class SupabaseStore implements InventoryStore {
       actor,
     })
   }
-
-  /* ---------- Resep Atasan (Master) ---------- */
 
   async listRecipes(type?: RecipeType): Promise<RecipeRecord[]> {
     let q = this.sb.from('recipes').select('*').order('created_at', { ascending: false })
@@ -1261,8 +1289,6 @@ class SupabaseStore implements InventoryStore {
     })
   }
 
-  /* ---------- Barang Masuk (Multi-item + Manual / Resep Atasan) ---------- */
-
   async listStockIn(): Promise<StockInRecord[]> {
     const { data, error } = await this.sb
       .from('stock_in')
@@ -1324,7 +1350,6 @@ class SupabaseStore implements InventoryStore {
       if (!itemMap.has(id)) throw new AppError('Salah satu barang tidak ditemukan di inventori.', 404)
     }
 
-    // Update stok untuk setiap barang
     const now = new Date().toISOString()
     for (const [itemId, addQty] of requestedMap.entries()) {
       const it = itemMap.get(itemId)!
@@ -1375,7 +1400,7 @@ class SupabaseStore implements InventoryStore {
       }
     }
     if (insRes.error) {
-      // Rollback stok jika insert gagal
+
       for (const [itemId] of requestedMap.entries()) {
         const it = itemMap.get(itemId)!
         await this.sb.from('items').update({ stok: it.stok, updated_at: now }).eq('id', itemId)
@@ -1512,8 +1537,6 @@ class SupabaseStore implements InventoryStore {
     })
   }
 
-  /* ---------- Barang Keluar (Multi-item + Manual / Resep Atasan + PO) ---------- */
-
   async listStockOut(): Promise<StockOutRecord[]> {
     const { data, error } = await this.sb
       .from('stock_out')
@@ -1572,7 +1595,6 @@ class SupabaseStore implements InventoryStore {
 
     const { itemMap, requestedMap } = await this.validateAndFetchItemsForOrder(linesToProcess)
 
-    // Potong stok untuk semua barang sekaligus
     const now = new Date().toISOString()
     for (const [itemId, deductQty] of requestedMap.entries()) {
       const it = itemMap.get(itemId)!
@@ -1622,7 +1644,7 @@ class SupabaseStore implements InventoryStore {
       }
     }
     if (insRes.error) {
-      // Rollback stok jika insert gagal agar stok tetap konsisten
+
       for (const [itemId] of requestedMap.entries()) {
         const it = itemMap.get(itemId)!
         await this.sb.from('items').update({ stok: it.stok, updated_at: now }).eq('id', itemId)
@@ -1765,8 +1787,6 @@ class SupabaseStore implements InventoryStore {
       actor,
     })
   }
-
-  /* ---------- Pesanan / PO ---------- */
 
   private async getNextPONumber(): Promise<string> {
     const { data, error } = await this.sb.from('purchase_orders').select('po_number')
@@ -2045,7 +2065,6 @@ class SupabaseStore implements InventoryStore {
       throw new AppError(`Gagal membuat invoice pertama: ${invErr.message}`, 500)
     }
 
-    // Potong stok semua item
     const now = new Date().toISOString()
     for (const [itemId, reqQty] of requestedMap.entries()) {
       const item = itemMap.get(itemId)!
@@ -2135,7 +2154,6 @@ class SupabaseStore implements InventoryStore {
 
     const now = new Date().toISOString()
 
-    // Validasi perubahan item jika ada
     const itemChanges: Array<{ line: POItemRecord; newQty: number; newUnitPrice: number }> = []
     if (Array.isArray(input.items) && input.items.length > 0) {
       const lineMap = new Map<string, POItemRecord>()
@@ -2172,7 +2190,6 @@ class SupabaseStore implements InventoryStore {
         }
       }
 
-      // Pastikan total tagihan tiap invoice tidak lebih kecil dari jumlah yang sudah dibayar
       for (const inv of detail.invoices) {
         const nextInvTotal = inv.items.reduce((s, l) => s + (nextLineState.get(l.id)?.subtotal ?? l.subtotal), 0)
         if (nextInvTotal < inv.paid_amount) {
@@ -2183,7 +2200,6 @@ class SupabaseStore implements InventoryStore {
         }
       }
 
-      // Validasi kecukupan stok untuk kenaikan qty
       const affectedIds = [...stockDeltaMap.keys()]
       if (affectedIds.length > 0) {
         const { data: dbItems, error: itErr } = await this.sb.from('items').select('*').in('id', affectedIds)
@@ -2202,7 +2218,7 @@ class SupabaseStore implements InventoryStore {
             )
           }
         }
-        // Terapkan penyesuaian stok
+
         for (const [itemId, delta] of stockDeltaMap.entries()) {
           const it = itemMap.get(itemId)
           if (!it) continue
@@ -2214,7 +2230,6 @@ class SupabaseStore implements InventoryStore {
         }
       }
 
-      // Update po_items + sinkronkan stock_out
       for (const ch of itemChanges) {
         const nextSubtotal = ch.newQty * ch.newUnitPrice
         const { error: piErr } = await this.sb
@@ -2267,7 +2282,6 @@ class SupabaseStore implements InventoryStore {
     const detail = await this.getPODetail(poId)
     const now = new Date().toISOString()
 
-    // Kembalikan stok dari semua item PO
     const restoreMap = new Map<string, number>()
     for (const line of detail.items) {
       if (line.item_id && line.qty > 0) {
@@ -2288,10 +2302,8 @@ class SupabaseStore implements InventoryStore {
       }
     }
 
-    // Hapus catatan stock_out terkait PO
     await this.sb.from('stock_out').delete().eq('po_id', poId)
 
-    // Hapus PO (cascade ke po_invoices, po_items, po_payments)
     const { error: delErr } = await this.sb.from('purchase_orders').delete().eq('id', poId)
     if (delErr) throw new AppError(`Gagal menghapus PO: ${delErr.message}`, 500)
 
@@ -2477,8 +2489,6 @@ class SupabaseStore implements InventoryStore {
     }
     return { po: updatedPo, payment }
   }
-
-  /* ---------- Stock Opname (Batch All Items + Arsip Surplus/Kurang) ---------- */
 
   async listStockOpnames(): Promise<StockOpnameRecord[]> {
     const { data, error } = await this.sb
@@ -2734,10 +2744,6 @@ class SupabaseStore implements InventoryStore {
   }
 }
 
-/* ============================================================================
- * 2. LOCAL DEMO STORE (Fallback in-memory saat .dev.vars belum diisi)
- * ========================================================================== */
-
 interface DemoPO {
   id: string
   po_number: string
@@ -2837,6 +2843,8 @@ function getDemoState(): DemoState {
         unit_options: ['pcs', 'lembar', 'batang', 'dus', 'kg', 'meter'],
         item_name_options: ['Plat Hitam', 'Plat Galvanis', 'Besi Hollow', 'Kaos Katun Combed'],
         item_name_photos: {},
+        store_logo: '',
+        store_tagline: 'Inventori & Pesanan',
         updated_at: now,
       },
       items: [
@@ -3207,7 +3215,7 @@ class LocalDemoStore implements InventoryStore {
   }
 
   async ensureDefaultAccounts(): Promise<void> {
-    // already seeded in getDemoState
+
   }
 
   async getSettings(): Promise<AppSettings> {
@@ -3215,9 +3223,21 @@ class LocalDemoStore implements InventoryStore {
   }
 
   async updateSettings(input: UpdateSettingsInput, actor: ActivityActor): Promise<AppSettings> {
+    const isMasterActor = actor.role === 'master'
     this.state.settings = {
       ...this.state.settings,
-      store_name: input.store_name.trim() || 'Stokruang',
+      store_name:
+        isMasterActor && input.store_name !== undefined
+          ? input.store_name.trim() || 'Stokruang'
+          : this.state.settings.store_name,
+      store_logo:
+        isMasterActor && input.store_logo !== undefined
+          ? input.store_logo.trim()
+          : this.state.settings.store_logo || '',
+      store_tagline:
+        isMasterActor && input.store_tagline !== undefined
+          ? input.store_tagline.trim() || 'Inventori & Pesanan'
+          : this.state.settings.store_tagline || 'Inventori & Pesanan',
       store_address: input.store_address.trim(),
       store_phone: input.store_phone.trim(),
       low_stock_threshold: Math.max(0, Math.floor(Number(input.low_stock_threshold) || 0)),

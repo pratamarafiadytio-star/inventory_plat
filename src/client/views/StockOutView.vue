@@ -48,7 +48,6 @@ const search = ref('')
 const activeTab = ref<'manual' | 'atasan'>('manual')
 const manualSubFilter = ref<'all' | 'manual' | 'po'>('all')
 
-// Modal Catat Barang Keluar (Manual Non-PO / ACC Resep Atasan — TANPA upload foto)
 const modalOpen = ref(false)
 const entryMode = ref<'manual' | 'recipe'>('manual')
 const saving = ref(false)
@@ -64,7 +63,6 @@ const recipeForm = reactive({
   catatan: '',
 })
 
-// Modal Edit Resep Pending sebelum ACC
 const editRecipeModalOpen = ref(false)
 const editRecipeSaving = ref(false)
 const editRecipeTarget = ref<RecipeRecord | null>(null)
@@ -76,13 +74,11 @@ const editRecipeForm = reactive({
   lines: [{ item_id: '', qty: 1 }] as Array<{ item_id: string; qty: number }>,
 })
 
-// Modal Tolak (Tidak ACC) Resep Pending
 const rejectModalOpen = ref(false)
 const rejectSaving = ref(false)
 const rejectTarget = ref<RecipeRecord | null>(null)
 const rejectReason = ref('')
 
-// CRUD Riwayat Barang Keluar: Detail (Eye), Edit (Pencil), Delete (Trash2)
 const detailRecord = ref<StockOutRecord | null>(null)
 const editRecordTarget = ref<StockOutRecord | null>(null)
 const returnToDetailRecord = ref(false)
@@ -95,7 +91,6 @@ const editRecordForm = reactive({
 const deleteRecordTarget = ref<StockOutRecord | null>(null)
 const deletingRecord = ref(false)
 
-// Photo Lightbox
 const lightbox = ref<{ src: string; title: string; subtitle: string } | null>(null)
 
 const itemMap = computed(() => new Map(items.value.map((i) => [i.id, i])))
@@ -287,7 +282,6 @@ async function handleSubmit() {
   }
 }
 
-/* ---------- Edit Pending Recipe before ACC ---------- */
 function openEditRecipe(rec: RecipeRecord, fromCatat = false) {
   returnToCatatModal.value = fromCatat
   editRecipeTarget.value = rec
@@ -346,7 +340,6 @@ async function submitEditRecipe() {
   }
 }
 
-/* ---------- Reject (Tidak ACC) Pending Recipe ---------- */
 function openRejectRecipe(rec: RecipeRecord, fromCatat = false) {
   returnToCatatModal.value = fromCatat
   rejectTarget.value = rec
@@ -380,7 +373,6 @@ async function submitRejectRecipe() {
   }
 }
 
-/* ---------- CRUD Riwayat Barang Keluar (Detail / Edit / Delete) ---------- */
 function openEditRecord(rec: StockOutRecord, fromDetail = false) {
   if (rec.source === 'po' || rec.po_id) {
     toast.info('Barang keluar dari Pesanan / PO diubah melalui menu Pesanan / PO.')
@@ -454,7 +446,7 @@ onMounted(loadData)
 
 <template>
   <div :class="{ 'desktop-table-page': activeTab === 'manual' }">
-    <!-- 2 Tampilan Terpisah: Barang Keluar Manual/PO vs Barang Keluar dari Atasan (Resep) -->
+
     <div class="toolbar">
       <div class="tabs" style="margin-bottom: 0">
         <button type="button" class="tab-btn" :class="{ active: activeTab === 'manual' }" @click="activeTab = 'manual'">
@@ -509,7 +501,6 @@ onMounted(loadData)
       </div>
     </div>
 
-    <!-- TAB 1: BARANG KELUAR MANUAL & PO -->
     <section v-if="activeTab === 'manual'" class="card table-scroll-card">
       <div class="card-header">
         <div>
@@ -621,7 +612,6 @@ onMounted(loadData)
       />
     </section>
 
-    <!-- TAB 2: BARANG KELUAR DARI ATASAN (RESEP PENDING + RIWAYAT ACC) -->
     <template v-else>
       <section class="section-card out-theme" style="margin-bottom: 18px">
         <div class="section-card-head">
@@ -804,7 +794,6 @@ onMounted(loadData)
       </section>
     </template>
 
-    <!-- Modal 1: Catat Barang Keluar (Manual Non-PO / ACC Resep Atasan — TANPA Upload Foto) -->
     <ModalDialog
       :open="modalOpen"
       title="Catat Barang Keluar"
@@ -826,7 +815,6 @@ onMounted(loadData)
           </button>
         </div>
 
-        <!-- MODE 1: MANUAL NON-PO -->
         <template v-if="entryMode === 'manual'">
           <div class="form-grid" style="margin-bottom: 14px">
             <div class="form-group">
@@ -914,7 +902,6 @@ onMounted(loadData)
           </div>
         </template>
 
-        <!-- MODE 2: ACC / EDIT / TOLAK RESEP ATASAN (Tanggal otomatis hari input!) -->
         <template v-else>
           <div v-if="pendingRecipes.length === 0" class="alert alert-info" style="margin-bottom: 0">
             <Info :size="16" style="flex-shrink: 0" />
@@ -1047,7 +1034,6 @@ onMounted(loadData)
       </template>
     </ModalDialog>
 
-    <!-- Modal 2: Edit Resep Pending sebelum ACC -->
     <ModalDialog
       :open="editRecipeModalOpen"
       :title="editRecipeTarget ? `Edit Resep Keluar ${editRecipeTarget.recipe_code}` : 'Edit Resep'"
@@ -1136,7 +1122,6 @@ onMounted(loadData)
       </template>
     </ModalDialog>
 
-    <!-- Modal 3: Tolak Resep Pending -->
     <ModalDialog
       :open="rejectModalOpen"
       :title="rejectTarget ? `Tolak Resep Keluar ${rejectTarget.recipe_code}` : 'Tolak Resep'"
@@ -1166,7 +1151,6 @@ onMounted(loadData)
       </template>
     </ModalDialog>
 
-    <!-- Modal 4: Detail Barang Keluar (Mata / Eye) -->
     <ModalDialog
       :open="Boolean(detailRecord)"
       :title="detailRecord ? `Detail Barang Keluar ${detailRecord.batch_code || detailRecord.po_number || ''}` : 'Detail Barang Keluar'"
@@ -1250,7 +1234,6 @@ onMounted(loadData)
       </template>
     </ModalDialog>
 
-    <!-- Modal 5: Edit Catatan Barang Keluar -->
     <ModalDialog
       :open="Boolean(editRecordTarget)"
       :title="editRecordTarget ? `Edit Barang Keluar ${editRecordTarget.batch_code || ''}` : 'Edit Barang Keluar'"
@@ -1290,7 +1273,6 @@ onMounted(loadData)
       </template>
     </ModalDialog>
 
-    <!-- Confirm Delete Record -->
     <ConfirmModal
       :open="Boolean(deleteRecordTarget)"
       title="Hapus Catatan Barang Keluar"
@@ -1306,7 +1288,6 @@ onMounted(loadData)
       @close="deleteRecordTarget = null"
     />
 
-    <!-- Photo Lightbox -->
     <PhotoLightbox
       :open="Boolean(lightbox)"
       :src="lightbox?.src || ''"

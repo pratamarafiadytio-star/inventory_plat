@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDownToLine,
@@ -7,7 +7,6 @@ import {
   Boxes,
   ClipboardCheck,
   Crown,
-  Database,
   FileSpreadsheet,
   FileText,
   History,
@@ -21,16 +20,30 @@ import {
   X,
 } from 'lucide-vue-next'
 import { useAuth } from '@/composables/useAuth'
+import { useBranding } from '@/composables/useBranding'
 import { useToast } from '@/composables/useToast'
 import { formatDateID, roleLabel, todayISO } from '@/lib/format'
 
 const route = useRoute()
 const router = useRouter()
 const { state: authState, isMaster, logout } = useAuth()
+const { branding, loadBranding } = useBranding()
 const { toasts, dismiss, info } = useToast()
 
 const mobileOpen = ref(false)
 const scrollAreaRef = ref<HTMLElement | null>(null)
+const logoLoadError = ref(false)
+
+onMounted(() => {
+  loadBranding()
+})
+
+watch(
+  () => branding.storeLogo,
+  () => {
+    logoLoadError.value = false
+  },
+)
 
 watch(
   () => route.fullPath,
@@ -90,7 +103,7 @@ const navGroups = computed<Array<{ label: string; items: NavItem[] }>>(() => [
   },
 ])
 
-const pageTitle = computed(() => String(route.meta.title || 'Stokruang'))
+const pageTitle = computed(() => String(route.meta.title || branding.storeName || 'Stokruang'))
 const todayFormatted = computed(() => formatDateID(todayISO()))
 
 const userInitials = computed(() => {
@@ -120,13 +133,28 @@ async function handleLogout() {
 
     <aside class="sidebar" :class="{ open: mobileOpen }">
       <div class="sidebar-brand">
-        <div class="brand-mark">
-          <Boxes :size="20" />
+        <div class="brand-mark" :class="{ 'has-custom-logo': Boolean(branding.storeLogo) && !logoLoadError }">
+          <img
+            v-if="branding.storeLogo && !logoLoadError"
+            :src="branding.storeLogo"
+            :alt="branding.storeName"
+            class="brand-mark-img"
+            @error="logoLoadError = true"
+          />
+          <Boxes v-else :size="20" />
         </div>
         <div class="brand-text">
-          <span class="brand-name">Stokruang</span>
-          <span class="brand-sub">Inventori &amp; Pesanan</span>
+          <span class="brand-name">{{ branding.storeName || 'Stokruang' }}</span>
+          <span class="brand-sub">{{ branding.storeTagline || 'Inventori & Pesanan' }}</span>
         </div>
+        <button
+          type="button"
+          class="sidebar-close-mobile"
+          aria-label="Tutup menu"
+          @click="mobileOpen = false"
+        >
+          <X :size="18" />
+        </button>
       </div>
 
       <nav class="sidebar-nav">
@@ -175,29 +203,17 @@ async function handleLogout() {
           <button type="button" class="mobile-menu-btn" aria-label="Buka menu" @click="mobileOpen = true">
             <Menu :size="18" />
           </button>
-          <div>
+          <div class="topbar-title-block">
             <h1 class="page-title">{{ pageTitle }}</h1>
             <div class="page-date-sub">{{ todayFormatted }}</div>
           </div>
         </div>
 
-        <div class="toolbar-group">
-          <span class="badge" :class="isMaster ? 'badge-master' : 'badge-admin'">
+        <div class="topbar-right">
+          <span class="badge topbar-role-badge" :class="isMaster ? 'badge-master' : 'badge-admin'">
             <Crown v-if="isMaster" :size="12" />
             <ShieldCheck v-else :size="12" />
-            {{ roleLabel(authState.user?.role) }}
-          </span>
-          <span
-            class="badge"
-            :class="authState.storageMode === 'supabase' ? 'badge-success' : 'badge-warning'"
-            :title="
-              authState.storageMode === 'supabase'
-                ? 'Terhubung ke PostgreSQL Supabase'
-                : 'Mode Demo Lokal'
-            "
-          >
-            <Database :size="12" />
-            {{ authState.storageMode === 'supabase' ? 'Supabase' : 'Demo Lokal' }}
+            <span>{{ roleLabel(authState.user?.role) }}</span>
           </span>
         </div>
       </header>

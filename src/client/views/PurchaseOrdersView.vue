@@ -48,7 +48,6 @@ const search = ref('')
 const statusFilter = ref<'all' | 'Belum bayar' | 'Sebagian' | 'Lunas'>('all')
 const quickSelectedPoId = ref('')
 
-// Create PO modal
 const createModalOpen = ref(false)
 const createSaving = ref(false)
 const createForm = reactive({
@@ -61,7 +60,6 @@ const createForm = reactive({
   lines: [{ item_id: '', qty: 1, unit_price: 0 }] as OrderLineDraft[],
 })
 
-// Add Order modal
 const addModalOpen = ref(false)
 const addSaving = ref(false)
 const addTargetPo = ref<PurchaseOrderDetail | null>(null)
@@ -71,13 +69,11 @@ const addForm = reactive({
   lines: [{ item_id: '', qty: 1, unit_price: 0 }] as OrderLineDraft[],
 })
 
-// Detail PO modal
 const detailModalOpen = ref(false)
 const detailLoading = ref(false)
 const activePo = ref<PurchaseOrderDetail | null>(null)
 const detailSectionFilter = ref<'all' | 'orders' | 'payments'>('all')
 
-// Payment modal
 const paymentModalOpen = ref(false)
 const paymentSaving = ref(false)
 const paymentForm = reactive({
@@ -87,7 +83,6 @@ const paymentForm = reactive({
   notes: '',
 })
 
-// Edit PO modal
 const editModalOpen = ref(false)
 const editSaving = ref(false)
 const editTargetPo = ref<PurchaseOrderDetail | null>(null)
@@ -109,11 +104,9 @@ const editForm = reactive({
   }>,
 })
 
-// Delete PO ConfirmModal
 const deletePoTarget = ref<PurchaseOrderSummary | PurchaseOrderDetail | null>(null)
 const deletingPo = ref(false)
 
-// Photo Lightbox & PDF loading
 const lightbox = ref<{ src: string; title: string; subtitle: string } | null>(null)
 const downloadingInvoiceId = ref<string | null>(null)
 const brokenPhotoUrls = reactive<Record<string, boolean>>({})
@@ -263,7 +256,6 @@ async function loadAll() {
   }
 }
 
-/* ---------- Create PO ---------- */
 function openCreateModal() {
   const first = items.value[0]
   createForm.customer_name = ''
@@ -315,7 +307,6 @@ async function submitCreatePO() {
   }
 }
 
-/* ---------- Detail PO ---------- */
 async function openDetailModal(poId: string) {
   detailModalOpen.value = true
   detailLoading.value = true
@@ -331,7 +322,6 @@ async function openDetailModal(poId: string) {
   }
 }
 
-/* ---------- Edit & Delete PO ---------- */
 async function openEditModal(poId: string, fromDetail = false) {
   try {
     const res = await api.pos.get(poId)
@@ -418,7 +408,6 @@ async function confirmDeletePO() {
   }
 }
 
-/* ---------- Add Order to Existing PO ---------- */
 async function openAddOrderModal(poId: string, fromDetail = false) {
   if (!poId) {
     toast.error('Pilih PO terlebih dahulu.')
@@ -487,7 +476,6 @@ async function submitAddOrder() {
   }
 }
 
-/* ---------- Record Payment ---------- */
 function openPaymentModal(invoice: POInvoiceSummary) {
   paymentForm.invoice_id = invoice.id
   paymentForm.payment_date = todayISO()
@@ -540,7 +528,7 @@ onMounted(loadAll)
 
 <template>
   <div class="desktop-table-page">
-    <!-- Toolbar -->
+
     <div class="toolbar">
       <div class="toolbar-group" style="flex: 1; min-width: 240px">
         <div class="input-icon-wrap" style="flex: 1; max-width: 300px">
@@ -577,7 +565,6 @@ onMounted(loadAll)
       </div>
     </div>
 
-    <!-- Table PO -->
     <div class="card table-scroll-card">
       <div class="table-wrap">
         <table v-if="!loading && filteredPos.length > 0" class="table">
@@ -694,7 +681,6 @@ onMounted(loadAll)
       />
     </div>
 
-    <!-- MODAL 1: BUAT PESANAN BARU (PO) — Matching Image 2 with Clear Order vs Payment Separation -->
     <ModalDialog
       :open="createModalOpen"
       title="Buat Pesanan Baru (PO)"
@@ -713,7 +699,6 @@ onMounted(loadAll)
           <span>Nomor PO dan invoice pertama dibuat otomatis oleh sistem saat pesanan disimpan.</span>
         </div>
 
-        <!-- BAGIAN 1: PENCATATAN PESANAN (Emerald Theme) -->
         <div class="section-card order-theme">
           <div class="section-card-head">
             <h4 class="section-card-title">
@@ -739,7 +724,6 @@ onMounted(loadAll)
               </div>
             </div>
 
-            <!-- Barang Dipesan (Dengan Gambar per Baris & Harga Bisa Di-Adjust Tanpa Ubah Master) -->
             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px">
               <span class="font-bold" style="font-size: 13.5px; color: var(--brand-deep)">Barang Dipesan</span>
               <button type="button" class="btn btn-outline-brand btn-sm" @click="addCreateLine">
@@ -853,7 +837,6 @@ onMounted(loadAll)
           </div>
         </div>
 
-        <!-- BAGIAN 2: PEMBAYARAN AWAL (Amber/Gold Theme — Clear Visual Separator!) -->
         <div class="section-card payment-theme" style="margin-bottom: 0">
           <div class="section-card-head">
             <h4 class="section-card-title">
@@ -921,7 +904,6 @@ onMounted(loadAll)
       </template>
     </ModalDialog>
 
-    <!-- MODAL 2: RINCIAN PO (Upgraded Image 3 — Crystal-clear separation of Pencatatan Pesanan vs Pembayaran) -->
     <ModalDialog
       :open="detailModalOpen"
       :title="activePo ? `Rincian ${activePo.po_number} — ${activePo.customer_name}` : 'Rincian PO'"
@@ -937,7 +919,7 @@ onMounted(loadAll)
       <div v-if="detailLoading" class="empty-state">Memuat rincian PO...</div>
 
       <template v-else-if="activePo">
-        <!-- Top Header & Payment Progress -->
+
         <div
           style="
             background: linear-gradient(135deg, #f3fbf7 0%, #ffffff 100%);
@@ -1005,7 +987,6 @@ onMounted(loadAll)
           </div>
         </div>
 
-        <!-- Filter Tabs: All / Pencatatan Pesanan / Pembayaran -->
         <div class="tabs">
           <button
             type="button"
@@ -1035,7 +1016,6 @@ onMounted(loadAll)
           </button>
         </div>
 
-        <!-- PANEL 1: PENCATATAN PESANAN (Emerald Theme) -->
         <div v-if="detailSectionFilter === 'all' || detailSectionFilter === 'orders'" class="section-card order-theme">
           <div class="section-card-head">
             <h4 class="section-card-title">
@@ -1095,7 +1075,6 @@ onMounted(loadAll)
           </div>
         </div>
 
-        <!-- PANEL 2: TAGIHAN INVOICE & PEMBAYARAN / KWITANSI (Amber/Gold Theme) -->
         <div
           v-if="detailSectionFilter === 'all' || detailSectionFilter === 'payments'"
           class="section-card payment-theme"
@@ -1110,7 +1089,7 @@ onMounted(loadAll)
           </div>
 
           <div class="section-card-body">
-            <!-- Daftar Invoice Cards -->
+
             <div style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px">
               <div
                 v-for="inv in activePo.invoices"
@@ -1192,7 +1171,6 @@ onMounted(loadAll)
               </div>
             </div>
 
-            <!-- Riwayat Pembayaran & Kwitansi -->
             <div class="font-bold text-sm" style="color: #92400e; margin-bottom: 8px">
               Riwayat Pembayaran &amp; Kwitansi ({{ activePo.payments.length }})
             </div>
@@ -1246,7 +1224,6 @@ onMounted(loadAll)
       </template>
     </ModalDialog>
 
-    <!-- MODAL 3: TAMBAH PESANAN KE PO EXISTING -->
     <ModalDialog
       :open="addModalOpen"
       :title="addTargetPo ? `Tambah Pesanan ke ${addTargetPo.po_number}` : 'Tambah Pesanan'"
@@ -1380,7 +1357,6 @@ onMounted(loadAll)
       </template>
     </ModalDialog>
 
-    <!-- MODAL 4: CATAT PEMBAYARAN -->
     <ModalDialog
       :open="paymentModalOpen"
       title="Catat Pembayaran Invoice"
@@ -1438,7 +1414,6 @@ onMounted(loadAll)
       </template>
     </ModalDialog>
 
-    <!-- MODAL 5: EDIT PESANAN / PO -->
     <ModalDialog
       :open="editModalOpen"
       :title="editTargetPo ? `Edit Pesanan ${editTargetPo.po_number}` : 'Edit PO'"
@@ -1572,7 +1547,6 @@ onMounted(loadAll)
       </template>
     </ModalDialog>
 
-    <!-- KONFIRMASI HAPUS PO -->
     <ConfirmModal
       :open="Boolean(deletePoTarget)"
       title="Hapus Pesanan / PO"
@@ -1588,7 +1562,6 @@ onMounted(loadAll)
       @close="deletePoTarget = null"
     />
 
-    <!-- LIGHTBOX FOTO BARANG -->
     <PhotoLightbox
       :open="Boolean(lightbox)"
       :src="lightbox?.src || ''"

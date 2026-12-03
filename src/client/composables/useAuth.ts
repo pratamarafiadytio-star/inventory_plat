@@ -7,6 +7,8 @@ interface AuthState {
   storageMode: 'supabase' | 'local-demo'
   initialized: boolean
   loading: boolean
+  transitioning: boolean
+  transitionMessage: string
 }
 
 const state = reactive<AuthState>({
@@ -14,6 +16,8 @@ const state = reactive<AuthState>({
   storageMode: 'local-demo',
   initialized: false,
   loading: false,
+  transitioning: false,
+  transitionMessage: 'Memuat ruang kerja...',
 })
 
 let initPromise: Promise<void> | null = null
@@ -56,11 +60,22 @@ export function useAuth() {
     state.user = null
   }
 
+  function startTransition(message = 'Menyiapkan sistem Stokruang...') {
+    state.transitionMessage = message
+    state.transitioning = true
+  }
+
+  function finishTransition() {
+    state.transitioning = false
+  }
+
   return {
     state,
     isMaster,
     init,
     login,
     logout,
+    startTransition,
+    finishTransition,
   }
 }

@@ -7,7 +7,7 @@ import { isSupabaseConfigured, normalizeRole, type AuthUser, type Bindings } fro
 import { actorFromAuth, AppError, createStore } from './store'
 
 const AUTH_COOKIE_NAME = 'stokruang_session'
-const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7 // 7 hari
+const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7
 
 type AppVariables = {
   user: AuthUser
@@ -93,7 +93,6 @@ async function requireMaster(
   await next()
 }
 
-// Global error handler
 app.onError((err, c) => {
   if (err instanceof AppError) {
     return c.json({ error: err.message }, err.status as 400)
@@ -101,10 +100,6 @@ app.onError((err, c) => {
   console.error('[API Error]', err)
   return c.json({ error: err instanceof Error ? err.message : 'Terjadi kesalahan pada server.' }, 500)
 })
-
-/* ============================================================================
- * HEALTH & PUBLIC AUTH ROUTES
- * ========================================================================== */
 
 app.get('/api/health', (c) => {
   return c.json({
@@ -188,17 +183,13 @@ app.get('/api/auth/me', async (c) => {
   }
 })
 
-/* ============================================================================
- * MEDIA UPLOAD & SERVE (Cloudflare R2 saat deploy; lokal di-handle disk via Vite)
- * ========================================================================== */
-
 const ALLOWED_IMAGE_MIME: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
   'image/webp': 'webp',
   'image/gif': 'gif',
 }
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024 // 5 MB
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 const SAFE_MEDIA_KEY = /^[a-zA-Z0-9._-]+$/
 
 const memoryMedia = new Map<string, { body: ArrayBuffer; contentType: string }>()
@@ -270,9 +261,15 @@ app.get('/api/media/:key', async (c) => {
   })
 })
 
-/* ============================================================================
- * PROTECTED API ROUTES
- * ========================================================================== */
+app.get('/api/public/branding', async (c) => {
+  const store = createStore(c.env)
+  const s = await store.getSettings()
+  return c.json({
+    store_name: s.store_name || 'Stokruang',
+    store_logo: s.store_logo || '',
+    store_tagline: s.store_tagline || 'Inventori & Pesanan',
+  })
+})
 
 app.use('/api/dashboard*', requireAuth)
 app.use('/api/items*', requireAuth)
@@ -285,7 +282,6 @@ app.use('/api/activities*', requireAuth)
 app.use('/api/settings*', requireAuth)
 app.use('/api/users*', requireAuth)
 
-// Manajemen Akun (Master Only)
 app.get('/api/users', requireMaster, async (c) => {
   const store = createStore(c.env)
   const users = await store.listUsers()
@@ -347,14 +343,12 @@ app.put('/api/users/:id', requireMaster, async (c) => {
   return c.json({ user })
 })
 
-// Dashboard
 app.get('/api/dashboard', async (c) => {
   const store = createStore(c.env)
   const data = await store.getDashboard()
   return c.json(data)
 })
 
-// Data Barang
 app.get('/api/items', async (c) => {
   const store = createStore(c.env)
   const items = await store.listItems()
@@ -402,7 +396,6 @@ app.delete('/api/items/:id', async (c) => {
   return c.json({ ok: true })
 })
 
-// Resep Atasan (List bisa diakses Master & Admin untuk diproses; Create/Cancel/Delete khusus Master)
 app.get('/api/recipes', async (c) => {
   const store = createStore(c.env)
   const rawType = c.req.query('type')
@@ -419,7 +412,6 @@ app.post('/api/recipes', requireMaster, async (c) => {
   return c.json({ recipe }, 201)
 })
 
-// Admin & Master bisa edit resep pending; setiap perubahan otomatis tercatat di tracking Atasan
 app.put('/api/recipes/:id', async (c) => {
   const store = createStore(c.env)
   const actor = actorFromAuth(c.get('user'))
@@ -428,7 +420,6 @@ app.put('/api/recipes/:id', async (c) => {
   return c.json({ recipe })
 })
 
-// Master & Admin bisa batalkan/tolak resep yang masih pending (tercatat di audit log)
 app.post('/api/recipes/:id/cancel', async (c) => {
   const store = createStore(c.env)
   const actor = actorFromAuth(c.get('user'))
@@ -444,7 +435,6 @@ app.delete('/api/recipes/:id', requireMaster, async (c) => {
   return c.json({ ok: true })
 })
 
-// Barang Masuk (Batch Multi-item + Manual / Resep Atasan)
 app.get('/api/stock-in', async (c) => {
   const store = createStore(c.env)
   const records = await store.listStockIn()
@@ -474,7 +464,6 @@ app.delete('/api/stock-in/:id', async (c) => {
   return c.json({ ok: true })
 })
 
-// Barang Keluar (Batch Multi-item + Manual / Resep Atasan + PO)
 app.get('/api/stock-out', async (c) => {
   const store = createStore(c.env)
   const records = await store.listStockOut()
@@ -504,7 +493,6 @@ app.delete('/api/stock-out/:id', async (c) => {
   return c.json({ ok: true })
 })
 
-// Pesanan / PO
 app.get('/api/pos', async (c) => {
   const store = createStore(c.env)
   const pos = await store.listPOs()
@@ -556,7 +544,6 @@ app.post('/api/pos/:id/payments', async (c) => {
   return c.json(result, 201)
 })
 
-// Stock Opname (Batch All Items)
 app.get('/api/stock-opnames', async (c) => {
   const store = createStore(c.env)
   const records = await store.listStockOpnames()
@@ -586,7 +573,6 @@ app.delete('/api/stock-opnames/:id', async (c) => {
   return c.json({ ok: true })
 })
 
-// Riwayat Aktivitas / Audit Log
 app.get('/api/activities', async (c) => {
   const store = createStore(c.env)
   const limit = Number(c.req.query('limit') || 200)
@@ -594,7 +580,6 @@ app.get('/api/activities', async (c) => {
   return c.json({ logs })
 })
 
-// Pengaturan
 app.get('/api/settings', async (c) => {
   const store = createStore(c.env)
   const settings = await store.getSettings()
@@ -609,12 +594,10 @@ app.put('/api/settings', async (c) => {
   return c.json({ settings })
 })
 
-// API 404 fallback
 app.all('/api/*', (c) => {
   return c.json({ error: 'Endpoint API tidak ditemukan.' }, 404)
 })
 
-// Cloudflare Workers / Pages static assets fallback (SPA)
 app.all('*', async (c) => {
   if (c.env && c.env.ASSETS) {
     return c.env.ASSETS.fetch(c.req.raw)

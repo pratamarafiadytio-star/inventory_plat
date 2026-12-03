@@ -45,7 +45,6 @@ const loading = ref(true)
 const search = ref('')
 const activeTab = ref<'manual' | 'atasan'>('manual')
 
-// Modal Catat Barang Masuk (Manual / ACC Resep Atasan)
 const modalOpen = ref(false)
 const entryMode = ref<'manual' | 'recipe'>('manual')
 const saving = ref(false)
@@ -61,7 +60,6 @@ const recipeForm = reactive({
   catatan: '',
 })
 
-// Modal Edit Resep Pending sebelum ACC (Ter-tracking di Atasan!)
 const editRecipeModalOpen = ref(false)
 const editRecipeSaving = ref(false)
 const editRecipeTarget = ref<RecipeRecord | null>(null)
@@ -73,13 +71,11 @@ const editRecipeForm = reactive({
   lines: [{ item_id: '', qty: 1 }] as Array<{ item_id: string; qty: number }>,
 })
 
-// Modal Tolak (Tidak ACC) Resep Pending
 const rejectModalOpen = ref(false)
 const rejectSaving = ref(false)
 const rejectTarget = ref<RecipeRecord | null>(null)
 const rejectReason = ref('')
 
-// CRUD Riwayat Barang Masuk: Detail (Eye), Edit (Pencil), Delete (Trash2)
 const detailRecord = ref<StockInRecord | null>(null)
 const editRecordTarget = ref<StockInRecord | null>(null)
 const returnToDetailRecord = ref(false)
@@ -92,7 +88,6 @@ const editRecordForm = reactive({
 const deleteRecordTarget = ref<StockInRecord | null>(null)
 const deletingRecord = ref(false)
 
-// Photo Lightbox
 const lightbox = ref<{ src: string; title: string; subtitle: string } | null>(null)
 
 const itemMap = computed(() => new Map(items.value.map((i) => [i.id, i])))
@@ -257,7 +252,6 @@ async function handleSubmit() {
   }
 }
 
-/* ---------- Edit Pending Recipe before ACC ---------- */
 function openEditRecipe(rec: RecipeRecord, fromCatat = false) {
   returnToCatatModal.value = fromCatat
   editRecipeTarget.value = rec
@@ -316,7 +310,6 @@ async function submitEditRecipe() {
   }
 }
 
-/* ---------- Reject (Tidak ACC) Pending Recipe ---------- */
 function openRejectRecipe(rec: RecipeRecord, fromCatat = false) {
   returnToCatatModal.value = fromCatat
   rejectTarget.value = rec
@@ -350,7 +343,6 @@ async function submitRejectRecipe() {
   }
 }
 
-/* ---------- CRUD Riwayat Barang Masuk (Detail / Edit / Delete) ---------- */
 function openEditRecord(rec: StockInRecord, fromDetail = false) {
   returnToDetailRecord.value = fromDetail
   if (fromDetail) detailRecord.value = null
@@ -412,7 +404,7 @@ onMounted(loadData)
 
 <template>
   <div :class="{ 'desktop-table-page': activeTab === 'manual' }">
-    <!-- 2 Tampilan Terpisah: Barang Masuk Manual vs Barang Masuk dari Atasan (Resep) -->
+
     <div class="toolbar">
       <div class="tabs" style="margin-bottom: 0">
         <button type="button" class="tab-btn" :class="{ active: activeTab === 'manual' }" @click="activeTab = 'manual'">
@@ -460,7 +452,6 @@ onMounted(loadData)
       </div>
     </div>
 
-    <!-- TAB 1: BARANG MASUK MANUAL -->
     <section v-if="activeTab === 'manual'" class="card table-scroll-card">
       <div class="card-header">
         <div>
@@ -559,7 +550,6 @@ onMounted(loadData)
       />
     </section>
 
-    <!-- TAB 2: BARANG MASUK DARI ATASAN (RESEP PENDING + RIWAYAT ACC) -->
     <template v-else>
       <section class="section-card recipe-theme" style="margin-bottom: 18px">
         <div class="section-card-head">
@@ -742,7 +732,6 @@ onMounted(loadData)
       </section>
     </template>
 
-    <!-- Modal 1: Catat Barang Masuk (Manual Multi-Barang / ACC Resep Atasan) -->
     <ModalDialog
       :open="modalOpen"
       title="Catat Barang Masuk"
@@ -764,7 +753,6 @@ onMounted(loadData)
           </button>
         </div>
 
-        <!-- MODE 1: MANUAL -->
         <template v-if="entryMode === 'manual'">
           <div class="form-grid" style="margin-bottom: 14px">
             <div class="form-group">
@@ -834,7 +822,6 @@ onMounted(loadData)
           </div>
         </template>
 
-        <!-- MODE 2: ACC / EDIT / TOLAK RESEP ATASAN (Tanggal otomatis hari input!) -->
         <template v-else>
           <div v-if="pendingRecipes.length === 0" class="alert alert-info" style="margin-bottom: 0">
             <Info :size="16" style="flex-shrink: 0" />
@@ -948,7 +935,6 @@ onMounted(loadData)
       </template>
     </ModalDialog>
 
-    <!-- Modal 2: Edit Resep Pending sebelum ACC -->
     <ModalDialog
       :open="editRecipeModalOpen"
       :title="editRecipeTarget ? `Edit Resep Masuk ${editRecipeTarget.recipe_code}` : 'Edit Resep'"
@@ -1037,7 +1023,6 @@ onMounted(loadData)
       </template>
     </ModalDialog>
 
-    <!-- Modal 3: Tolak Resep Pending -->
     <ModalDialog
       :open="rejectModalOpen"
       :title="rejectTarget ? `Tolak Resep ${rejectTarget.recipe_code}` : 'Tolak Resep'"
@@ -1067,7 +1052,6 @@ onMounted(loadData)
       </template>
     </ModalDialog>
 
-    <!-- Modal 4: Detail Barang Masuk (Mata / Eye) -->
     <ModalDialog
       :open="Boolean(detailRecord)"
       :title="detailRecord ? `Detail Barang Masuk ${detailRecord.batch_code || ''}` : 'Detail Barang Masuk'"
@@ -1137,7 +1121,6 @@ onMounted(loadData)
       </template>
     </ModalDialog>
 
-    <!-- Modal 5: Edit Catatan Barang Masuk -->
     <ModalDialog
       :open="Boolean(editRecordTarget)"
       :title="editRecordTarget ? `Edit Barang Masuk ${editRecordTarget.batch_code || ''}` : 'Edit Barang Masuk'"
@@ -1177,7 +1160,6 @@ onMounted(loadData)
       </template>
     </ModalDialog>
 
-    <!-- Confirm Delete Record -->
     <ConfirmModal
       :open="Boolean(deleteRecordTarget)"
       title="Hapus Catatan Barang Masuk"
@@ -1193,7 +1175,6 @@ onMounted(loadData)
       @close="deleteRecordTarget = null"
     />
 
-    <!-- Photo Lightbox -->
     <PhotoLightbox
       :open="Boolean(lightbox)"
       :src="lightbox?.src || ''"

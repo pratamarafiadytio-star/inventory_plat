@@ -19,7 +19,7 @@ function escapeCsvCell(val: unknown): string {
 
 function downloadCsvFile(filename: string, headers: string[], rows: Array<Array<unknown>>): void {
   const lines = [headers.map(escapeCsvCell).join(','), ...rows.map((r) => r.map(escapeCsvCell).join(','))]
-  // UTF-8 BOM agar Excel langsung membaca karakter Indonesia & simbol dengan benar
+
   const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
