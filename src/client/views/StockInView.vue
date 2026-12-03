@@ -1,32 +1,35 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  ArrowDownToLine,
   Ban,
   CheckCircle2,
-  Crown,
+  ClipboardList,
   Eye,
   FileDown,
-  FileSpreadsheet,
   History,
   Image as ImageIcon,
   Info,
   PackageCheck,
+  PackagePlus,
   Pencil,
   Plus,
   Search,
   Trash2,
+  UserCog,
 } from 'lucide-vue-next'
 import type { AppSettings, Item, RecipeRecord, StockInRecord } from '@shared/types'
 import { api } from '@/lib/api'
+import { resolveMediaUrl } from '@/lib/media'
 import { formatDateID, formatDateTimeID, formatQtySummary, todayISO } from '@/lib/format'
 import { downloadStockInReportPdf } from '@/lib/pdf'
+import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
+import SearchableSelect from '@/components/SearchableSelect.vue'
 
 interface StockInLineDraft {
   item_id: string
@@ -93,9 +96,27 @@ const lightbox = ref<{ src: string; title: string; subtitle: string } | null>(nu
 const itemMap = computed(() => new Map(items.value.map((i) => [i.id, i])))
 const selectedRecipe = computed(() => pendingRecipes.value.find((r) => r.id === recipeForm.recipe_id) || null)
 
+const itemSelectOptions = computed(() =>
+  items.value.map((it) => ({
+    value: it.id,
+    label: `${it.kode} — ${it.nama} (${it.ukuran})`,
+    sublabel: `Satuan: ${it.satuan}`,
+    badge: `Stok ${it.stok} ${it.satuan}`,
+  })),
+)
+
+const pendingRecipeOptions = computed(() =>
+  pendingRecipes.value.map((r) => ({
+    value: r.id,
+    label: `${r.recipe_code} — Tgl ${formatDateID(r.order_date)}`,
+    sublabel: `${r.items.length} jenis barang${r.is_edited ? ` • Diubah oleh ${r.edited_by_name}` : ''}`,
+    badge: r.is_edited ? 'Diedit' : 'Pending',
+  })),
+)
+
 function getItemPhoto(itemId?: string | null): string {
   if (!itemId) return ''
-  return itemMap.value.get(itemId)?.foto || ''
+  return resolveMediaUrl(itemMap.value.get(itemId)?.foto || '')
 }
 
 function openPhoto(itemId: string | null | undefined, nama: string, kode: string, ukuran: string) {
@@ -175,8 +196,17 @@ watch(search, () => {
   atasanPage.value = 1
 })
 
-async function loadData() {
-  loading.value = true
+function checkRecipeRouteQuery() {
+  const recipeQuery = String(route.query.recipe || '')
+  if (recipeQuery && pendingRecipes.value.some((r) => r.id === recipeQuery)) {
+    activeTab.value = 'atasan'
+    openModal('recipe', recipeQuery)
+    router.replace({ path: '/barang-masuk' })
+  }
+}
+
+async function loadData(silent = false) {
+  if (!silent && records.value.length === 0 && items.value.length === 0) loading.value = true
   try {
     const [itemsRes, recRes, setRes, recipeRes] = await Promise.all([
       api.items.list(),
@@ -188,19 +218,16 @@ async function loadData() {
     records.value = recRes.records
     settings.value = setRes.settings
     pendingRecipes.value = recipeRes.recipes.filter((r) => r.status === 'pending')
-
-    const recipeQuery = String(route.query.recipe || '')
-    if (recipeQuery && pendingRecipes.value.some((r) => r.id === recipeQuery)) {
-      activeTab.value = 'atasan'
-      openModal('recipe', recipeQuery)
-      router.replace({ path: '/barang-masuk' })
-    }
+    checkRecipeRouteQuery()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal memuat barang masuk.')
   } finally {
     loading.value = false
   }
 }
+
+useSyncOnActivate(() => loadData(true))
+onActivated(checkRecipeRouteQuery)
 
 function openModal(mode: 'manual' | 'recipe' = 'manual', recipeId = '') {
   entryMode.value = mode
@@ -404,21 +431,32 @@ onMounted(loadData)
 
 <template>
   <div :class="{ 'desktop-table-page': activeTab === 'manual' }">
+    <div class="precision-toolbar">
+      <div class="precision-toolbar-left">
+        <div class="precision-tabs-inline">
+          <button type="button" class="tab-btn" :class="{ active: activeTab === 'manual' }" @click="activeTab = 'manual'">
+            <PackageCheck :size="15" />
+            Barang Masuk Manual ({{ manualRecords.length }})
+          </button>
+          <button type="button" class="tab-btn" :class="{ active: activeTab === 'atasan' }" @click="activeTab = 'atasan'">
+            <UserCog :size="15" />
+            Barang Masuk dari Atasan
+            <span v-if="pendingRecipes.length > 0" class="tab-count-pill">{{ pendingRecipes.length }}</span>
+          </button>
+        </div>
 
-    <div class="toolbar">
-      <div class="tabs" style="margin-bottom: 0">
-        <button type="button" class="tab-btn" :class="{ active: activeTab === 'manual' }" @click="activeTab = 'manual'">
-          <PackageCheck :size="15" />
-          Barang Masuk Manual ({{ manualRecords.length }})
-        </button>
-        <button type="button" class="tab-btn" :class="{ active: activeTab === 'atasan' }" @click="activeTab = 'atasan'">
-          <Crown :size="15" />
-          Barang Masuk dari Atasan
-          <span v-if="pendingRecipes.length > 0" class="tab-count-pill">{{ pendingRecipes.length }}</span>
-        </button>
+        <div class="input-icon-wrap precision-search-box">
+          <Search :size="16" class="input-icon-left" />
+          <input
+            v-model="search"
+            type="text"
+            class="input input-with-icon"
+            placeholder="Cari kode transaksi, resep, nama barang, atau PIC..."
+          />
+        </div>
       </div>
 
-      <div class="toolbar-group">
+      <div class="precision-toolbar-right">
         <button
           type="button"
           class="btn btn-secondary"
@@ -440,18 +478,6 @@ onMounted(loadData)
       </div>
     </div>
 
-    <div class="toolbar" style="margin-top: -6px">
-      <div class="input-icon-wrap" style="flex: 1; max-width: 380px">
-        <Search :size="16" class="input-icon-left" />
-        <input
-          v-model="search"
-          type="text"
-          class="input input-with-icon"
-          placeholder="Cari kode transaksi, resep, nama barang, atau PIC..."
-        />
-      </div>
-    </div>
-
     <section v-if="activeTab === 'manual'" class="card table-scroll-card">
       <div class="card-header">
         <div>
@@ -461,23 +487,23 @@ onMounted(loadData)
       </div>
 
       <div class="table-wrap">
-        <table v-if="!loading && filteredManualRecords.length > 0" class="table">
+        <table v-if="!loading && filteredManualRecords.length > 0" class="table precision-table">
           <thead>
             <tr>
-              <th>Kode</th>
-              <th>Tanggal</th>
-              <th>Barang &amp; Ukuran</th>
-              <th class="text-right">Jumlah Masuk</th>
-              <th>Catatan</th>
-              <th>PIC &amp; Jam</th>
-              <th class="text-right">Aksi</th>
+              <th class="text-center">Kode</th>
+              <th class="text-center">Tanggal</th>
+              <th class="text-left" style="min-width: 210px">Barang &amp; Ukuran</th>
+              <th class="text-center">Jumlah Masuk</th>
+              <th class="text-center">Catatan</th>
+              <th class="text-center">PIC &amp; Jam</th>
+              <th class="text-center" style="min-width: 136px">Aksi</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="rec in paginatedManualRecords" :key="rec.id">
-              <td><code>{{ rec.batch_code || '-' }}</code></td>
-              <td class="text-sm">{{ formatDateID(rec.tanggal) }}</td>
-              <td>
+              <td class="text-center col-nowrap"><code class="code-chip">{{ rec.batch_code || '-' }}</code></td>
+              <td class="text-center text-sm col-nowrap">{{ formatDateID(rec.tanggal) }}</td>
+              <td class="text-left">
                 <div class="item-cell">
                   <button
                     v-if="getItemPhoto(rec.item_id)"
@@ -486,29 +512,33 @@ onMounted(loadData)
                     title="Klik perbesar foto"
                     @click="openPhoto(rec.item_id, rec.nama_barang, rec.kode_barang, rec.ukuran)"
                   >
-                    <img :src="getItemPhoto(rec.item_id)" :alt="rec.nama_barang" />
+                    <img :src="getItemPhoto(rec.item_id)" :alt="rec.nama_barang" decoding="async" />
                   </button>
                   <div v-else class="thumb-empty thumb-sm">
                     <ImageIcon :size="15" />
                   </div>
                   <div>
-                    <div class="font-bold">{{ rec.nama_barang }} ({{ rec.ukuran }})</div>
+                    <div class="font-bold cell-ellipsis" :title="`${rec.nama_barang} (${rec.ukuran})`">
+                      {{ rec.nama_barang }} ({{ rec.ukuran }})
+                    </div>
                     <div class="text-xs text-muted">{{ rec.kode_barang }}</div>
                   </div>
                 </div>
               </td>
-              <td class="text-right num">
+              <td class="text-center num col-nowrap">
                 <span class="badge badge-success">+{{ rec.jumlah }} {{ rec.satuan }}</span>
               </td>
-              <td class="text-sm text-muted">{{ rec.catatan || '-' }}</td>
-              <td>
+              <td class="text-center text-sm text-muted">
+                <span class="cell-clamp-2" :title="rec.catatan || '-'">{{ rec.catatan || '-' }}</span>
+              </td>
+              <td class="text-center">
                 <div class="pic-cell">
-                  <span class="pic-name">{{ rec.created_by_name || '-' }}</span>
-                  <span class="pic-time">{{ formatDateTimeID(rec.created_at) }}</span>
+                  <span class="pic-name cell-ellipsis">{{ rec.created_by_name || '-' }}</span>
+                  <span class="pic-time col-nowrap">{{ formatDateTimeID(rec.created_at) }}</span>
                 </div>
               </td>
-              <td class="text-right">
-                <div style="display: inline-flex; gap: 6px">
+              <td class="text-center col-nowrap">
+                <div class="precision-actions">
                   <button
                     type="button"
                     class="btn btn-secondary btn-sm btn-icon"
@@ -554,20 +584,20 @@ onMounted(loadData)
       <section class="section-card recipe-theme" style="margin-bottom: 18px">
         <div class="section-card-head">
           <h3 class="section-card-title">
-            <Crown :size="17" />
+            <UserCog :size="17" />
             Resep Barang Masuk dari Atasan — Menunggu ACC ({{ filteredPendingRecipes.length }})
           </h3>
           <span class="badge badge-indigo">Belum ada action — bisa ACC, Edit, atau Tolak</span>
         </div>
         <div class="table-wrap">
-          <table v-if="filteredPendingRecipes.length > 0" class="table">
+          <table v-if="filteredPendingRecipes.length > 0" class="table precision-table">
             <thead>
               <tr>
-                <th>Kode Resep</th>
-                <th>Tanggal Pesan</th>
-                <th>Rincian Barang</th>
-                <th>Diajukan Oleh</th>
-                <th class="text-right">Aksi Admin</th>
+                <th class="text-center">Kode Resep</th>
+                <th class="text-center">Tanggal Pesan</th>
+                <th class="text-left">Rincian Barang</th>
+                <th class="text-center">Diajukan Oleh</th>
+                <th class="text-center">Aksi Admin</th>
               </tr>
             </thead>
             <tbody>
@@ -642,23 +672,23 @@ onMounted(loadData)
         </div>
 
         <div class="table-wrap">
-          <table v-if="!loading && filteredAtasanRecords.length > 0" class="table">
+          <table v-if="!loading && filteredAtasanRecords.length > 0" class="table precision-table">
             <thead>
               <tr>
-                <th>Kode Resep</th>
-                <th>Tanggal ACC</th>
-                <th>Barang &amp; Ukuran</th>
-                <th class="text-right">Jumlah Masuk</th>
-                <th>Catatan</th>
-                <th>PIC &amp; Jam</th>
-                <th class="text-right">Aksi</th>
+                <th class="text-center">Kode Resep</th>
+                <th class="text-center">Tanggal ACC</th>
+                <th class="text-left" style="min-width: 210px">Barang &amp; Ukuran</th>
+                <th class="text-center">Jumlah Masuk</th>
+                <th class="text-center">Catatan</th>
+                <th class="text-center">PIC &amp; Jam</th>
+                <th class="text-center" style="min-width: 136px">Aksi</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="rec in paginatedAtasanRecords" :key="rec.id">
-                <td><code>{{ rec.recipe_code || rec.batch_code || '-' }}</code></td>
-                <td class="text-sm">{{ formatDateID(rec.tanggal) }}</td>
-                <td>
+                <td class="text-center col-nowrap"><code class="code-chip">{{ rec.recipe_code || rec.batch_code || '-' }}</code></td>
+                <td class="text-center text-sm col-nowrap">{{ formatDateID(rec.tanggal) }}</td>
+                <td class="text-left">
                   <div class="item-cell">
                     <button
                       v-if="getItemPhoto(rec.item_id)"
@@ -667,29 +697,33 @@ onMounted(loadData)
                       title="Klik perbesar foto"
                       @click="openPhoto(rec.item_id, rec.nama_barang, rec.kode_barang, rec.ukuran)"
                     >
-                      <img :src="getItemPhoto(rec.item_id)" :alt="rec.nama_barang" />
+                      <img :src="getItemPhoto(rec.item_id)" :alt="rec.nama_barang" decoding="async" />
                     </button>
                     <div v-else class="thumb-empty thumb-sm">
                       <ImageIcon :size="15" />
                     </div>
                     <div>
-                      <div class="font-bold">{{ rec.nama_barang }} ({{ rec.ukuran }})</div>
+                      <div class="font-bold cell-ellipsis" :title="`${rec.nama_barang} (${rec.ukuran})`">
+                        {{ rec.nama_barang }} ({{ rec.ukuran }})
+                      </div>
                       <div class="text-xs text-muted">{{ rec.kode_barang }}</div>
                     </div>
                   </div>
                 </td>
-                <td class="text-right num">
+                <td class="text-center num col-nowrap">
                   <span class="badge badge-success">+{{ rec.jumlah }} {{ rec.satuan }}</span>
                 </td>
-                <td class="text-sm text-muted">{{ rec.catatan || '-' }}</td>
-                <td>
+                <td class="text-center text-sm text-muted">
+                  <span class="cell-clamp-2" :title="rec.catatan || '-'">{{ rec.catatan || '-' }}</span>
+                </td>
+                <td class="text-center">
                   <div class="pic-cell">
-                    <span class="pic-name">{{ rec.created_by_name || '-' }}</span>
-                    <span class="pic-time">{{ formatDateTimeID(rec.created_at) }}</span>
+                    <span class="pic-name cell-ellipsis">{{ rec.created_by_name || '-' }}</span>
+                    <span class="pic-time col-nowrap">{{ formatDateTimeID(rec.created_at) }}</span>
                   </div>
                 </td>
-                <td class="text-right">
-                  <div style="display: inline-flex; gap: 6px">
+                <td class="text-center col-nowrap">
+                  <div class="precision-actions">
                     <button
                       type="button"
                       class="btn btn-secondary btn-sm btn-icon"
@@ -737,7 +771,7 @@ onMounted(loadData)
       title="Catat Barang Masuk"
       subtitle="Input banyak barang sekaligus (kode otomatis sistem) atau ACC & edit Resep Atasan"
       size="lg"
-      :icon="ArrowDownToLine"
+      :icon="PackagePlus"
       accent="emerald"
       @close="modalOpen = false"
     >
@@ -748,7 +782,7 @@ onMounted(loadData)
             Input Manual (Kode Sistem)
           </button>
           <button type="button" :class="{ active: entryMode === 'recipe' }" @click="entryMode = 'recipe'">
-            <FileSpreadsheet :size="15" />
+            <ClipboardList :size="15" />
             ACC Resep Atasan ({{ pendingRecipes.length }})
           </button>
         </div>
@@ -786,12 +820,14 @@ onMounted(loadData)
                     />
                     <ImageIcon v-else :size="16" />
                   </div>
-                  <select v-model="line.item_id" class="select select-sm" required>
-                    <option value="" disabled>-- Pilih barang --</option>
-                    <option v-for="it in items" :key="it.id" :value="it.id">
-                      {{ it.kode }} — {{ it.nama }} ({{ it.ukuran }}) • Stok: {{ it.stok }} {{ it.satuan }}
-                    </option>
-                  </select>
+                  <SearchableSelect
+                    v-model="line.item_id"
+                    :options="itemSelectOptions"
+                    size="sm"
+                    placeholder="-- Pilih barang --"
+                    search-placeholder="Cari kode, nama, atau ukuran..."
+                    required
+                  />
                 </div>
               </div>
               <div class="form-group">
@@ -831,13 +867,13 @@ onMounted(loadData)
             <div class="form-grid" style="margin-bottom: 14px">
               <div class="form-group full">
                 <label class="form-label">Pilih Kode Resep Atasan <span class="req">*</span></label>
-                <select v-model="recipeForm.recipe_id" class="select" required>
-                  <option v-for="r in pendingRecipes" :key="r.id" :value="r.id">
-                    {{ r.recipe_code }} — Tgl Pesan {{ formatDateID(r.order_date) }} ({{ r.items.length }} jenis barang){{
-                      r.is_edited ? ` [Diubah oleh ${r.edited_by_name}]` : ''
-                    }}
-                  </option>
-                </select>
+                <SearchableSelect
+                  v-model="recipeForm.recipe_id"
+                  :options="pendingRecipeOptions"
+                  placeholder="-- Pilih resep barang masuk --"
+                  search-placeholder="Cari kode resep..."
+                  required
+                />
               </div>
               <div class="form-group full">
                 <label class="form-label">Catatan Penerimaan (opsional)</label>
@@ -923,7 +959,7 @@ onMounted(loadData)
           :disabled="saving || (entryMode === 'recipe' && pendingRecipes.length === 0)"
         >
           <CheckCircle2 v-if="entryMode === 'recipe'" :size="16" />
-          <ArrowDownToLine v-else :size="16" />
+          <PackagePlus v-else :size="16" />
           {{
             saving
               ? 'Menyimpan...'
@@ -986,12 +1022,14 @@ onMounted(loadData)
                   />
                   <ImageIcon v-else :size="16" />
                 </div>
-                <select v-model="line.item_id" class="select select-sm" required>
-                  <option value="" disabled>-- Pilih barang --</option>
-                  <option v-for="it in items" :key="it.id" :value="it.id">
-                    {{ it.kode }} — {{ it.nama }} ({{ it.ukuran }}) • Stok: {{ it.stok }} {{ it.satuan }}
-                  </option>
-                </select>
+                <SearchableSelect
+                  v-model="line.item_id"
+                  :options="itemSelectOptions"
+                  size="sm"
+                  placeholder="-- Pilih barang --"
+                  search-placeholder="Cari kode, nama, atau ukuran..."
+                  required
+                />
               </div>
             </div>
             <div class="form-group">

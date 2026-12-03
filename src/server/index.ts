@@ -2,12 +2,56 @@ import { Hono, type Context } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import { sign, verify } from 'hono/jwt'
 import bcrypt from 'bcryptjs'
-import type { RecipeType, UserRole } from '@shared/types'
+import type { RecipeType, UserProfile, UserRole } from '@shared/types'
 import { isSupabaseConfigured, normalizeRole, type AuthUser, type Bindings } from './env'
 import { actorFromAuth, AppError, createStore } from './store'
 
 const AUTH_COOKIE_NAME = 'stokruang_session'
 const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7
+const AUTH_USER_CACHE_TTL_MS = 60_000
+const SERVER_READ_CACHE_TTL_MS = 20_000
+
+const authUserCache = new Map<string, { user: UserProfile; expiresAt: number }>()
+const serverReadCache = new Map<string, { payload: unknown; expiresAt: number }>()
+let defaultAccountsEnsured = false
+
+function clearServerReadCache() {
+  serverReadCache.clear()
+}
+
+async function cachedServerRead<T>(key: string, loader: () => Promise<T>): Promise<T> {
+  const now = Date.now()
+  const hit = serverReadCache.get(key)
+  if (hit && hit.expiresAt > now) {
+    return hit.payload as T
+  }
+  const value = await loader()
+  serverReadCache.set(key, { payload: value, expiresAt: now + SERVER_READ_CACHE_TTL_MS })
+  return value
+}
+
+function invalidateAuthUserCache(userId?: string) {
+  if (userId) authUserCache.delete(userId)
+  else authUserCache.clear()
+}
+
+async function resolveAuthenticatedUser(
+  store: ReturnType<typeof createStore>,
+  userId: string,
+): Promise<UserProfile | null> {
+  const now = Date.now()
+  const cached = authUserCache.get(userId)
+  if (cached && cached.expiresAt > now) {
+    return cached.user
+  }
+  const dbUser = await store.findUserById(userId)
+  if (dbUser && dbUser.is_active !== false) {
+    authUserCache.set(userId, { user: dbUser, expiresAt: now + AUTH_USER_CACHE_TTL_MS })
+  } else {
+    authUserCache.delete(userId)
+  }
+  return dbUser
+}
 
 type AppVariables = {
   user: AuthUser
@@ -60,7 +104,7 @@ async function requireAuth(
       return c.json({ error: 'Token sesi tidak valid.' }, 401)
     }
     const store = createStore(c.env)
-    const dbUser = await store.findUserById(decoded.sub)
+    const dbUser = await resolveAuthenticatedUser(store, decoded.sub)
     if (!dbUser) {
       deleteCookie(c, AUTH_COOKIE_NAME, { path: '/' })
       return c.json({ error: 'Akun tidak ditemukan. Silakan login kembali.' }, 401)
@@ -113,7 +157,10 @@ app.get('/api/health', (c) => {
 
 app.post('/api/auth/login', async (c) => {
   const store = createStore(c.env)
-  await store.ensureDefaultAccounts()
+  if (!defaultAccountsEnsured) {
+    await store.ensureDefaultAccounts()
+    defaultAccountsEnsured = true
+  }
 
   const body = await c.req.json<{ email?: string; password?: string }>().catch(() => ({ email: '', password: '' }))
   const email = (body.email || '').trim().toLowerCase()
@@ -159,6 +206,7 @@ app.post('/api/auth/login', async (c) => {
 })
 
 app.post('/api/auth/logout', (c) => {
+  invalidateAuthUserCache()
   deleteCookie(c, AUTH_COOKIE_NAME, { path: '/' })
   return c.json({ ok: true })
 })
@@ -171,7 +219,7 @@ app.get('/api/auth/me', async (c) => {
   }
   try {
     const decoded = (await verify(token, getJwtSecret(c), 'HS256')) as unknown as AuthUser
-    const user = await store.findUserById(decoded.sub)
+    const user = await resolveAuthenticatedUser(store, decoded.sub)
     if (!user || user.is_active === false) {
       deleteCookie(c, AUTH_COOKIE_NAME, { path: '/' })
       return c.json({ user: null, storage_mode: store.mode })
@@ -191,8 +239,66 @@ const ALLOWED_IMAGE_MIME: Record<string, string> = {
 }
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 const SAFE_MEDIA_KEY = /^[a-zA-Z0-9._-]+$/
+const MAX_HOT_MEDIA_CACHE_BYTES = 24 * 1024 * 1024
+const MAX_HOT_SINGLE_MEDIA_BYTES = 2 * 1024 * 1024
+
+interface HotMediaEntry {
+  body: ArrayBuffer
+  contentType: string
+  etag: string
+  size: number
+}
 
 const memoryMedia = new Map<string, { body: ArrayBuffer; contentType: string }>()
+const mediaHotCache = new Map<string, HotMediaEntry>()
+let mediaHotCacheBytes = 0
+
+function setHotMediaCache(key: string, body: ArrayBuffer, contentType: string, etag: string) {
+  const size = body.byteLength
+  if (size <= 0 || size > MAX_HOT_SINGLE_MEDIA_BYTES) return
+  const existing = mediaHotCache.get(key)
+  if (existing) {
+    mediaHotCacheBytes -= existing.size
+    mediaHotCache.delete(key)
+  }
+  while (mediaHotCacheBytes + size > MAX_HOT_MEDIA_CACHE_BYTES && mediaHotCache.size > 0) {
+    const oldestKey = mediaHotCache.keys().next().value
+    if (!oldestKey) break
+    const oldest = mediaHotCache.get(oldestKey)
+    if (oldest) mediaHotCacheBytes -= oldest.size
+    mediaHotCache.delete(oldestKey)
+  }
+  mediaHotCache.set(key, { body, contentType, etag, size })
+  mediaHotCacheBytes += size
+}
+
+function getHotMediaCache(key: string): HotMediaEntry | undefined {
+  const entry = mediaHotCache.get(key)
+  if (!entry) return undefined
+  mediaHotCache.delete(key)
+  mediaHotCache.set(key, entry)
+  return entry
+}
+
+function getEdgeCache(): Cache | null {
+  const cacheStorage = (globalThis as unknown as { caches?: { default?: Cache } }).caches
+  return cacheStorage?.default || null
+}
+
+app.use('/api/*', async (c, next) => {
+  await next()
+  const method = c.req.method
+  if (
+    (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') &&
+    c.req.path !== '/api/media/upload' &&
+    c.req.path !== '/api/auth/login'
+  ) {
+    clearServerReadCache()
+  }
+  if (!c.req.path.startsWith('/api/media/') && !c.res.headers.has('Cache-Control')) {
+    c.res.headers.set('Cache-Control', 'no-store')
+  }
+})
 
 app.post('/api/media/upload', requireAuth, async (c) => {
   const formData = await c.req.formData().catch(() => null)
@@ -215,18 +321,38 @@ app.post('/api/media/upload', requireAuth, async (c) => {
 
   const key = `item-${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${ext}`
   const buffer = await file.arrayBuffer()
+  const etag = `"m-${key}"`
 
   if (c.env.MEDIA_BUCKET) {
     await c.env.MEDIA_BUCKET.put(key, buffer, {
       httpMetadata: {
         contentType: file.type,
-        cacheControl: 'public, max-age=31536000, immutable',
+        cacheControl: 'public, max-age=31536000, s-maxage=31536000, immutable',
       },
     })
+    setHotMediaCache(key, buffer, file.type, etag)
+    const edgeCache = getEdgeCache()
+    if (edgeCache) {
+      const origin = new URL(c.req.url).origin
+      const cacheKey = new Request(`${origin}/api/media/${key}`, { method: 'GET' })
+      const cacheRes = new Response(buffer, {
+        headers: {
+          'Content-Type': file.type,
+          'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
+          ETag: etag,
+        },
+      })
+      try {
+        c.executionCtx.waitUntil(edgeCache.put(cacheKey, cacheRes))
+      } catch {
+        void edgeCache.put(cacheKey, cacheRes).catch(() => {})
+      }
+    }
     return c.json({ url: `/api/media/${key}`, key, storage: 'cloudflare-r2' }, 201)
   }
 
   memoryMedia.set(key, { body: buffer, contentType: file.type })
+  setHotMediaCache(key, buffer, file.type, etag)
   return c.json({ url: `/api/media/${key}`, key, storage: 'local-memory' }, 201)
 })
 
@@ -236,16 +362,72 @@ app.get('/api/media/:key', async (c) => {
     return c.json({ error: 'Nama file tidak valid.' }, 400)
   }
 
+  const ifNoneMatch = c.req.header('If-None-Match')
+  const hotHit = getHotMediaCache(key)
+  if (hotHit) {
+    if (ifNoneMatch && ifNoneMatch === hotHit.etag) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: hotHit.etag,
+          'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
+        },
+      })
+    }
+    return new Response(hotHit.body, {
+      headers: {
+        'Content-Type': hotHit.contentType,
+        'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
+        ETag: hotHit.etag,
+      },
+    })
+  }
+
   if (c.env.MEDIA_BUCKET) {
+    const edgeCache = getEdgeCache()
+    const cacheKey = edgeCache ? new Request(c.req.url, { method: 'GET' }) : null
+    if (edgeCache && cacheKey) {
+      const edgeHit = await edgeCache.match(cacheKey).catch(() => undefined)
+      if (edgeHit) return edgeHit
+    }
+
     const obj = await c.env.MEDIA_BUCKET.get(key)
     if (!obj) {
       return c.json({ error: 'File tidak ditemukan.' }, 404)
     }
+
+    const etag = obj.httpEtag || `"m-${key}"`
+    if (ifNoneMatch && ifNoneMatch === etag) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
+        },
+      })
+    }
+
     const headers = new Headers()
     obj.writeHttpMetadata(headers)
-    if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/octet-stream')
-    headers.set('Cache-Control', 'public, max-age=31536000, immutable')
-    headers.set('ETag', obj.httpEtag)
+    const contentType = headers.get('Content-Type') || 'application/octet-stream'
+    headers.set('Content-Type', contentType)
+    headers.set('Cache-Control', 'public, max-age=31536000, s-maxage=31536000, immutable')
+    headers.set('ETag', etag)
+
+    if (obj.size <= MAX_HOT_SINGLE_MEDIA_BYTES) {
+      const buf = await obj.arrayBuffer()
+      setHotMediaCache(key, buf, contentType, etag)
+      const res = new Response(buf, { headers })
+      if (edgeCache && cacheKey) {
+        try {
+          c.executionCtx.waitUntil(edgeCache.put(cacheKey, res.clone()))
+        } catch {
+          void edgeCache.put(cacheKey, res.clone()).catch(() => {})
+        }
+      }
+      return res
+    }
+
     return new Response(obj.body, { headers })
   }
 
@@ -256,7 +438,7 @@ app.get('/api/media/:key', async (c) => {
   return new Response(cached.body, {
     headers: {
       'Content-Type': cached.contentType,
-      'Cache-Control': 'public, max-age=3600',
+      'Cache-Control': 'public, max-age=31536000, immutable',
     },
   })
 })
@@ -306,13 +488,16 @@ app.post('/api/users', requireMaster, async (c) => {
 
   const password_hash = await bcrypt.hash(password, 10)
   const user = await store.createUser({ email, name, password_hash, role }, actor)
+  invalidateAuthUserCache(user.id)
   return c.json({ user }, 201)
 })
 
 app.delete('/api/users/:id', requireMaster, async (c) => {
   const store = createStore(c.env)
   const actor = actorFromAuth(c.get('user'))
-  await store.deleteUser(c.req.param('id') || '', actor)
+  const targetId = c.req.param('id') || ''
+  await store.deleteUser(targetId, actor)
+  invalidateAuthUserCache(targetId)
   return c.json({ ok: true })
 })
 
@@ -329,8 +514,9 @@ app.put('/api/users/:id', requireMaster, async (c) => {
     password_hash = await bcrypt.hash(body.password, 10)
   }
 
+  const targetId = c.req.param('id') || ''
   const user = await store.updateUser(
-    c.req.param('id') || '',
+    targetId,
     {
       name: body.name,
       email: body.email,
@@ -340,18 +526,19 @@ app.put('/api/users/:id', requireMaster, async (c) => {
     },
     actor,
   )
+  invalidateAuthUserCache(targetId)
   return c.json({ user })
 })
 
 app.get('/api/dashboard', async (c) => {
   const store = createStore(c.env)
-  const data = await store.getDashboard()
+  const data = await cachedServerRead(`dashboard:${store.mode}`, () => store.getDashboard())
   return c.json(data)
 })
 
 app.get('/api/items', async (c) => {
   const store = createStore(c.env)
-  const items = await store.listItems()
+  const items = await cachedServerRead(`items:${store.mode}`, () => store.listItems())
   return c.json({ items })
 })
 
@@ -400,7 +587,7 @@ app.get('/api/recipes', async (c) => {
   const store = createStore(c.env)
   const rawType = c.req.query('type')
   const type: RecipeType | undefined = rawType === 'in' || rawType === 'out' ? rawType : undefined
-  const recipes = await store.listRecipes(type)
+  const recipes = await cachedServerRead(`recipes:${store.mode}:${type || 'all'}`, () => store.listRecipes(type))
   return c.json({ recipes })
 })
 
@@ -437,7 +624,7 @@ app.delete('/api/recipes/:id', requireMaster, async (c) => {
 
 app.get('/api/stock-in', async (c) => {
   const store = createStore(c.env)
-  const records = await store.listStockIn()
+  const records = await cachedServerRead(`stock-in:${store.mode}`, () => store.listStockIn())
   return c.json({ records })
 })
 
@@ -466,7 +653,7 @@ app.delete('/api/stock-in/:id', async (c) => {
 
 app.get('/api/stock-out', async (c) => {
   const store = createStore(c.env)
-  const records = await store.listStockOut()
+  const records = await cachedServerRead(`stock-out:${store.mode}`, () => store.listStockOut())
   return c.json({ records })
 })
 
@@ -495,7 +682,7 @@ app.delete('/api/stock-out/:id', async (c) => {
 
 app.get('/api/pos', async (c) => {
   const store = createStore(c.env)
-  const pos = await store.listPOs()
+  const pos = await cachedServerRead(`pos:${store.mode}`, () => store.listPOs())
   return c.json({ pos })
 })
 
@@ -544,9 +731,17 @@ app.post('/api/pos/:id/payments', async (c) => {
   return c.json(result, 201)
 })
 
+app.put('/api/pos/:id/payments/:paymentId', async (c) => {
+  const store = createStore(c.env)
+  const actor = actorFromAuth(c.get('user'))
+  const body = await c.req.json()
+  const result = await store.updatePOPayment(c.req.param('id'), c.req.param('paymentId'), body, actor)
+  return c.json(result)
+})
+
 app.get('/api/stock-opnames', async (c) => {
   const store = createStore(c.env)
-  const records = await store.listStockOpnames()
+  const records = await cachedServerRead(`stock-opnames:${store.mode}`, () => store.listStockOpnames())
   return c.json({ records })
 })
 
@@ -576,7 +771,8 @@ app.delete('/api/stock-opnames/:id', async (c) => {
 app.get('/api/activities', async (c) => {
   const store = createStore(c.env)
   const limit = Number(c.req.query('limit') || 200)
-  const logs = await store.listActivities(Number.isFinite(limit) ? limit : 200)
+  const safeLimit = Number.isFinite(limit) ? limit : 200
+  const logs = await cachedServerRead(`activities:${store.mode}:${safeLimit}`, () => store.listActivities(safeLimit))
   return c.json({ logs })
 })
 

@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
-  Boxes,
   Building2,
   CheckCircle2,
-  Crown,
   Image as ImageIcon,
   Layers,
   Package,
@@ -19,20 +17,24 @@ import {
   Trash2,
   Upload,
   UserCheck,
+  UserCog,
   UserPlus,
   Users,
   UserX,
+  Warehouse,
 } from 'lucide-vue-next'
 import type { Item, UserProfile, UserRole } from '@shared/types'
 import { api } from '@/lib/api'
 import { formatDateTimeID, roleLabel } from '@/lib/format'
 import { useAuth } from '@/composables/useAuth'
 import { resizeLogoToDataUrl, useBranding } from '@/composables/useBranding'
+import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
+import SearchableSelect from '@/components/SearchableSelect.vue'
 
 interface ItemDraft {
   harga: number
@@ -52,6 +54,19 @@ const users = ref<UserProfile[]>([])
 const drafts = reactive<Record<string, ItemDraft>>({})
 const brokenFotoIds = reactive<Record<string, boolean>>({})
 const lightbox = ref<{ src: string; title: string; subtitle: string } | null>(null)
+
+const roleSelectOptions = [
+  {
+    value: 'administrator',
+    label: 'Administrator',
+    sublabel: 'Operasional Gudang, Stok, PO, SO',
+  },
+  {
+    value: 'master',
+    label: 'Master / Atasan',
+    sublabel: 'Akses Penuh, Buat Resep & Kelola Akun',
+  },
+]
 
 const itemSearch = ref('')
 const sizeFilter = ref('')
@@ -160,8 +175,8 @@ function userInitials(name: string): string {
     .join('')
 }
 
-async function loadAll() {
-  loading.value = true
+async function loadAll(silent = false) {
+  if (!silent && items.value.length === 0) loading.value = true
   try {
     const [itemsRes, setRes] = await Promise.all([api.items.list(), api.settings.get()])
     items.value = itemsRes.items
@@ -395,7 +410,8 @@ async function confirmToggleUserStatus() {
   }
 }
 
-onMounted(loadAll)
+useSyncOnActivate(() => loadAll(true))
+onMounted(() => loadAll(false))
 </script>
 
 <template>
@@ -438,7 +454,7 @@ onMounted(loadAll)
       <div class="card-header">
         <div>
           <h2 class="card-title" style="display: flex; align-items: center; gap: 8px">
-            <Crown :size="18" style="color: #d97706" />
+            <UserCog :size="18" style="color: #d97706" />
             Profil &amp; Logo Perusahaan (Tampilan Web)
           </h2>
           <p class="card-subtitle">
@@ -456,7 +472,7 @@ onMounted(loadAll)
             <div class="branding-upload-box">
               <div class="branding-logo-preview" :class="{ 'has-img': Boolean(storeForm.store_logo) }">
                 <img v-if="storeForm.store_logo" :src="storeForm.store_logo" :alt="storeForm.store_name" />
-                <Boxes v-else :size="30" />
+                <Warehouse v-else :size="30" />
               </div>
               <div style="flex: 1; min-width: 0">
                 <div class="font-bold" style="font-size: 14px; margin-bottom: 4px">Logo Perusahaan / Toko</div>
@@ -540,7 +556,7 @@ onMounted(loadAll)
               <div class="branding-mock-sidebar">
                 <div class="brand-mark" :class="{ 'has-custom-logo': Boolean(storeForm.store_logo) }">
                   <img v-if="storeForm.store_logo" :src="storeForm.store_logo" alt="Preview" class="brand-mark-img" />
-                  <Boxes v-else :size="20" />
+                  <Warehouse v-else :size="20" />
                 </div>
                 <div class="brand-text">
                   <span class="brand-name">{{ storeForm.store_name || 'Stokruang' }}</span>
@@ -558,7 +574,7 @@ onMounted(loadAll)
                   style="margin: 0 auto 8px; width: 52px; height: 52px"
                 >
                   <img v-if="storeForm.store_logo" :src="storeForm.store_logo" alt="Preview" />
-                  <Boxes v-else :size="24" />
+                  <Warehouse v-else :size="24" />
                 </div>
                 <div class="font-bold" style="font-size: 17px">{{ storeForm.store_name || 'Stokruang' }}</div>
                 <div class="text-xs text-muted">Masuk ke akun Anda</div>
@@ -874,7 +890,7 @@ onMounted(loadAll)
       <div class="card-header">
         <div>
           <h2 class="card-title" style="display: flex; align-items: center; gap: 8px">
-            <Crown :size="18" style="color: #d97706" />
+            <UserCog :size="18" style="color: #d97706" />
             Manajemen Akun Master &amp; Administrator
           </h2>
           <p class="card-subtitle">
@@ -895,7 +911,7 @@ onMounted(loadAll)
 
       <div v-if="!isMaster" class="card-body">
         <div class="alert alert-warning" style="margin-bottom: 0">
-          <Crown :size="18" style="flex-shrink: 0" />
+          <UserCog :size="18" style="flex-shrink: 0" />
           <div>
             Anda sedang login sebagai <strong>Administrator</strong>. Hanya akun <strong>Master (Atasan)</strong> yang
             dapat menambah, menonaktifkan, atau menghapus akun pengguna.
@@ -941,7 +957,7 @@ onMounted(loadAll)
               <td><code>{{ u.email }}</code></td>
               <td>
                 <span class="badge" :class="u.role === 'master' ? 'badge-master' : 'badge-admin'">
-                  <Crown v-if="u.role === 'master'" :size="11" />
+                  <UserCog v-if="u.role === 'master'" :size="11" />
                   <ShieldCheck v-else :size="11" />
                   {{ roleLabel(u.role) }}
                 </span>
@@ -1025,10 +1041,12 @@ onMounted(loadAll)
         </div>
         <div class="form-group" style="margin-bottom: 0">
           <label class="form-label">Peran Akun (Role) <span class="req">*</span></label>
-          <select v-model="userForm.role" class="select" required>
-            <option value="administrator">Administrator (Operasional Gudang, Stok, PO, SO)</option>
-            <option value="master">Master / Atasan (Akses Penuh, Buat Resep &amp; Kelola Akun)</option>
-          </select>
+          <SearchableSelect
+            v-model="userForm.role"
+            :options="roleSelectOptions"
+            search-placeholder="Cari role akun..."
+            required
+          />
         </div>
       </form>
 

@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  Boxes,
+  Warehouse,
   Check,
   Eye,
   EyeOff,
@@ -62,18 +62,13 @@ async function handleSubmit() {
       }
     } catch {}
 
-    startTransition('Memverifikasi kredensial & hak akses...')
-    await delay(420)
     startTransition(`Selamat datang, ${user.name}! Menyiapkan ruang kerja...`)
-    await delay(520)
-
     const redirectTarget =
       typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/')
         ? route.query.redirect
         : '/'
-    await router.replace(redirectTarget)
+    await Promise.all([router.replace(redirectTarget), delay(460)])
     toast.success(`Selamat datang, ${user.name}!`)
-    await delay(180)
     finishTransition()
   } catch (err) {
     finishTransition()
@@ -119,7 +114,7 @@ async function handleSubmit() {
               :alt="branding.storeName"
               @error="logoFailed = true"
             />
-            <Boxes v-else :size="20" />
+            <Warehouse v-else :size="20" />
           </div>
           <span class="login-hero-brand-name">{{ branding.storeName || 'Stokruang' }}</span>
         </div>
@@ -256,7 +251,7 @@ async function handleSubmit() {
               :alt="branding.storeName"
               @error="logoFailed = true"
             />
-            <Boxes v-else :size="28" />
+            <Warehouse v-else :size="28" />
           </div>
           <h2 class="login-card-title">{{ branding.storeName || 'Stokruang' }}</h2>
           <p class="login-card-sub">Masuk ke akun Anda</p>

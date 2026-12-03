@@ -32,7 +32,11 @@ const showGlobalBoot = computed(() => !authState.initialized || authState.transi
   <template v-if="authState.initialized">
     <RouterView v-if="isPublic" />
     <AppLayout v-else>
-      <RouterView />
+      <RouterView v-slot="{ Component }">
+        <KeepAlive :max="10">
+          <component :is="Component" />
+        </KeepAlive>
+      </RouterView>
     </AppLayout>
   </template>
 </template>

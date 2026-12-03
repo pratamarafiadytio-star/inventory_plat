@@ -3,19 +3,20 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   AlertTriangle,
-  ArrowDownToLine,
-  ArrowUpFromLine,
   Boxes,
-  ClipboardCheck,
-  FileSpreadsheet,
+  ClipboardList,
   Package,
+  PackageMinus,
+  PackagePlus,
   Plus,
-  ShoppingBag,
+  ScanBarcode,
+  Truck,
 } from 'lucide-vue-next'
 import type { DashboardSummary, StockInRecord, StockOutRecord } from '@shared/types'
 import { api } from '@/lib/api'
 import { formatDateShortID, formatRupiah, formatTimeID } from '@/lib/format'
 import { useAuth } from '@/composables/useAuth'
+import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
 import { useToast } from '@/composables/useToast'
 import StockFlowChart from '@/components/StockFlowChart.vue'
 
@@ -77,8 +78,8 @@ const unifiedMovements = computed<UnifiedMovement[]>(() => {
     .slice(0, 8)
 })
 
-async function loadDashboard() {
-  loading.value = true
+async function loadDashboard(silent = false) {
+  if (!silent && !summary.value) loading.value = true
   try {
     const [dash, inRes, outRes] = await Promise.all([
       api.dashboard.get(),
@@ -94,6 +95,8 @@ async function loadDashboard() {
     loading.value = false
   }
 }
+
+useSyncOnActivate(() => loadDashboard(true))
 
 const paymentProgressPct = computed(() => {
   if (!summary.value || summary.value.total_po_amount <= 0) return 0
@@ -135,7 +138,7 @@ onMounted(loadDashboard)
             <span>Barang Masuk</span>
           </button>
           <button type="button" class="btn btn-primary" @click="router.push('/pesanan')">
-            <ShoppingBag :size="16" />
+            <Truck :size="16" />
             <span>Buat PO</span>
           </button>
         </template>
@@ -153,7 +156,7 @@ onMounted(loadDashboard)
     >
       <div style="display: flex; align-items: center; gap: 10px">
         <div class="kpi-icon warning" style="width: 36px; height: 36px">
-          <FileSpreadsheet :size="18" />
+          <ClipboardList :size="18" />
         </div>
         <div>
           <div class="font-bold" style="color: #78350f; font-size: 13.5px">Informasi Resep Atasan</div>
@@ -186,7 +189,7 @@ onMounted(loadDashboard)
           class="btn btn-amber btn-sm"
           @click="router.push('/resep-atasan')"
         >
-          <FileSpreadsheet :size="14" />
+          <ClipboardList :size="14" />
           {{ (summary.edited_recipes_count || 0) > 0 ? 'Cek Perubahan Resep' : 'Buka Resep Atasan' }}
         </button>
         <button
@@ -195,7 +198,7 @@ onMounted(loadDashboard)
           class="btn btn-secondary btn-sm"
           @click="router.push('/barang-masuk')"
         >
-          <ArrowDownToLine :size="14" />
+          <PackagePlus :size="14" />
           Proses Masuk
         </button>
         <button
@@ -204,7 +207,7 @@ onMounted(loadDashboard)
           class="btn btn-secondary btn-sm"
           @click="router.push('/barang-keluar')"
         >
-          <ArrowUpFromLine :size="14" />
+          <PackageMinus :size="14" />
           Proses Keluar
         </button>
       </div>
@@ -254,7 +257,7 @@ onMounted(loadDashboard)
             <div class="kpi-value">{{ summary.total_po_count }}</div>
             <div class="kpi-meta">{{ summary.po_paid_count }} lunas &bull; {{ summary.po_unpaid_count + summary.po_partial_count }} berjalan</div>
           </div>
-          <div class="kpi-icon warning"><ShoppingBag :size="20" /></div>
+          <div class="kpi-icon warning"><Truck :size="20" /></div>
         </div>
       </div>
 
@@ -298,21 +301,21 @@ onMounted(loadDashboard)
               <table v-if="summary.recent_pos.length > 0" class="table">
                 <thead>
                   <tr>
-                    <th>No. PO</th>
-                    <th>Pelanggan</th>
-                    <th class="text-right">Total</th>
-                    <th>Status Pembayaran</th>
+                    <th class="text-center">No. PO</th>
+                    <th class="text-center">Pelanggan</th>
+                    <th class="text-center">Total</th>
+                    <th class="text-center">Status Pembayaran</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr v-for="po in summary.recent_pos" :key="po.id">
-                    <td class="font-semibold"><code>{{ po.po_number }}</code></td>
-                    <td>
+                    <td class="text-center font-semibold"><code>{{ po.po_number }}</code></td>
+                    <td class="text-center">
                       <div class="font-semibold">{{ po.customer_name }}</div>
                       <div class="text-xs text-muted">{{ formatDateShortID(po.order_date) }}</div>
                     </td>
-                    <td class="text-right num font-bold">{{ formatRupiah(po.total_amount) }}</td>
-                    <td>
+                    <td class="text-center num font-bold">{{ formatRupiah(po.total_amount) }}</td>
+                    <td class="text-center">
                       <span
                         class="badge"
                         :class="
@@ -360,7 +363,7 @@ onMounted(loadDashboard)
 
           <div class="quick-actions-grid">
             <RouterLink to="/stock-opname" class="quick-action-tile">
-              <ClipboardCheck :size="19" class="text-brand" />
+              <ScanBarcode :size="19" class="text-brand" />
               <span>Stock Opname</span>
             </RouterLink>
             <RouterLink to="/barang" class="quick-action-tile">
@@ -417,35 +420,35 @@ onMounted(loadDashboard)
           <table v-if="unifiedMovements.length > 0" class="table">
             <thead>
               <tr>
-                <th>Tanggal</th>
-                <th>Aktivitas</th>
-                <th>Barang</th>
-                <th>Sumber / Kode</th>
-                <th>PIC</th>
-                <th class="text-right">Jumlah</th>
+                <th class="text-center">Tanggal</th>
+                <th class="text-center">Aktivitas</th>
+                <th class="text-center">Barang</th>
+                <th class="text-center">Sumber / Kode</th>
+                <th class="text-center">PIC</th>
+                <th class="text-center">Jumlah</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="m in unifiedMovements" :key="m.id">
-                <td class="text-sm">{{ formatDateShortID(m.tanggal) }}</td>
-                <td>
+                <td class="text-center text-sm">{{ formatDateShortID(m.tanggal) }}</td>
+                <td class="text-center">
                   <span class="badge" :class="m.type === 'in' ? 'badge-success' : 'badge-danger'">
                     {{ m.type === 'in' ? 'Barang masuk' : 'Barang keluar' }}
                   </span>
                 </td>
-                <td>
+                <td class="text-center">
                   <div class="font-semibold">{{ m.barang }}</div>
                   <div class="text-xs text-muted">{{ m.kode }}</div>
                 </td>
-                <td><code>{{ m.sumber }}</code></td>
-                <td>
+                <td class="text-center"><code>{{ m.sumber }}</code></td>
+                <td class="text-center">
                   <div class="pic-cell">
                     <span class="pic-name">{{ m.pic }}</span>
                     <span class="pic-time">{{ formatTimeID(m.created_at) }}</span>
                   </div>
                 </td>
                 <td
-                  class="text-right num font-bold"
+                  class="text-center num font-bold"
                   :class="m.type === 'in' ? 'text-success' : 'text-danger'"
                 >
                   {{ m.type === 'in' ? '+' : '-' }}{{ m.jumlah }} {{ m.satuan }}

@@ -11,7 +11,7 @@ import {
   Plus,
   Receipt,
   Search,
-  ShoppingBag,
+  Truck,
   Trash2,
   Wallet,
 } from 'lucide-vue-next'
@@ -24,13 +24,16 @@ import type {
   PurchaseOrderSummary,
 } from '@shared/types'
 import { api } from '@/lib/api'
+import { resolveMediaUrl } from '@/lib/media'
 import { formatDateID, formatDateTimeID, formatRupiah, todayISO } from '@/lib/format'
 import { downloadInvoicePdf, downloadReceiptPdf } from '@/lib/pdf'
+import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
+import SearchableSelect from '@/components/SearchableSelect.vue'
 
 interface OrderLineDraft {
   item_id: string
@@ -54,9 +57,9 @@ const createForm = reactive({
   customer_name: '',
   order_date: todayISO(),
   notes: '',
-  initial_payment_amount: 0,
+  initial_payment_amount: '' as number | '',
   initial_payment_date: todayISO(),
-  initial_payment_notes: 'Pembayaran awal',
+  initial_payment_notes: '',
   lines: [{ item_id: '', qty: 1, unit_price: 0 }] as OrderLineDraft[],
 })
 
@@ -79,7 +82,16 @@ const paymentSaving = ref(false)
 const paymentForm = reactive({
   invoice_id: '',
   payment_date: todayISO(),
-  amount: 0,
+  amount: '' as number | '',
+  notes: '',
+})
+
+const editPaymentModalOpen = ref(false)
+const editPaymentSaving = ref(false)
+const editPaymentTarget = ref<POPaymentRecord | null>(null)
+const editPaymentForm = reactive({
+  payment_date: todayISO(),
+  amount: '' as number | '',
   notes: '',
 })
 
@@ -127,13 +139,62 @@ const itemByCodeSizeMap = computed(
 function getItemPhoto(itemId?: string | null, kode?: string, ukuran?: string): string {
   if (itemId) {
     const found = itemMap.value.get(itemId)
-    if (found?.foto) return found.foto
+    if (found?.foto) return resolveMediaUrl(found.foto)
   }
   if (kode && ukuran) {
-    return itemByCodeSizeMap.value.get(`${kode.toLowerCase()}::${ukuran.toLowerCase()}`)?.foto || ''
+    const found = itemByCodeSizeMap.value.get(`${kode.toLowerCase()}::${ukuran.toLowerCase()}`)?.foto || ''
+    return resolveMediaUrl(found)
   }
   return ''
 }
+
+const statusFilterOptions = [
+  { value: 'all', label: 'Semua Status' },
+  { value: 'Belum bayar', label: 'Belum bayar' },
+  { value: 'Sebagian', label: 'Sebagian' },
+  { value: 'Lunas', label: 'Lunas' },
+]
+
+const quickPoOptions = computed(() =>
+  pos.value.map((p) => ({
+    value: p.id,
+    label: `${p.po_number} — ${p.customer_name}`,
+    sublabel: formatDateID(p.order_date),
+    badge: p.status,
+  })),
+)
+
+const itemSelectOptions = computed(() =>
+  items.value.map((it) => ({
+    value: it.id,
+    label: `${it.kode} • ${it.nama} (${it.ukuran})`,
+    sublabel: `${formatRupiah(it.harga)} / ${it.satuan}`,
+    badge: `Stok ${it.stok}`,
+  })),
+)
+
+const addInvoiceOptions = computed(() => [
+  ...(addTargetPo.value?.invoices || []).map((inv) => ({
+    value: inv.id,
+    label: `Gabung ke ${inv.invoice_number}`,
+    sublabel: `Total ${formatRupiah(inv.total_amount)}`,
+    badge: inv.status,
+  })),
+  { value: 'new', label: '+ Buat Invoice Baru Terpisah', isAction: true },
+])
+
+const editPaymentInvoice = computed<POInvoiceSummary | null>(() => {
+  if (!activePo.value || !editPaymentTarget.value) return null
+  return activePo.value.invoices.find((inv) => inv.id === editPaymentTarget.value?.invoice_id) || null
+})
+
+const editPaymentMaxAllowed = computed(() => {
+  const inv = editPaymentInvoice.value
+  const target = editPaymentTarget.value
+  if (!inv || !target) return 0
+  const otherPaid = inv.payments.filter((p) => p.id !== target.id).reduce((s, p) => s + p.amount, 0)
+  return Math.max(0, inv.total_amount - otherPaid)
+})
 
 function openPhotoLightbox(src: string, title: string, subtitle = '') {
   if (!src) return
@@ -235,8 +296,8 @@ function onLineItemChange(line: OrderLineDraft) {
   }
 }
 
-async function loadAll() {
-  loading.value = true
+async function loadAll(silent = false) {
+  if (!silent && pos.value.length === 0 && items.value.length === 0) loading.value = true
   try {
     const [posRes, itemsRes, settingsRes] = await Promise.all([
       api.pos.list(),
@@ -256,14 +317,16 @@ async function loadAll() {
   }
 }
 
+useSyncOnActivate(() => loadAll(true))
+
 function openCreateModal() {
   const first = items.value[0]
   createForm.customer_name = ''
   createForm.order_date = todayISO()
   createForm.notes = ''
-  createForm.initial_payment_amount = 0
+  createForm.initial_payment_amount = ''
   createForm.initial_payment_date = todayISO()
-  createForm.initial_payment_notes = 'Pembayaran awal'
+  createForm.initial_payment_notes = ''
   createForm.lines = [{ item_id: first?.id || '', qty: 1, unit_price: first?.harga ?? 0 }]
   createModalOpen.value = true
 }
@@ -479,29 +542,68 @@ async function submitAddOrder() {
 function openPaymentModal(invoice: POInvoiceSummary) {
   paymentForm.invoice_id = invoice.id
   paymentForm.payment_date = todayISO()
-  paymentForm.amount = invoice.remaining_amount
+  paymentForm.amount = ''
   paymentForm.notes = ''
   paymentModalOpen.value = true
 }
 
 async function submitPayment() {
   if (!activePo.value) return
+  const amt = Number(paymentForm.amount)
+  if (paymentForm.amount === '' || !Number.isFinite(amt) || amt <= 0) {
+    toast.error('Nominal pembayaran wajib diisi lebih dari 0.')
+    return
+  }
   paymentSaving.value = true
   try {
     const res = await api.pos.recordPayment(activePo.value.id, {
       invoice_id: paymentForm.invoice_id,
       payment_date: paymentForm.payment_date,
-      amount: Number(paymentForm.amount),
+      amount: amt,
       notes: paymentForm.notes,
     })
     activePo.value = res.po
     paymentModalOpen.value = false
     toast.success(`Pembayaran dicatat — Kwitansi ${res.payment.receipt_number} siap diunduh.`)
-    await loadAll()
+    await loadAll(true)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal mencatat pembayaran.')
   } finally {
     paymentSaving.value = false
+  }
+}
+
+function openEditPaymentModal(payment: POPaymentRecord) {
+  editPaymentTarget.value = payment
+  editPaymentForm.payment_date = payment.payment_date
+  editPaymentForm.amount = payment.amount
+  editPaymentForm.notes = payment.notes || ''
+  editPaymentModalOpen.value = true
+}
+
+async function submitEditPayment() {
+  if (!activePo.value || !editPaymentTarget.value) return
+  const amt = Number(editPaymentForm.amount)
+  if (editPaymentForm.amount === '' || !Number.isFinite(amt) || amt <= 0) {
+    toast.error('Nominal pembayaran wajib diisi lebih dari 0.')
+    return
+  }
+  editPaymentSaving.value = true
+  try {
+    const res = await api.pos.updatePayment(activePo.value.id, editPaymentTarget.value.id, {
+      payment_date: editPaymentForm.payment_date,
+      amount: amt,
+      notes: editPaymentForm.notes,
+    })
+    activePo.value = res.po
+    editPaymentModalOpen.value = false
+    editPaymentTarget.value = null
+    toast.success(`Pembayaran ${res.payment.receipt_number} berhasil diperbarui.`)
+    await loadAll(true)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal memperbarui pembayaran.')
+  } finally {
+    editPaymentSaving.value = false
   }
 }
 
@@ -535,19 +637,27 @@ onMounted(loadAll)
           <Search :size="16" class="input-icon-left" />
           <input v-model="search" type="text" class="input input-with-icon" placeholder="Cari nomor PO atau pemesan..." />
         </div>
-        <select v-model="statusFilter" class="select select-sm" style="width: auto">
-          <option value="all">Semua Status</option>
-          <option value="Belum bayar">Belum bayar</option>
-          <option value="Sebagian">Sebagian</option>
-          <option value="Lunas">Lunas</option>
-        </select>
+        <div style="min-width: 155px">
+          <SearchableSelect
+            v-model="statusFilter"
+            :options="statusFilterOptions"
+            size="sm"
+            search-placeholder="Cari status PO..."
+          />
+        </div>
       </div>
 
       <div class="toolbar-group">
         <template v-if="pos.length > 0">
-          <select v-model="quickSelectedPoId" class="select select-sm" style="width: auto; max-width: 220px">
-            <option v-for="p in pos" :key="p.id" :value="p.id">{{ p.po_number }} — {{ p.customer_name }}</option>
-          </select>
+          <div style="width: 225px">
+            <SearchableSelect
+              v-model="quickSelectedPoId"
+              :options="quickPoOptions"
+              size="sm"
+              placeholder="-- Pilih PO --"
+              search-placeholder="Cari nomor PO atau pemesan..."
+            />
+          </div>
           <button
             type="button"
             class="btn btn-outline-brand btn-sm"
@@ -567,25 +677,25 @@ onMounted(loadAll)
 
     <div class="card table-scroll-card">
       <div class="table-wrap">
-        <table v-if="!loading && filteredPos.length > 0" class="table">
+        <table v-if="!loading && filteredPos.length > 0" class="table precision-table">
           <thead>
             <tr>
-              <th>Nomor PO</th>
-              <th>Foto Barang</th>
-              <th>Pemesan &amp; Tanggal</th>
+              <th class="text-center">Nomor PO</th>
+              <th class="text-center">Foto Barang</th>
+              <th class="text-center">Pemesan &amp; Tanggal</th>
               <th class="text-center">Invoice</th>
-              <th class="text-right">Total Tagihan</th>
-              <th class="text-right">Dibayar</th>
-              <th class="text-right">Sisa Tagihan</th>
-              <th>Status</th>
-              <th>PIC</th>
-              <th class="text-right">Aksi</th>
+              <th class="text-center">Total Tagihan</th>
+              <th class="text-center">Dibayar</th>
+              <th class="text-center">Sisa Tagihan</th>
+              <th class="text-center">Status</th>
+              <th class="text-center">PIC</th>
+              <th class="text-center" style="min-width: 158px">Aksi</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="po in paginatedPos" :key="po.id">
-              <td><code>{{ po.po_number }}</code></td>
-              <td>
+              <td class="text-center col-nowrap"><code class="code-chip">{{ po.po_number }}</code></td>
+              <td class="text-center">
                 <div v-if="getPoPreviewItems(po).length > 0" class="thumb-stack">
                   <template v-for="it in getPoPreviewItems(po).slice(0, 3)" :key="it.id">
                     <button
@@ -595,7 +705,7 @@ onMounted(loadAll)
                       :title="`Lihat foto ${it.nama} (${it.ukuran})`"
                       @click="openPhotoLightbox(it.foto, `${it.nama} (${it.ukuran})`, `${po.po_number} • ${it.kode}`)"
                     >
-                      <img :src="it.foto" :alt="it.nama" @error="markBrokenPhoto(it.foto)" />
+                      <img :src="resolveMediaUrl(it.foto)" :alt="it.nama" decoding="async" @error="markBrokenPhoto(it.foto)" />
                     </button>
                     <div v-else class="thumb-empty thumb-sm" :title="`${it.nama} (${it.ukuran}) — belum ada foto`">
                       <ImageIcon :size="14" />
@@ -609,29 +719,29 @@ onMounted(loadAll)
                   <ImageIcon :size="14" />
                 </div>
               </td>
-              <td>
+              <td class="text-center">
                 <div class="font-bold">{{ po.customer_name }}</div>
                 <div class="text-xs text-muted">{{ formatDateID(po.order_date) }}</div>
               </td>
-              <td class="text-center">
+              <td class="text-center col-nowrap">
                 <span class="badge badge-neutral">{{ po.invoice_count }} inv</span>
               </td>
-              <td class="text-right num font-bold">{{ formatRupiah(po.total_amount) }}</td>
-              <td class="text-right num font-semibold text-success">{{ formatRupiah(po.paid_amount) }}</td>
-              <td class="text-right num font-bold" :class="po.remaining_amount > 0 ? 'text-danger' : 'text-success'">
+              <td class="text-center num font-bold col-nowrap">{{ formatRupiah(po.total_amount) }}</td>
+              <td class="text-center num font-semibold text-success col-nowrap">{{ formatRupiah(po.paid_amount) }}</td>
+              <td class="text-center num font-bold col-nowrap" :class="po.remaining_amount > 0 ? 'text-danger' : 'text-success'">
                 {{ formatRupiah(po.remaining_amount) }}
               </td>
-              <td>
+              <td class="text-center col-nowrap">
                 <span class="badge" :class="statusBadge(po.status)">{{ po.status }}</span>
               </td>
-              <td>
+              <td class="text-center">
                 <div class="pic-cell">
                   <span class="pic-name">{{ po.created_by_name || '-' }}</span>
-                  <span class="pic-time">{{ formatDateTimeID(po.created_at) }}</span>
+                  <span class="pic-time col-nowrap">{{ formatDateTimeID(po.created_at) }}</span>
                 </div>
               </td>
-              <td class="text-right">
-                <div style="display: inline-flex; gap: 5px">
+              <td class="text-center col-nowrap">
+                <div class="precision-actions">
                   <button
                     type="button"
                     class="btn btn-secondary btn-icon"
@@ -690,7 +800,7 @@ onMounted(loadAll)
       @close="createModalOpen = false"
     >
       <template #icon>
-        <ShoppingBag :size="20" />
+        <Truck :size="20" />
       </template>
 
       <form id="create-po-form" @submit.prevent="submitCreatePO">
@@ -768,12 +878,15 @@ onMounted(loadAll)
                         <ImageIcon :size="15" />
                       </div>
                       <div style="flex: 1; min-width: 0">
-                        <select v-model="line.item_id" class="select select-sm" required @change="onLineItemChange(line)">
-                          <option value="" disabled>-- Pilih barang --</option>
-                          <option v-for="it in items" :key="it.id" :value="it.id">
-                            {{ it.kode }} • {{ it.nama }} ({{ it.ukuran }})
-                          </option>
-                        </select>
+                        <SearchableSelect
+                          v-model="line.item_id"
+                          :options="itemSelectOptions"
+                          size="sm"
+                          placeholder="-- Pilih barang --"
+                          search-placeholder="Cari kode, nama, atau ukuran..."
+                          required
+                          @change="onLineItemChange(line)"
+                        />
                         <div v-if="getLineItem(line.item_id)" class="text-xs text-muted" style="margin-top: 3px">
                           Default: {{ formatRupiah(getLineItem(line.item_id)!.harga) }}/{{ getLineItem(line.item_id)!.satuan }} &bull;
                           Stok: <strong>{{ getLineItem(line.item_id)!.stok }}</strong>
@@ -853,21 +966,22 @@ onMounted(loadAll)
                 <div class="input-addon-wrap">
                   <span class="input-addon left">Rp.</span>
                   <input
-                    v-model.number="createForm.initial_payment_amount"
+                    v-model="createForm.initial_payment_amount"
                     type="number"
                     min="0"
                     :max="createEstimatedTotal"
                     step="1"
                     class="num"
+                    placeholder="Kosongkan jika belum bayar"
                   />
                 </div>
-                <span class="form-hint">Isi 0 jika pelanggan membayar kemudian (Belum bayar).</span>
+                <span class="form-hint">Kosongkan jika pelanggan membayar kemudian (Belum bayar).</span>
               </div>
               <div class="form-group">
                 <label class="form-label">Tanggal Bayar Awal</label>
                 <input v-model="createForm.initial_payment_date" type="date" class="input" />
               </div>
-              <div v-if="createForm.initial_payment_amount > 0" class="form-group full">
+              <div v-if="(Number(createForm.initial_payment_amount) || 0) > 0" class="form-group full">
                 <label class="form-label">Catatan Pembayaran Awal</label>
                 <input
                   v-model="createForm.initial_payment_notes"
@@ -913,7 +1027,7 @@ onMounted(loadAll)
       @close="detailModalOpen = false"
     >
       <template #icon>
-        <ShoppingBag :size="20" />
+        <Truck :size="20" />
       </template>
 
       <div v-if="detailLoading" class="empty-state">Memuat rincian PO...</div>
@@ -1185,7 +1299,7 @@ onMounted(loadAll)
                       <th class="text-right">Nominal Bayar</th>
                       <th class="text-right">Sisa Setelahnya</th>
                       <th>PIC &amp; Jam</th>
-                      <th class="text-right">Kwitansi</th>
+                      <th class="text-right">Aksi &amp; Kwitansi</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1202,10 +1316,20 @@ onMounted(loadAll)
                         </div>
                       </td>
                       <td class="text-right">
-                        <button type="button" class="btn btn-secondary btn-sm" @click="printReceipt(pay)">
-                          <Receipt :size="14" />
-                          PDF
-                        </button>
+                        <div class="precision-actions">
+                          <button
+                            type="button"
+                            class="btn btn-outline-brand btn-sm btn-icon"
+                            title="Edit pembayaran"
+                            @click="openEditPaymentModal(pay)"
+                          >
+                            <Pencil :size="14" />
+                          </button>
+                          <button type="button" class="btn btn-secondary btn-sm" @click="printReceipt(pay)">
+                            <Receipt :size="14" />
+                            PDF
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   </tbody>
@@ -1244,12 +1368,13 @@ onMounted(loadAll)
           </div>
           <div class="form-group">
             <label class="form-label">Masukkan ke Invoice <span class="req">*</span></label>
-            <select v-model="addForm.invoice_id" class="select" required>
-              <option v-for="inv in addTargetPo?.invoices || []" :key="inv.id" :value="inv.id">
-                Gabung ke {{ inv.invoice_number }} ({{ inv.status }})
-              </option>
-              <option value="new">+ Buat Invoice Baru Terpisah</option>
-            </select>
+            <SearchableSelect
+              v-model="addForm.invoice_id"
+              :options="addInvoiceOptions"
+              placeholder="-- Pilih invoice --"
+              search-placeholder="Cari nomor invoice..."
+              required
+            />
           </div>
         </div>
 
@@ -1297,11 +1422,15 @@ onMounted(loadAll)
                       <div v-else class="thumb-empty thumb-sm">
                         <ImageIcon :size="15" />
                       </div>
-                      <select v-model="line.item_id" class="select select-sm" required @change="onLineItemChange(line)">
-                        <option v-for="it in items" :key="it.id" :value="it.id">
-                          {{ it.kode }} • {{ it.nama }} ({{ it.ukuran }}) — Stok: {{ it.stok }}
-                        </option>
-                      </select>
+                      <SearchableSelect
+                        v-model="line.item_id"
+                        :options="itemSelectOptions"
+                        size="sm"
+                        placeholder="-- Pilih barang --"
+                        search-placeholder="Cari kode, nama, atau ukuran..."
+                        required
+                        @change="onLineItemChange(line)"
+                      />
                     </div>
                   </td>
                   <td>
@@ -1388,15 +1517,19 @@ onMounted(loadAll)
             <div class="input-addon-wrap">
               <span class="input-addon left">Rp.</span>
               <input
-                v-model.number="paymentForm.amount"
+                v-model="paymentForm.amount"
                 type="number"
                 min="1"
                 :max="selectedPaymentInvoice?.remaining_amount ?? undefined"
                 step="1"
                 class="num"
+                placeholder="Masukkan nominal bayar..."
                 required
               />
             </div>
+            <span v-if="selectedPaymentInvoice" class="form-hint">
+              Maksimal pelunasan: <strong class="num">{{ formatRupiah(selectedPaymentInvoice.remaining_amount) }}</strong>
+            </span>
           </div>
           <div class="form-group full">
             <label class="form-label">Catatan Pembayaran</label>
@@ -1410,6 +1543,75 @@ onMounted(loadAll)
         <button type="submit" form="payment-form" class="btn btn-amber" :disabled="paymentSaving">
           <CreditCard :size="16" />
           {{ paymentSaving ? 'Menyimpan...' : 'Simpan Pembayaran & Buat Kwitansi' }}
+        </button>
+      </template>
+    </ModalDialog>
+
+    <ModalDialog
+      :open="editPaymentModalOpen"
+      :title="editPaymentTarget ? `Edit Pembayaran ${editPaymentTarget.receipt_number}` : 'Edit Pembayaran'"
+      :subtitle="
+        editPaymentTarget
+          ? `${editPaymentTarget.invoice_number} — Perbaiki nominal, tanggal, atau catatan jika salah ketik`
+          : ''
+      "
+      size="md"
+      accent="amber"
+      @close="editPaymentModalOpen = false"
+    >
+      <template #icon>
+        <Pencil :size="20" />
+      </template>
+
+      <form v-if="editPaymentTarget" id="edit-payment-form" @submit.prevent="submitEditPayment">
+        <div class="alert alert-info">
+          <div>
+            Perubahan nominal pembayaran akan otomatis menyinkronkan <strong>sisa tagihan</strong>,
+            <strong>status pelunasan PO</strong>, dan <strong>data kwitansi PDF</strong>.
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-group">
+            <label class="form-label">Tanggal Pembayaran <span class="req">*</span></label>
+            <input v-model="editPaymentForm.payment_date" type="date" class="input" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Nominal Pembayaran <span class="req">*</span></label>
+            <div class="input-addon-wrap">
+              <span class="input-addon left">Rp.</span>
+              <input
+                v-model="editPaymentForm.amount"
+                type="number"
+                min="1"
+                :max="editPaymentMaxAllowed || undefined"
+                step="1"
+                class="num"
+                placeholder="Masukkan nominal bayar..."
+                required
+              />
+            </div>
+            <span class="form-hint">
+              Batas maksimal tagihan invoice: <strong class="num">{{ formatRupiah(editPaymentMaxAllowed) }}</strong>
+            </span>
+          </div>
+          <div class="form-group full">
+            <label class="form-label">Catatan Pembayaran</label>
+            <input
+              v-model="editPaymentForm.notes"
+              type="text"
+              class="input"
+              placeholder="Mis. Koreksi nominal transfer / tunai"
+            />
+          </div>
+        </div>
+      </form>
+
+      <template #footer>
+        <button type="button" class="btn btn-secondary" @click="editPaymentModalOpen = false">Batal</button>
+        <button type="submit" form="edit-payment-form" class="btn btn-amber" :disabled="editPaymentSaving">
+          <Pencil :size="15" />
+          {{ editPaymentSaving ? 'Menyimpan...' : 'Simpan Koreksi Pembayaran' }}
         </button>
       </template>
     </ModalDialog>

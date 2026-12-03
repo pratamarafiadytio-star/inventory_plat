@@ -2,27 +2,28 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  ArrowDownToLine,
-  ArrowUpFromLine,
   Boxes,
-  ClipboardCheck,
-  Crown,
+  ClipboardList,
   FileSpreadsheet,
-  FileText,
   History,
-  LayoutDashboard,
   LogOut,
   Menu,
-  Package,
+  PackageMinus,
+  PackagePlus,
+  ScanBarcode,
   Settings,
   ShieldCheck,
-  ShoppingBag,
+  Truck,
+  UserCog,
+  Warehouse,
   X,
 } from 'lucide-vue-next'
 import { useAuth } from '@/composables/useAuth'
 import { useBranding } from '@/composables/useBranding'
 import { useToast } from '@/composables/useToast'
+import { api } from '@/lib/api'
 import { formatDateID, roleLabel, todayISO } from '@/lib/format'
+import { prefetchMainViews } from '@/router'
 
 const route = useRoute()
 const router = useRouter()
@@ -36,6 +37,11 @@ const logoLoadError = ref(false)
 
 onMounted(() => {
   loadBranding()
+  prefetchMainViews(isMaster.value)
+  setTimeout(() => {
+    void api.items.list().catch(() => {})
+    void api.settings.get().catch(() => {})
+  }, 200)
 })
 
 watch(
@@ -48,15 +54,63 @@ watch(
 watch(
   () => route.fullPath,
   () => {
-    scrollAreaRef.value?.scrollTo({ top: 0 })
-    window.scrollTo({ top: 0 })
+    if (scrollAreaRef.value) scrollAreaRef.value.scrollTop = 0
+    window.scrollTo(0, 0)
   },
 )
+
+function prefetchRouteData(path: string) {
+  if (path === '/') {
+    void api.dashboard.get().catch(() => {})
+    return
+  }
+  if (path === '/barang') {
+    void api.items.list().catch(() => {})
+    void api.settings.get().catch(() => {})
+    return
+  }
+  if (path === '/resep-atasan') {
+    void api.recipes.list().catch(() => {})
+    void api.items.list().catch(() => {})
+    return
+  }
+  if (path === '/barang-masuk') {
+    void api.stockIn.list().catch(() => {})
+    void api.items.list().catch(() => {})
+    void api.recipes.list('in').catch(() => {})
+    return
+  }
+  if (path === '/barang-keluar') {
+    void api.stockOut.list().catch(() => {})
+    void api.items.list().catch(() => {})
+    void api.recipes.list('out').catch(() => {})
+    return
+  }
+  if (path === '/pesanan') {
+    void api.pos.list().catch(() => {})
+    void api.items.list().catch(() => {})
+    return
+  }
+  if (path === '/stock-opname') {
+    void api.stockOpnames.list().catch(() => {})
+    void api.items.list().catch(() => {})
+    void api.settings.get().catch(() => {})
+    return
+  }
+  if (path === '/riwayat-aktivitas') {
+    void api.activities.list(250).catch(() => {})
+    return
+  }
+  if (path === '/pengaturan') {
+    void api.settings.get().catch(() => {})
+    if (isMaster.value) void api.users.list().catch(() => {})
+  }
+}
 
 interface NavItem {
   to: string
   label: string
-  icon: typeof LayoutDashboard
+  icon: typeof Warehouse
   exact?: boolean
   badge?: string
 }
@@ -65,8 +119,8 @@ const navGroups = computed<Array<{ label: string; items: NavItem[] }>>(() => [
   {
     label: 'Utama',
     items: [
-      { to: '/', label: 'Dashboard', icon: LayoutDashboard, exact: true },
-      { to: '/barang', label: 'Data Barang', icon: Package },
+      { to: '/', label: 'Dashboard', icon: Warehouse, exact: true },
+      { to: '/barang', label: 'Data Barang', icon: Boxes },
     ],
   },
   {
@@ -76,27 +130,27 @@ const navGroups = computed<Array<{ label: string; items: NavItem[] }>>(() => [
           {
             to: '/resep-atasan',
             label: 'Resep Atasan',
-            icon: FileSpreadsheet,
+            icon: ClipboardList,
             badge: 'Master',
           },
-          { to: '/stock-opname', label: 'Stock Opname', icon: ClipboardCheck },
+          { to: '/stock-opname', label: 'Stock Opname', icon: ScanBarcode },
         ]
       : [
           {
             to: '/resep-atasan',
             label: 'Daftar Resep',
-            icon: FileSpreadsheet,
+            icon: ClipboardList,
           },
-          { to: '/barang-masuk', label: 'Barang Masuk', icon: ArrowDownToLine },
-          { to: '/barang-keluar', label: 'Barang Keluar', icon: ArrowUpFromLine },
-          { to: '/pesanan', label: 'Pesanan / PO', icon: ShoppingBag },
-          { to: '/stock-opname', label: 'Stock Opname', icon: ClipboardCheck },
+          { to: '/barang-masuk', label: 'Barang Masuk', icon: PackagePlus },
+          { to: '/barang-keluar', label: 'Barang Keluar', icon: PackageMinus },
+          { to: '/pesanan', label: 'Pesanan / PO', icon: Truck },
+          { to: '/stock-opname', label: 'Stock Opname', icon: ScanBarcode },
         ],
   },
   {
     label: 'Kontrol & Sistem',
     items: [
-      { to: '/laporan', label: 'Laporan', icon: FileText },
+      { to: '/laporan', label: 'Laporan', icon: FileSpreadsheet },
       { to: '/riwayat-aktivitas', label: 'Riwayat Aktivitas', icon: History },
       { to: '/pengaturan', label: 'Pengaturan', icon: Settings },
     ],
@@ -141,7 +195,7 @@ async function handleLogout() {
             class="brand-mark-img"
             @error="logoLoadError = true"
           />
-          <Boxes v-else :size="20" />
+          <Warehouse v-else :size="20" />
         </div>
         <div class="brand-text">
           <span class="brand-name">{{ branding.storeName || 'Stokruang' }}</span>
@@ -168,6 +222,8 @@ async function handleLogout() {
             exact-active-class=""
             class="nav-link"
             :class="{ 'nav-active': isNavActive(item) }"
+            @mouseenter="prefetchRouteData(item.to)"
+            @touchstart.passive="prefetchRouteData(item.to)"
             @click="mobileOpen = false"
           >
             <component :is="item.icon" :size="18" class="nav-icon" />
@@ -185,7 +241,7 @@ async function handleLogout() {
           <div class="user-mini">
             <div class="user-mini-name">{{ authState.user?.name || 'Petugas' }}</div>
             <div class="user-mini-role">
-              <Crown v-if="isMaster" :size="11" />
+              <UserCog v-if="isMaster" :size="11" />
               <ShieldCheck v-else :size="11" />
               <span>{{ roleLabel(authState.user?.role) }}</span>
             </div>
@@ -211,7 +267,7 @@ async function handleLogout() {
 
         <div class="topbar-right">
           <span class="badge topbar-role-badge" :class="isMaster ? 'badge-master' : 'badge-admin'">
-            <Crown v-if="isMaster" :size="12" />
+            <UserCog v-if="isMaster" :size="12" />
             <ShieldCheck v-else :size="12" />
             <span>{{ roleLabel(authState.user?.role) }}</span>
           </span>
@@ -232,7 +288,7 @@ async function handleLogout() {
           class="footer-brand-link"
           title="Kunjungi daysheet.id"
         >
-          <img src="/daysheet-logo.png" alt="DaySheet.id" class="footer-brand-logo" />
+          <img src="/daysheet-logo.png" alt="DaySheet.id" decoding="async" class="footer-brand-logo" />
           <span class="footer-brand-sep" aria-hidden="true" />
           <span class="footer-brand-copy">
             &copy; {{ new Date().getFullYear() }} <strong>daysheet.id</strong> &bull; All rights reserved

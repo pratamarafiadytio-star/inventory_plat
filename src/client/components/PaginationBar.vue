@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-vue-next'
+import SearchableSelect from '@/components/SearchableSelect.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -60,9 +61,13 @@ function goTo(p: number) {
   if (clamped !== props.page) emit('update:page', clamped)
 }
 
-function onPageSizeChange(ev: Event) {
-  const val = Number((ev.target as HTMLSelectElement).value) || 10
-  emit('update:pageSize', val)
+const pageSizeOptions = computed(() =>
+  props.pageSizes.map((sz) => ({ value: sz, label: String(sz) })),
+)
+
+function onPageSizeChange(val: string | number) {
+  const num = Number(val) || 10
+  emit('update:pageSize', num)
   emit('update:page', 1)
 }
 </script>
@@ -75,12 +80,19 @@ function onPageSizeChange(ev: Event) {
     </div>
 
     <div class="pagination-controls">
-      <label class="pagination-size-wrap">
+      <div class="pagination-size-wrap">
         <span class="text-xs text-muted">Baris:</span>
-        <select :value="pageSize" class="select select-sm pagination-size-select" @change="onPageSizeChange">
-          <option v-for="sz in pageSizes" :key="sz" :value="sz">{{ sz }}</option>
-        </select>
-      </label>
+        <div class="pagination-size-select-wrap">
+          <SearchableSelect
+            :model-value="pageSize"
+            :options="pageSizeOptions"
+            size="sm"
+            :min-menu-width="110"
+            search-placeholder="Cari..."
+            @update:model-value="onPageSizeChange"
+          />
+        </div>
+      </div>
 
       <div class="pagination-btns">
         <button

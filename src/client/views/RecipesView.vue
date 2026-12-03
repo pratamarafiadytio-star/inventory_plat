@@ -2,30 +2,32 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   AlertCircle,
-  ArrowDownToLine,
-  ArrowUpFromLine,
   Ban,
   CheckCircle2,
-  Crown,
+  ClipboardList,
   Eye,
-  FileSpreadsheet,
   History,
   Image as ImageIcon,
+  PackageMinus,
+  PackagePlus,
   Pencil,
   Plus,
   Search,
   ShieldCheck,
   Trash2,
+  UserCog,
 } from 'lucide-vue-next'
 import type { Item, RecipeRecord, RecipeType } from '@shared/types'
 import { api } from '@/lib/api'
 import { formatDateID, formatDateTimeID, formatQtySummary, roleLabel, todayISO } from '@/lib/format'
 import { useAuth } from '@/composables/useAuth'
+import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
+import SearchableSelect from '@/components/SearchableSelect.vue'
 
 interface RecipeLineDraft {
   item_id: string
@@ -42,6 +44,38 @@ const search = ref('')
 const typeFilter = ref<'all' | RecipeType>('all')
 const statusFilter = ref<'all' | 'pending' | 'processed' | 'cancelled'>('all')
 const onlyEdited = ref(false)
+
+const typeFilterOptions = [
+  { value: 'all', label: 'Semua Tipe' },
+  { value: 'in', label: 'Resep Barang Masuk' },
+  { value: 'out', label: 'Resep Barang Keluar' },
+]
+
+const statusFilterOptions = [
+  { value: 'all', label: 'Semua Status' },
+  { value: 'pending', label: 'Menunggu Proses' },
+  { value: 'processed', label: 'Sudah Diproses' },
+  { value: 'cancelled', label: 'Dibatalkan' },
+]
+
+const createRecipeTypeOptions = [
+  { value: 'in', label: 'Resep Barang Masuk (Menambah Stok)' },
+  { value: 'out', label: 'Resep Barang Keluar (Mengurangi Stok)' },
+]
+
+const editRecipeTypeOptions = [
+  { value: 'in', label: 'Resep Barang Masuk' },
+  { value: 'out', label: 'Resep Barang Keluar' },
+]
+
+const itemSelectOptions = computed(() =>
+  items.value.map((it) => ({
+    value: it.id,
+    label: `${it.kode} — ${it.nama} (${it.ukuran})`,
+    sublabel: `Satuan: ${it.satuan}`,
+    badge: `Stok ${it.stok} ${it.satuan}`,
+  })),
+)
 
 const createModalOpen = ref(false)
 const createSaving = ref(false)
@@ -146,8 +180,8 @@ watch([search, typeFilter, statusFilter, onlyEdited], () => {
   currentPage.value = 1
 })
 
-async function loadAll() {
-  loading.value = true
+async function loadAll(silent = false) {
+  if (!silent && recipes.value.length === 0) loading.value = true
   try {
     const [recRes, itRes] = await Promise.all([api.recipes.list(), api.items.list()])
     recipes.value = recRes.recipes
@@ -161,6 +195,8 @@ async function loadAll() {
     loading.value = false
   }
 }
+
+useSyncOnActivate(() => loadAll(true))
 
 function openCreateModal(dir: RecipeType = 'in') {
   createForm.recipe_type = dir
@@ -369,7 +405,7 @@ onMounted(loadAll)
     </div>
 
     <div v-if="!isMaster" class="alert alert-info">
-      <FileSpreadsheet :size="18" style="flex-shrink: 0; margin-top: 1px" />
+      <ClipboardList :size="18" style="flex-shrink: 0; margin-top: 1px" />
       <div>
         Daftar resep dikirim oleh <strong>Master (Atasan)</strong>. Sebagai Administrator, Anda dapat
         <strong>mengedit data resep</strong> (jika ada penyesuaian lapangan) sebelum diproses ke stok — seluruh
@@ -388,22 +424,27 @@ onMounted(loadAll)
             placeholder="Cari kode resep, barang, atau PIC..."
           />
         </div>
-        <select v-model="typeFilter" class="select select-sm" style="width: auto">
-          <option value="all">Semua Tipe</option>
-          <option value="in">Resep Barang Masuk</option>
-          <option value="out">Resep Barang Keluar</option>
-        </select>
-        <select v-model="statusFilter" class="select select-sm" style="width: auto">
-          <option value="all">Semua Status</option>
-          <option value="pending">Menunggu Proses</option>
-          <option value="processed">Sudah Diproses</option>
-          <option value="cancelled">Dibatalkan</option>
-        </select>
+        <div style="min-width: 175px">
+          <SearchableSelect
+            v-model="typeFilter"
+            :options="typeFilterOptions"
+            size="sm"
+            search-placeholder="Cari tipe resep..."
+          />
+        </div>
+        <div style="min-width: 175px">
+          <SearchableSelect
+            v-model="statusFilter"
+            :options="statusFilterOptions"
+            size="sm"
+            search-placeholder="Cari status..."
+          />
+        </div>
       </div>
 
       <div v-if="isMaster" class="toolbar-group">
         <button type="button" class="btn btn-danger-outline" :disabled="items.length === 0" @click="openCreateModal('out')">
-          <ArrowUpFromLine :size="16" />
+          <PackageMinus :size="16" />
           Buat Resep Keluar
         </button>
         <button type="button" class="btn btn-primary" :disabled="items.length === 0" @click="openCreateModal('in')">
@@ -415,16 +456,16 @@ onMounted(loadAll)
 
     <div class="card table-scroll-card">
       <div class="table-wrap">
-        <table v-if="!loading && filteredRecipes.length > 0" class="table">
+        <table v-if="!loading && filteredRecipes.length > 0" class="table precision-table">
           <thead>
             <tr>
-              <th>Kode Resep</th>
-              <th>Tipe</th>
-              <th>Tanggal Pesan</th>
-              <th>Rincian Barang</th>
-              <th>Status &amp; Tracking</th>
-              <th>Pembuat / PIC</th>
-              <th class="text-right">Aksi</th>
+              <th class="text-center">Kode Resep</th>
+              <th class="text-center">Tipe</th>
+              <th class="text-center">Tanggal Pesan</th>
+              <th class="text-left">Rincian Barang</th>
+              <th class="text-center">Status &amp; Tracking</th>
+              <th class="text-center">Pembuat / PIC</th>
+              <th class="text-center">Aksi</th>
             </tr>
           </thead>
           <tbody>
@@ -433,27 +474,27 @@ onMounted(loadAll)
               :key="r.id"
               :style="r.is_edited ? 'background: #fffdf5' : ''"
             >
-              <td>
-                <code class="font-bold">{{ r.recipe_code }}</code>
+              <td class="text-center">
+                <code class="code-chip font-bold">{{ r.recipe_code }}</code>
                 <div v-if="r.notes" class="text-xs text-muted" style="margin-top: 3px">{{ r.notes }}</div>
               </td>
-              <td>
+              <td class="text-center col-nowrap">
                 <span class="badge" :class="r.recipe_type === 'in' ? 'badge-success' : 'badge-danger'">
-                  <ArrowDownToLine v-if="r.recipe_type === 'in'" :size="12" />
-                  <ArrowUpFromLine v-else :size="12" />
+                  <PackagePlus v-if="r.recipe_type === 'in'" :size="12" />
+                  <PackageMinus v-else :size="12" />
                   {{ r.recipe_type === 'in' ? 'Barang Masuk' : 'Barang Keluar' }}
                 </span>
               </td>
-              <td class="text-sm">{{ formatDateID(r.order_date) }}</td>
-              <td>
+              <td class="text-center text-sm col-nowrap">{{ formatDateID(r.order_date) }}</td>
+              <td class="text-left">
                 <div class="font-bold text-sm">{{ r.items.length }} jenis barang</div>
                 <div class="text-xs text-muted">
                   {{ r.items.slice(0, 2).map((x) => `${x.nama_barang} (${x.qty} ${x.satuan})`).join(', ') }}
                   <span v-if="r.items.length > 2"> +{{ r.items.length - 2 }} lainnya</span>
                 </div>
               </td>
-              <td>
-                <div style="display: flex; flex-direction: column; align-items: flex-start; gap: 5px">
+              <td class="text-center">
+                <div style="display: flex; flex-direction: column; align-items: center; gap: 5px">
                   <span class="badge" :class="statusBadge(r.status)">
                     {{ statusText(r.status) }}
                   </span>
@@ -467,15 +508,15 @@ onMounted(loadAll)
                   </div>
                 </div>
               </td>
-              <td class="text-xs">
+              <td class="text-center text-xs">
                 <div class="font-bold">Dibuat: {{ r.created_by_name }}</div>
                 <div class="text-muted">{{ formatDateTimeID(r.created_at) }}</div>
                 <div v-if="r.processed_by_name" class="text-brand font-semibold" style="margin-top: 3px">
                   Diproses: {{ r.processed_by_name }}
                 </div>
               </td>
-              <td class="text-right">
-                <div style="display: inline-flex; gap: 7px; align-items: center">
+              <td class="text-center col-nowrap">
+                <div class="precision-actions">
                   <button type="button" class="btn btn-secondary btn-sm" @click="openDetailModal(r)">
                     <Eye :size="14" />
                     {{ !isMaster && r.status === 'pending' ? 'Rincian / ACC' : 'Lihat' }}
@@ -532,7 +573,7 @@ onMounted(loadAll)
       :title="createForm.recipe_type === 'in' ? 'Buat Resep Barang Masuk' : 'Buat Resep Barang Keluar'"
       subtitle="Bungkus beberapa barang dan jumlahnya ke dalam satu Kode Resep untuk diproses gudang"
       size="lg"
-      :icon="FileSpreadsheet"
+      :icon="ClipboardList"
       :tone="createForm.recipe_type === 'in' ? 'brand' : 'warning'"
       @close="createModalOpen = false"
     >
@@ -540,10 +581,11 @@ onMounted(loadAll)
         <div class="form-grid" style="margin-bottom: 14px">
           <div class="form-group">
             <label class="form-label">Tipe Resep <span class="req">*</span></label>
-            <select v-model="createForm.recipe_type" class="select">
-              <option value="in">Resep Barang Masuk (Menambah Stok)</option>
-              <option value="out">Resep Barang Keluar (Mengurangi Stok)</option>
-            </select>
+            <SearchableSelect
+              v-model="createForm.recipe_type"
+              :options="createRecipeTypeOptions"
+              search-placeholder="Cari tipe resep..."
+            />
           </div>
           <div class="form-group">
             <label class="form-label">Tanggal Pesan / Instruksi <span class="req">*</span></label>
@@ -590,12 +632,14 @@ onMounted(loadAll)
                   />
                   <ImageIcon v-else :size="16" />
                 </div>
-                <select v-model="line.item_id" class="select select-sm" required>
-                  <option value="" disabled>-- Pilih barang --</option>
-                  <option v-for="it in items" :key="it.id" :value="it.id">
-                    {{ it.kode }} — {{ it.nama }} ({{ it.ukuran }}) • Stok: {{ it.stok }} {{ it.satuan }}
-                  </option>
-                </select>
+                <SearchableSelect
+                  v-model="line.item_id"
+                  :options="itemSelectOptions"
+                  size="sm"
+                  placeholder="-- Pilih barang --"
+                  search-placeholder="Cari kode, nama, atau ukuran..."
+                  required
+                />
               </div>
             </div>
             <div class="form-group">
@@ -656,10 +700,11 @@ onMounted(loadAll)
           </div>
           <div v-if="isMaster" class="form-group">
             <label class="form-label">Tipe Resep <span class="req">*</span></label>
-            <select v-model="editForm.recipe_type" class="select">
-              <option value="in">Resep Barang Masuk</option>
-              <option value="out">Resep Barang Keluar</option>
-            </select>
+            <SearchableSelect
+              v-model="editForm.recipe_type"
+              :options="editRecipeTypeOptions"
+              search-placeholder="Cari tipe resep..."
+            />
           </div>
           <div class="form-group">
             <label class="form-label">Tanggal Pesan / Instruksi <span class="req">*</span></label>
@@ -701,12 +746,14 @@ onMounted(loadAll)
                   />
                   <ImageIcon v-else :size="16" />
                 </div>
-                <select v-model="line.item_id" class="select select-sm" required>
-                  <option value="" disabled>-- Pilih barang --</option>
-                  <option v-for="it in items" :key="it.id" :value="it.id">
-                    {{ it.kode }} — {{ it.nama }} ({{ it.ukuran }}) • Stok: {{ it.stok }} {{ it.satuan }}
-                  </option>
-                </select>
+                <SearchableSelect
+                  v-model="line.item_id"
+                  :options="itemSelectOptions"
+                  size="sm"
+                  placeholder="-- Pilih barang --"
+                  search-placeholder="Cari kode, nama, atau ukuran..."
+                  required
+                />
               </div>
             </div>
             <div class="form-group">
@@ -755,7 +802,7 @@ onMounted(loadAll)
           : ''
       "
       size="lg"
-      :icon="FileSpreadsheet"
+      :icon="ClipboardList"
       :tone="activeRecipe?.recipe_type === 'out' ? 'warning' : 'brand'"
       @close="detailModalOpen = false"
     >
@@ -858,7 +905,7 @@ onMounted(loadAll)
               >
                 <div style="display: flex; align-items: center; gap: 7px">
                   <span class="badge" :class="rev.edited_by_role === 'master' ? 'badge-master' : 'badge-admin'">
-                    <Crown v-if="rev.edited_by_role === 'master'" :size="11" />
+                    <UserCog v-if="rev.edited_by_role === 'master'" :size="11" />
                     <ShieldCheck v-else :size="11" />
                     {{ roleLabel(rev.edited_by_role) }}
                   </span>

@@ -19,14 +19,17 @@ import {
 } from 'lucide-vue-next'
 import type { AppSettings, Item, StockInRecord, StockOutRecord } from '@shared/types'
 import { api } from '@/lib/api'
+import { resolveMediaUrl } from '@/lib/media'
 import { formatDateTimeID, formatQtySummary, formatRupiah, todayISO } from '@/lib/format'
 import { downloadStockMovementReportPdf } from '@/lib/pdf'
 import { exportStockMovementCsv } from '@/lib/export'
+import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
+import SearchableSelect, { type SelectOption } from '@/components/SearchableSelect.vue'
 
 const toast = useToast()
 
@@ -147,6 +150,37 @@ const unitOptions = computed(() => {
 
 const itemNameOptions = computed(() => settings.value?.item_name_options || [])
 
+const itemNameSelectOptions = computed<SelectOption[]>(() =>
+  itemNameOptions.value.map((n) => ({ value: n, label: n })),
+)
+
+const sizeSelectOptions = computed<SelectOption[]>(() => {
+  const out: SelectOption[] = []
+  const seen = new Set<string>()
+  const cats = settings.value?.size_categories || []
+  if (cats.length > 0) {
+    for (const cat of cats) {
+      for (const sz of cat.sizes || []) {
+        if (!sz || seen.has(sz)) continue
+        seen.add(sz)
+        out.push({ value: sz, label: sz, group: cat.name })
+      }
+    }
+  }
+  for (const sz of sizeOptions.value) {
+    if (!sz || seen.has(sz)) continue
+    seen.add(sz)
+    out.push({ value: sz, label: sz, group: cats.length > 0 ? 'Lainnya' : undefined })
+  }
+  out.push({ value: '__ADD_NEW__', label: '+ Tambah ukuran baru...', isAction: true })
+  return out
+})
+
+const unitSelectOptions = computed<SelectOption[]>(() => [
+  ...unitOptions.value.map((u) => ({ value: u, label: u })),
+  { value: '__ADD_NEW__', label: '+ Tambah satuan baru...', isAction: true },
+])
+
 const activeUnit = computed(() => (form.satuan || unitOptions.value[0] || 'pcs').trim())
 
 const estimatedStockValue = computed(
@@ -188,18 +222,25 @@ watch([search, onlyLowStock], () => {
   currentPage.value = 1
 })
 
-async function loadData() {
-  loading.value = true
+async function loadData(silent = false) {
+  if (!silent && items.value.length === 0) loading.value = true
   try {
     const [itemsRes, settingsRes] = await Promise.all([api.items.list(), api.settings.get()])
     items.value = itemsRes.items
     settings.value = settingsRes.settings
+    for (const key of Object.keys(brokenImgIds)) delete brokenImgIds[key]
+    if (detailItem.value) {
+      const updatedDetail = items.value.find((x) => x.id === detailItem.value?.id)
+      if (updatedDetail) detailItem.value = updatedDetail
+    }
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal memuat data barang.')
   } finally {
     loading.value = false
   }
 }
+
+useSyncOnActivate(() => loadData(true))
 
 function openCreate() {
   editingId.value = null
@@ -291,18 +332,16 @@ async function saveInlineOption(kind: 'size' | 'unit') {
   }
 }
 
-function onSizeSelectChange(ev: Event) {
-  const val = (ev.target as HTMLSelectElement).value
-  if (val === '__ADD_NEW__') {
+function onSizeSelectChange(val: string | number) {
+  if (String(val) === '__ADD_NEW__') {
     addingSize.value = true
     newInlineSize.value = ''
     form.ukuran = sizeOptions.value[0] || ''
   }
 }
 
-function onUnitSelectChange(ev: Event) {
-  const val = (ev.target as HTMLSelectElement).value
-  if (val === '__ADD_NEW__') {
+function onUnitSelectChange(val: string | number) {
+  if (String(val) === '__ADD_NEW__') {
     addingUnit.value = true
     newInlineUnit.value = ''
     form.satuan = unitOptions.value[0] || 'pcs'
@@ -338,7 +377,7 @@ async function handleSave() {
   saving.value = true
   try {
     if (editingId.value) {
-      await api.items.update(editingId.value, {
+      const res = await api.items.update(editingId.value, {
         kode: form.kode,
         nama: form.nama,
         ukuran: form.ukuran,
@@ -346,9 +385,12 @@ async function handleSave() {
         harga: Number(form.harga),
         foto: form.foto,
       })
+      items.value = items.value.map((x) => (x.id === res.item.id ? res.item : x))
+      delete brokenImgIds[res.item.id]
+      if (detailItem.value?.id === res.item.id) detailItem.value = res.item
       toast.success(`Data barang "${form.nama}" berhasil diperbarui.`)
     } else {
-      await api.items.create({
+      const res = await api.items.create({
         kode: form.kode,
         nama: form.nama,
         ukuran: form.ukuran,
@@ -357,6 +399,7 @@ async function handleSave() {
         foto: form.foto,
         stok_awal: Number(form.stok_awal),
       })
+      items.value = [res.item, ...items.value]
       toast.success(`Barang baru "${form.nama}" (${form.stok_awal} ${activeUnit.value}) berhasil ditambahkan.`)
     }
 
@@ -497,9 +540,9 @@ onMounted(loadData)
 
 <template>
   <div class="desktop-table-page">
-    <div class="toolbar">
-      <div class="toolbar-group" style="flex: 1; min-width: 240px">
-        <div class="input-icon-wrap" style="flex: 1; max-width: 340px">
+    <div class="precision-toolbar">
+      <div class="precision-toolbar-left">
+        <div class="input-icon-wrap precision-search-box">
           <Search :size="16" class="input-icon-left" />
           <input
             v-model="search"
@@ -508,24 +551,14 @@ onMounted(loadData)
             placeholder="Cari kode, nama barang, atau ukuran..."
           />
         </div>
-        <label
-          style="
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            font-size: 13px;
-            cursor: pointer;
-            font-weight: 600;
-            color: var(--text-secondary);
-          "
-        >
+        <label class="precision-check-pill" :class="{ active: onlyLowStock }">
           <input v-model="onlyLowStock" type="checkbox" />
-          Stok menipis (&le; {{ lowStockThreshold }})
+          <span>Stok menipis (&le; {{ lowStockThreshold }})</span>
         </label>
       </div>
 
-      <div class="toolbar-group">
-        <div class="tabs" style="margin-bottom: 0">
+      <div class="precision-toolbar-right">
+        <div class="precision-tabs-inline">
           <button type="button" class="tab-btn" :class="{ active: viewMode === 'table' }" @click="viewMode = 'table'">
             <List :size="15" />
             Tabel
@@ -548,22 +581,22 @@ onMounted(loadData)
 
     <div v-if="viewMode === 'table'" class="card table-scroll-card">
       <div class="table-wrap">
-        <table v-if="!loading && filteredItems.length > 0" class="table">
+        <table v-if="!loading && filteredItems.length > 0" class="table precision-table">
           <thead>
             <tr>
-              <th>Foto &amp; Nama Barang</th>
-              <th>Kode</th>
-              <th>Ukuran</th>
-              <th>Satuan</th>
-              <th class="text-right">Harga Satuan</th>
-              <th class="text-right">Stok Awal</th>
-              <th class="text-right">Stok Saat Ini</th>
-              <th class="text-right">Aksi</th>
+              <th class="text-left" style="min-width: 210px">Foto &amp; Nama Barang</th>
+              <th class="text-center">Kode</th>
+              <th class="text-center">Ukuran</th>
+              <th class="text-center">Satuan</th>
+              <th class="text-center">Harga Satuan</th>
+              <th class="text-center">Stok Awal</th>
+              <th class="text-center">Stok Saat Ini</th>
+              <th class="text-center" style="min-width: 136px">Aksi</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="item in paginatedItems" :key="item.id">
-              <td>
+              <td class="text-left">
                 <div class="item-cell">
                   <div
                     class="item-thumb"
@@ -572,34 +605,35 @@ onMounted(loadData)
                   >
                     <img
                       v-if="hasValidPhoto(item)"
-                      :src="item.foto"
+                      :src="resolveMediaUrl(item.foto)"
                       :alt="item.nama"
+                      decoding="async"
                       @error="brokenImgIds[item.id] = true"
                     />
                     <ImageIcon v-else :size="18" />
                   </div>
                   <div>
-                    <div class="font-bold">{{ item.nama }}</div>
+                    <div class="font-bold cell-ellipsis" :title="item.nama">{{ item.nama }}</div>
                     <div class="text-xs text-muted">
                       {{ hasValidPhoto(item) ? 'Klik foto untuk perbesar' : 'Belum ada foto' }}
                     </div>
                   </div>
                 </div>
               </td>
-              <td><code>{{ item.kode }}</code></td>
-              <td><span class="badge badge-neutral">{{ item.ukuran }}</span></td>
-              <td class="font-semibold">{{ item.satuan }}</td>
-              <td class="text-right num font-bold">
+              <td class="text-center col-nowrap"><code class="code-chip">{{ item.kode }}</code></td>
+              <td class="text-center col-nowrap"><span class="badge badge-neutral">{{ item.ukuran }}</span></td>
+              <td class="text-center font-semibold col-nowrap">{{ item.satuan }}</td>
+              <td class="text-center num font-bold col-nowrap">
                 {{ formatRupiah(item.harga) }}<span class="text-xs text-muted font-semibold">/{{ item.satuan }}</span>
               </td>
-              <td class="text-right num text-muted">{{ item.stok_awal }} {{ item.satuan }}</td>
-              <td class="text-right num">
+              <td class="text-center num text-muted col-nowrap">{{ item.stok_awal }} {{ item.satuan }}</td>
+              <td class="text-center num col-nowrap">
                 <span class="badge" :class="item.stok <= lowStockThreshold ? 'badge-danger' : 'badge-success'">
                   {{ item.stok }} {{ item.satuan }}
                 </span>
               </td>
-              <td class="text-right">
-                <div style="display: inline-flex; gap: 6px">
+              <td class="text-center col-nowrap">
+                <div class="precision-actions">
                   <button
                     type="button"
                     class="btn btn-secondary btn-sm btn-icon"
@@ -651,8 +685,10 @@ onMounted(loadData)
           <div class="item-product-media" @click="hasValidPhoto(item) ? (previewItem = item) : openEdit(item)">
             <img
               v-if="hasValidPhoto(item)"
-              :src="item.foto"
+              :src="resolveMediaUrl(item.foto)"
               :alt="item.nama"
+              loading="lazy"
+              decoding="async"
               @error="brokenImgIds[item.id] = true"
             />
             <div v-else style="display: flex; flex-direction: column; align-items: center; gap: 6px">
@@ -733,7 +769,7 @@ onMounted(loadData)
 
         <div class="photo-upload-card">
           <div class="photo-upload-preview">
-            <img v-if="form.foto" :src="form.foto" :alt="form.nama || 'Preview'" />
+            <img v-if="form.foto" :src="resolveMediaUrl(form.foto)" :alt="form.nama || 'Preview'" />
             <ImageIcon v-else :size="26" />
           </div>
 
@@ -795,15 +831,14 @@ onMounted(loadData)
             </div>
           </div>
 
-          <select
+          <SearchableSelect
             v-if="nameInputMode === 'select' && itemNameOptions.length > 0"
             v-model="form.nama"
-            class="select"
+            :options="itemNameSelectOptions"
+            placeholder="-- Pilih nama barang dari pengaturan --"
+            search-placeholder="Cari nama barang..."
             required
-          >
-            <option value="" disabled>-- Pilih nama barang dari pengaturan --</option>
-            <option v-for="n in itemNameOptions" :key="n" :value="n">{{ n }}</option>
-          </select>
+          />
           <input
             v-else
             v-model="form.nama"
@@ -832,11 +867,14 @@ onMounted(loadData)
                 {{ addingSize ? 'Tutup' : 'Tambah Baru' }}
               </button>
             </div>
-            <select v-model="form.ukuran" class="select" required @change="onSizeSelectChange">
-              <option value="" disabled>-- Pilih ukuran --</option>
-              <option v-for="sz in sizeOptions" :key="sz" :value="sz">{{ sz }}</option>
-              <option value="__ADD_NEW__">+ Tambah ukuran baru...</option>
-            </select>
+            <SearchableSelect
+              v-model="form.ukuran"
+              :options="sizeSelectOptions"
+              placeholder="-- Pilih ukuran --"
+              search-placeholder="Cari ukuran..."
+              required
+              @change="onSizeSelectChange"
+            />
             <div v-if="addingSize" class="inline-add-box">
               <input
                 v-model="newInlineSize"
@@ -878,10 +916,14 @@ onMounted(loadData)
                 {{ addingUnit ? 'Tutup' : 'Tambah Baru' }}
               </button>
             </div>
-            <select v-model="form.satuan" class="select" required @change="onUnitSelectChange">
-              <option v-for="u in unitOptions" :key="u" :value="u">{{ u }}</option>
-              <option value="__ADD_NEW__">+ Tambah satuan baru...</option>
-            </select>
+            <SearchableSelect
+              v-model="form.satuan"
+              :options="unitSelectOptions"
+              placeholder="-- Pilih satuan --"
+              search-placeholder="Cari satuan..."
+              required
+              @change="onUnitSelectChange"
+            />
             <div v-if="addingUnit" class="inline-add-box">
               <input
                 v-model="newInlineUnit"

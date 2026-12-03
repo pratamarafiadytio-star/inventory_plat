@@ -1,74 +1,132 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuth } from '@/composables/useAuth'
 
+const viewLoaders = {
+  login: () => import('@/views/LoginView.vue'),
+  dashboard: () => import('@/views/DashboardView.vue'),
+  items: () => import('@/views/ItemsView.vue'),
+  recipes: () => import('@/views/RecipesView.vue'),
+  stockIn: () => import('@/views/StockInView.vue'),
+  stockOut: () => import('@/views/StockOutView.vue'),
+  pos: () => import('@/views/PurchaseOrdersView.vue'),
+  stockOpname: () => import('@/views/StockOpnameView.vue'),
+  reports: () => import('@/views/ReportsView.vue'),
+  activities: () => import('@/views/ActivityLogView.vue'),
+  settings: () => import('@/views/SettingsView.vue'),
+}
+
+let prefetched = false
+
+export function prefetchMainViews(isMaster = false) {
+  if (prefetched) return
+  prefetched = true
+
+  const queue: Array<() => Promise<unknown>> = isMaster
+    ? [
+        viewLoaders.dashboard,
+        viewLoaders.items,
+        viewLoaders.recipes,
+        viewLoaders.stockOpname,
+        viewLoaders.reports,
+        viewLoaders.activities,
+        viewLoaders.settings,
+      ]
+    : [
+        viewLoaders.dashboard,
+        viewLoaders.items,
+        viewLoaders.recipes,
+        viewLoaders.stockIn,
+        viewLoaders.stockOut,
+        viewLoaders.pos,
+        viewLoaders.stockOpname,
+        viewLoaders.reports,
+        viewLoaders.activities,
+        viewLoaders.settings,
+      ]
+
+  const runNext = (idx: number) => {
+    if (idx >= queue.length) return
+    const schedule =
+      typeof window !== 'undefined' && 'requestIdleCallback' in window
+        ? (cb: () => void) => window.requestIdleCallback(cb, { timeout: 1200 })
+        : (cb: () => void) => setTimeout(cb, 80)
+
+    schedule(() => {
+      void queue[idx]().finally(() => runNext(idx + 1))
+    })
+  }
+
+  runNext(0)
+}
+
 const router = createRouter({
   history: createWebHistory(),
   routes: [
     {
       path: '/login',
       name: 'login',
-      component: () => import('@/views/LoginView.vue'),
+      component: viewLoaders.login,
       meta: { public: true, title: 'Masuk — Stokruang' },
     },
     {
       path: '/',
       name: 'dashboard',
-      component: () => import('@/views/DashboardView.vue'),
+      component: viewLoaders.dashboard,
       meta: { title: 'Dashboard' },
     },
     {
       path: '/barang',
       name: 'items',
-      component: () => import('@/views/ItemsView.vue'),
+      component: viewLoaders.items,
       meta: { title: 'Data Barang' },
     },
     {
       path: '/resep-atasan',
       name: 'recipes',
-      component: () => import('@/views/RecipesView.vue'),
+      component: viewLoaders.recipes,
       meta: { title: 'Resep Atasan' },
     },
     {
       path: '/barang-masuk',
       name: 'stock-in',
-      component: () => import('@/views/StockInView.vue'),
+      component: viewLoaders.stockIn,
       meta: { title: 'Barang Masuk', adminOnly: true },
     },
     {
       path: '/barang-keluar',
       name: 'stock-out',
-      component: () => import('@/views/StockOutView.vue'),
+      component: viewLoaders.stockOut,
       meta: { title: 'Barang Keluar', adminOnly: true },
     },
     {
       path: '/pesanan',
       name: 'pos',
-      component: () => import('@/views/PurchaseOrdersView.vue'),
+      component: viewLoaders.pos,
       meta: { title: 'Pesanan / PO', adminOnly: true },
     },
     {
       path: '/stock-opname',
       name: 'stock-opname',
-      component: () => import('@/views/StockOpnameView.vue'),
+      component: viewLoaders.stockOpname,
       meta: { title: 'Stock Opname' },
     },
     {
       path: '/laporan',
       name: 'reports',
-      component: () => import('@/views/ReportsView.vue'),
+      component: viewLoaders.reports,
       meta: { title: 'Laporan' },
     },
     {
       path: '/riwayat-aktivitas',
       alias: '/riwayat',
       name: 'activities',
-      component: () => import('@/views/ActivityLogView.vue'),
+      component: viewLoaders.activities,
       meta: { title: 'Riwayat Aktivitas' },
     },
     {
       path: '/pengaturan',
       name: 'settings',
-      component: () => import('@/views/SettingsView.vue'),
+      component: viewLoaders.settings,
       meta: { title: 'Pengaturan' },
     },
     {

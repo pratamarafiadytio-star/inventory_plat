@@ -19,11 +19,13 @@ import type { AppSettings, Item, StockOpnameRecord } from '@shared/types'
 import { api } from '@/lib/api'
 import { formatDateID, formatDateTimeID, todayISO } from '@/lib/format'
 import { downloadStockOpnameReportPdf } from '@/lib/pdf'
+import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
 import { useToast } from '@/composables/useToast'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import ModalDialog from '@/components/ModalDialog.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
+import SearchableSelect from '@/components/SearchableSelect.vue'
 
 interface OpnameDraftRow {
   stok_fisik: number
@@ -45,6 +47,12 @@ const inputSearch = ref('')
 const historySearch = ref('')
 const historyDateFrom = ref('')
 const historyDateTo = ref('')
+const archiveFilterOptions = [
+  { value: 'all', label: 'Semua Selisih & Catatan' },
+  { value: 'surplus', label: 'Hanya Surplus (+)' },
+  { value: 'kurang', label: 'Hanya Kurang / Hilang (-)' },
+]
+
 const archiveFilter = ref<'all' | 'surplus' | 'kurang'>('all')
 const drafts = reactive<Record<string, OpnameDraftRow>>({})
 
@@ -286,8 +294,8 @@ function resetDrafts() {
   }
 }
 
-async function loadData() {
-  loading.value = true
+async function loadData(silent = false) {
+  if (!silent && items.value.length === 0) loading.value = true
   try {
     const [itemsRes, recRes, setRes] = await Promise.all([
       api.items.list(),
@@ -304,6 +312,8 @@ async function loadData() {
     loading.value = false
   }
 }
+
+useSyncOnActivate(() => loadData(true))
 
 async function submitBatchOpname() {
   if (items.value.length === 0) return
@@ -407,12 +417,12 @@ onMounted(loadData)
           <table v-if="!loading && filteredInputItems.length > 0" class="table">
             <thead>
               <tr>
-                <th>Kode</th>
-                <th>Barang &amp; Ukuran</th>
-                <th class="text-right">Stok Sistem</th>
-                <th style="width: 170px">Stok Aktual (Fisik)</th>
+                <th class="text-center">Kode</th>
+                <th class="text-left">Barang &amp; Ukuran</th>
+                <th class="text-center">Stok Sistem</th>
+                <th class="text-center" style="width: 170px">Stok Aktual (Fisik)</th>
                 <th style="width: 140px" class="text-center">Selisih</th>
-                <th style="min-width: 220px">Catatan (Arsip Surplus / Hilang)</th>
+                <th class="text-left" style="min-width: 220px">Catatan (Arsip Surplus / Hilang)</th>
               </tr>
             </thead>
             <tbody>
@@ -437,7 +447,7 @@ onMounted(loadData)
                       title="Klik untuk perbesar foto"
                       @click="openPhoto(item.foto, `${item.nama} (${item.ukuran})`, `${item.kode} • Stok: ${item.stok} ${item.satuan}`)"
                     >
-                      <img :src="item.foto" :alt="item.nama" />
+                      <img :src="item.foto" :alt="item.nama" loading="lazy" decoding="async" />
                     </button>
                     <div v-else class="thumb-empty thumb-sm">
                       <ImageIcon :size="15" />
@@ -448,7 +458,7 @@ onMounted(loadData)
                     </div>
                   </div>
                 </td>
-                <td class="text-right num font-bold">{{ item.stok }} {{ item.satuan }}</td>
+                <td class="text-center num font-bold">{{ item.stok }} {{ item.satuan }}</td>
                 <td>
                   <div class="input-addon-wrap">
                     <input
@@ -514,11 +524,14 @@ onMounted(loadData)
           <input v-model="historyDateTo" type="date" class="input input-sm" style="width: 145px" title="Sampai Tanggal" />
           <button type="button" class="btn btn-ghost btn-sm" @click="setHistoryPreset('month')">Bulan Ini</button>
           <button type="button" class="btn btn-ghost btn-sm" @click="setHistoryPreset('all')">Semua</button>
-          <select v-model="archiveFilter" class="select select-sm" style="width: auto">
-            <option value="all">Semua Selisih &amp; Catatan</option>
-            <option value="surplus">Hanya Surplus (+)</option>
-            <option value="kurang">Hanya Kurang / Hilang (-)</option>
-          </select>
+          <div style="min-width: 200px">
+            <SearchableSelect
+              v-model="archiveFilter"
+              :options="archiveFilterOptions"
+              size="sm"
+              search-placeholder="Filter selisih..."
+            />
+          </div>
           <div class="input-icon-wrap" style="width: 190px">
             <Search :size="15" class="input-icon-left" />
             <input v-model="historySearch" type="text" class="input input-sm input-with-icon" placeholder="Cari barang..." />
@@ -539,15 +552,15 @@ onMounted(loadData)
         <table v-if="!loading && archiveRecords.length > 0" class="table">
           <thead>
             <tr>
-              <th>Batch SO</th>
-              <th>Tanggal</th>
-              <th>Barang &amp; Ukuran</th>
-              <th class="text-right">Sistem</th>
-              <th class="text-right">Aktual</th>
-              <th class="text-right">Selisih &amp; Status</th>
-              <th>Catatan Arsip</th>
-              <th>PIC &amp; Jam</th>
-              <th class="text-right">Aksi</th>
+              <th class="text-center">Batch SO</th>
+              <th class="text-center">Tanggal</th>
+              <th class="text-left">Barang &amp; Ukuran</th>
+              <th class="text-center">Sistem</th>
+              <th class="text-center">Aktual</th>
+              <th class="text-center">Selisih &amp; Status</th>
+              <th class="text-center">Catatan Arsip</th>
+              <th class="text-center">PIC &amp; Jam</th>
+              <th class="text-center">Aksi</th>
             </tr>
           </thead>
           <tbody>
@@ -563,7 +576,7 @@ onMounted(loadData)
                     title="Klik untuk perbesar foto"
                     @click="openPhoto(getItemPhoto(rec.item_id), `${rec.nama_barang} (${rec.ukuran})`, `${rec.batch_code || 'SO'} • ${rec.kode_barang}`)"
                   >
-                    <img :src="getItemPhoto(rec.item_id)" :alt="rec.nama_barang" />
+                    <img :src="getItemPhoto(rec.item_id)" :alt="rec.nama_barang" loading="lazy" decoding="async" />
                   </button>
                   <div v-else class="thumb-empty thumb-sm">
                     <ImageIcon :size="14" />
@@ -574,9 +587,9 @@ onMounted(loadData)
                   </div>
                 </div>
               </td>
-              <td class="text-right num">{{ rec.stok_sistem }} {{ rec.satuan }}</td>
-              <td class="text-right num font-bold">{{ rec.stok_fisik }} {{ rec.satuan }}</td>
-              <td class="text-right num">
+              <td class="text-center num">{{ rec.stok_sistem }} {{ rec.satuan }}</td>
+              <td class="text-center num font-bold">{{ rec.stok_fisik }} {{ rec.satuan }}</td>
+              <td class="text-center num">
                 <span
                   class="badge"
                   :class="rec.selisih > 0 ? 'badge-success' : rec.selisih < 0 ? 'badge-danger' : 'badge-neutral'"
@@ -591,8 +604,8 @@ onMounted(loadData)
                   <span class="pic-time">{{ formatDateTimeID(rec.created_at) }}</span>
                 </div>
               </td>
-              <td class="text-right">
-                <div style="display: inline-flex; gap: 5px">
+              <td class="text-center">
+                <div class="precision-actions">
                   <button
                     type="button"
                     class="btn btn-secondary btn-icon"
@@ -666,15 +679,15 @@ onMounted(loadData)
         <table v-if="!loading && filteredAllRecords.length > 0" class="table">
           <thead>
             <tr>
-              <th>Batch</th>
-              <th>Tanggal</th>
-              <th>Barang &amp; Ukuran</th>
-              <th class="text-right">Stok Sistem</th>
-              <th class="text-right">Stok Aktual</th>
-              <th class="text-right">Selisih</th>
-              <th>Catatan</th>
-              <th>PIC &amp; Jam</th>
-              <th class="text-right">Aksi</th>
+              <th class="text-center">Batch</th>
+              <th class="text-center">Tanggal</th>
+              <th class="text-left">Barang &amp; Ukuran</th>
+              <th class="text-center">Stok Sistem</th>
+              <th class="text-center">Stok Aktual</th>
+              <th class="text-center">Selisih</th>
+              <th class="text-center">Catatan</th>
+              <th class="text-center">PIC &amp; Jam</th>
+              <th class="text-center">Aksi</th>
             </tr>
           </thead>
           <tbody>
@@ -690,7 +703,7 @@ onMounted(loadData)
                     title="Klik untuk perbesar foto"
                     @click="openPhoto(getItemPhoto(rec.item_id), `${rec.nama_barang} (${rec.ukuran})`, `${rec.batch_code || 'SO'} • ${rec.kode_barang}`)"
                   >
-                    <img :src="getItemPhoto(rec.item_id)" :alt="rec.nama_barang" />
+                    <img :src="getItemPhoto(rec.item_id)" :alt="rec.nama_barang" loading="lazy" decoding="async" />
                   </button>
                   <div v-else class="thumb-empty thumb-sm">
                     <ImageIcon :size="14" />
@@ -701,9 +714,9 @@ onMounted(loadData)
                   </div>
                 </div>
               </td>
-              <td class="text-right num">{{ rec.stok_sistem }} {{ rec.satuan }}</td>
-              <td class="text-right num font-bold">{{ rec.stok_fisik }} {{ rec.satuan }}</td>
-              <td class="text-right num">
+              <td class="text-center num">{{ rec.stok_sistem }} {{ rec.satuan }}</td>
+              <td class="text-center num font-bold">{{ rec.stok_fisik }} {{ rec.satuan }}</td>
+              <td class="text-center num">
                 <span
                   class="badge"
                   :class="rec.selisih === 0 ? 'badge-neutral' : rec.selisih > 0 ? 'badge-success' : 'badge-danger'"
@@ -718,8 +731,8 @@ onMounted(loadData)
                   <span class="pic-time">{{ formatDateTimeID(rec.created_at) }}</span>
                 </div>
               </td>
-              <td class="text-right">
-                <div style="display: inline-flex; gap: 5px">
+              <td class="text-center">
+                <div class="precision-actions">
                   <button
                     type="button"
                     class="btn btn-secondary btn-icon"

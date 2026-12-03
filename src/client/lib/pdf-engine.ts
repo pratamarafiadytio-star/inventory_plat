@@ -19,8 +19,26 @@ interface JsPDFWithAutoTable extends jsPDF {
   lastAutoTable?: { finalY: number }
 }
 
+type RGB = [number, number, number]
+
 const A4_MARGIN = { top: 16, right: 14, bottom: 22, left: 14 }
 const A4_TABLE_WIDTH = 182
+
+const INK_PRIMARY: RGB = [18, 35, 30]
+const INK_SECONDARY: RGB = [75, 92, 85]
+const INK_MUTED: RGB = [110, 125, 118]
+const BRAND_DEEP: RGB = [10, 92, 70]
+const BRAND_TABLE_HEAD: RGB = [19, 43, 36]
+const BRAND_SOFT_BG: RGB = [242, 248, 245]
+const BORDER_SUBTLE: RGB = [220, 229, 223]
+const ROW_STRIPE: RGB = [249, 251, 250]
+
+const SEMANTIC_GREEN: RGB = [4, 120, 87]
+const SEMANTIC_GREEN_BG: RGB = [236, 253, 245]
+const SEMANTIC_RED: RGB = [200, 30, 30]
+const SEMANTIC_RED_BG: RGB = [254, 242, 242]
+const SEMANTIC_AMBER: RGB = [180, 83, 9]
+const SEMANTIC_AMBER_BG: RGB = [255, 251, 235]
 
 export function pdfSafeText(input: unknown): string {
   if (input === null || input === undefined) return ''
@@ -63,14 +81,17 @@ function safeAutoTable(doc: JsPDFWithAutoTable, options: UserOptions) {
     margin: A4_MARGIN,
     tableWidth: A4_TABLE_WIDTH,
     rowPageBreak: 'avoid',
+    alternateRowStyles: {
+      fillColor: ROW_STRIPE,
+    },
     ...options,
     head: cleanHead as UserOptions['head'],
     body: cleanBody as UserOptions['body'],
     styles: {
       font: 'helvetica',
       overflow: 'linebreak',
-      cellPadding: { top: 2.1, right: 2.2, bottom: 2.1, left: 2.2 },
-      lineColor: [226, 232, 240],
+      cellPadding: { top: 2.6, right: 2.5, bottom: 2.6, left: 2.5 },
+      lineColor: BORDER_SUBTLE,
       lineWidth: 0.2,
       valign: 'middle',
       ...(options.styles || {}),
@@ -78,57 +99,117 @@ function safeAutoTable(doc: JsPDFWithAutoTable, options: UserOptions) {
     headStyles: {
       fontStyle: 'bold',
       textColor: 255,
-      halign: 'left',
+      fillColor: BRAND_TABLE_HEAD,
+      halign: 'center',
+      cellPadding: { top: 3, right: 2.5, bottom: 3, left: 2.5 },
       ...(options.headStyles || {}),
     },
     bodyStyles: {
-      textColor: [17, 34, 28],
+      textColor: INK_PRIMARY,
       ...(options.bodyStyles || {}),
     },
   })
 }
 
-function drawHeader(doc: jsPDF, settings: AppSettings | null, title: string, docNumber?: string) {
+function storeInitials(name: string): string {
+  const parts = pdfSafeText(name || 'SR')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+  if (parts.length === 0) return 'SR'
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return `${parts[0][0] || ''}${parts[1][0] || ''}`.toUpperCase()
+}
+
+function drawBrandEmblem(doc: jsPDF, x: number, y: number, size: number, storeName: string, storeLogo: string) {
+  doc.setFillColor(255, 255, 255)
+  doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
+  doc.setLineWidth(0.3)
+  doc.roundedRect(x, y, size, size, 2.6, 2.6, 'FD')
+
+  if (storeLogo.startsWith('data:image/')) {
+    try {
+      const fmt = storeLogo.includes('image/jpeg') || storeLogo.includes('image/jpg') ? 'JPEG' : 'PNG'
+      doc.addImage(storeLogo, fmt, x + 1.4, y + 1.4, size - 2.8, size - 2.8)
+      return
+    } catch {}
+  }
+
+  doc.setFillColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc.roundedRect(x + 1.2, y + 1.2, size - 2.4, size - 2.4, 2, 2, 'F')
+  doc.setTextColor(255, 255, 255)
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(size * 0.44)
+  doc.text(storeInitials(storeName), x + size / 2, y + size / 2 + 2.1, { align: 'center' })
+}
+
+function drawHeader(
+  doc: jsPDF,
+  settings: AppSettings | null,
+  title: string,
+  docNumber?: string,
+  eyebrow = 'DOKUMEN INVENTORI',
+) {
   const storeName = pdfSafeText(settings?.store_name || 'Stokruang')
+  const storeTagline = pdfSafeText(settings?.store_tagline || 'Manajemen Gudang & Inventori')
   const storeAddress = pdfSafeText(settings?.store_address || '')
   const storePhone = pdfSafeText(settings?.store_phone || '')
   const storeLogo = (settings?.store_logo || '').trim()
 
-  doc.setFillColor(15, 23, 42)
-  doc.rect(0, 0, 210, 32, 'F')
+  doc.setFillColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc.rect(0, 0, 210, 2.8, 'F')
 
-  let textX = 14
-  if (storeLogo.startsWith('data:image/')) {
-    try {
-      doc.setFillColor(255, 255, 255)
-      doc.roundedRect(14, 7, 18, 18, 2.5, 2.5, 'F')
-      doc.addImage(storeLogo, 'PNG', 15.5, 8.5, 15, 15)
-      textX = 36
-    } catch {}
-  }
+  doc.setFillColor(252, 253, 252)
+  doc.rect(0, 2.8, 210, 32.2, 'F')
 
-  doc.setTextColor(255, 255, 255)
+  drawBrandEmblem(doc, 14, 9, 17, storeName, storeLogo)
+
+  const textX = 35
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
   doc.setFont('helvetica', 'bold')
-  doc.setFontSize(16)
-  doc.text(storeName, textX, 14, { maxWidth: 88 })
+  doc.setFontSize(15)
+  doc.text(storeName, textX, 14.8, { maxWidth: 86 })
 
   doc.setFont('helvetica', 'normal')
-  doc.setFontSize(8.5)
-  if (storeAddress) doc.text(storeAddress, textX, 20.5, { maxWidth: 90 })
-  if (storePhone) doc.text(`Telp: ${storePhone}`, textX, 26)
+  doc.setFontSize(7.8)
+  doc.setTextColor(INK_SECONDARY[0], INK_SECONDARY[1], INK_SECONDARY[2])
+  const infoLine1 = storeAddress || storeTagline
+  doc.text(infoLine1, textX, 20.4, { maxWidth: 88 })
+  if (storePhone) {
+    doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
+    doc.text(`Telp: ${storePhone}`, textX, 25.2)
+  }
+
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(7)
+  doc.setTextColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc.text(pdfSafeText(eyebrow).toUpperCase(), 196, 11.2, { align: 'right' })
 
   doc.setFont('helvetica', 'bold')
   doc.setFontSize(13.5)
-  doc.text(pdfSafeText(title), 196, 14.5, { align: 'right' })
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+  doc.text(pdfSafeText(title), 196, 18.2, { align: 'right', maxWidth: 88 })
 
   if (docNumber) {
-    doc.setFont('helvetica', 'normal')
-    doc.setFontSize(9.5)
-    doc.setTextColor(153, 246, 228)
-    doc.text(pdfSafeText(docNumber), 196, 22.5, { align: 'right' })
+    const cleanNum = pdfSafeText(docNumber)
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(8.2)
+    const pillW = Math.min(82, Math.max(28, doc.getTextWidth(cleanNum) + 9))
+    doc.setFillColor(BRAND_SOFT_BG[0], BRAND_SOFT_BG[1], BRAND_SOFT_BG[2])
+    doc.setDrawColor(186, 214, 202)
+    doc.setLineWidth(0.25)
+    doc.roundedRect(196 - pillW, 21.5, pillW, 6.8, 1.8, 1.8, 'FD')
+    doc.setTextColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+    doc.text(cleanNum, 196 - pillW / 2, 26, { align: 'center', maxWidth: pillW - 4 })
   }
 
-  doc.setTextColor(15, 23, 42)
+  doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
+  doc.setLineWidth(0.35)
+  doc.line(14, 35, 196, 35)
+  doc.setFillColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc.rect(14, 34.5, 28, 1, 'F')
+
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
 }
 
 function addPageFooters(doc: jsPDF, storeName: string) {
@@ -137,14 +218,169 @@ function addPageFooters(doc: jsPDF, storeName: string) {
   const cleanStore = pdfSafeText(storeName || 'Stokruang')
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p)
-    doc.setDrawColor(226, 232, 240)
-    doc.setLineWidth(0.25)
-    doc.line(14, 284, 196, 284)
-    doc.setFontSize(7.8)
+    doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
+    doc.setLineWidth(0.3)
+    doc.line(14, 283.5, 196, 283.5)
+    doc.setFillColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+    doc.rect(14, 283.1, 18, 0.8, 'F')
+
+    doc.setFontSize(7.6)
+    doc.setFont('helvetica', 'bold')
+    doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+    doc.text(cleanStore, 14, 289.2)
+
+    const wStore = doc.getTextWidth(cleanStore)
     doc.setFont('helvetica', 'normal')
-    doc.setTextColor(115, 126, 122)
-    doc.text(`${cleanStore}  |  Dicetak ${printedAt}`, 14, 289.5)
-    doc.text(`Halaman ${p} / ${totalPages}`, 196, 289.5, { align: 'right' })
+    doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
+    doc.text(`  |  Dicetak ${printedAt}`, 14 + wStore, 289.2)
+    doc.text(`Halaman ${p} dari ${totalPages}`, 196, 289.2, { align: 'right' })
+  }
+}
+
+interface KpiCardSpec {
+  label: string
+  value: string
+  accent?: RGB
+  valueColor?: RGB
+}
+
+function drawReportMetaBanner(
+  doc: jsPDF,
+  periodText: string,
+  filterText: string,
+  summaryCards: KpiCardSpec[],
+): number {
+  let y = 40.5
+  doc.setFillColor(BRAND_SOFT_BG[0], BRAND_SOFT_BG[1], BRAND_SOFT_BG[2])
+  doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
+  doc.setLineWidth(0.25)
+  doc.roundedRect(14, y, 182, 10.5, 2, 2, 'FD')
+
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(7.6)
+  doc.setTextColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc.text('PERIODE', 18, y + 6.5)
+  doc.setFont('helvetica', 'normal')
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+  doc.text(pdfSafeText(periodText), 34, y + 6.5, { maxWidth: 66 })
+
+  doc.setDrawColor(198, 214, 205)
+  doc.line(103, y + 2.5, 103, y + 8)
+
+  doc.setFont('helvetica', 'bold')
+  doc.setTextColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc.text('CAKUPAN', 107, y + 6.5)
+  doc.setFont('helvetica', 'normal')
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+  doc.text(pdfSafeText(filterText), 125, y + 6.5, { maxWidth: 68 })
+
+  y += 14
+  if (summaryCards.length > 0) {
+    const gap = 3.5
+    const count = summaryCards.length
+    const cardW = (182 - gap * (count - 1)) / count
+    const cardH = 16.5
+
+    summaryCards.forEach((card, i) => {
+      const cx = 14 + i * (cardW + gap)
+      const accent = card.accent || BRAND_DEEP
+      const valColor = card.valueColor || INK_PRIMARY
+
+      doc.setFillColor(255, 255, 255)
+      doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
+      doc.setLineWidth(0.25)
+      doc.roundedRect(cx, y, cardW, cardH, 2.2, 2.2, 'FD')
+
+      doc.setFillColor(accent[0], accent[1], accent[2])
+      doc.rect(cx + 0.3, y + 0.3, cardW - 0.6, 1.5, 'F')
+
+      doc.setFont('helvetica', 'bold')
+      doc.setFontSize(6.8)
+      doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
+      doc.text(pdfSafeText(card.label).toUpperCase(), cx + 4.2, y + 6.4, { maxWidth: cardW - 8 })
+
+      doc.setFont('helvetica', 'bold')
+      doc.setFontSize(card.value.length > 15 ? 8.8 : 10.6)
+      doc.setTextColor(valColor[0], valColor[1], valColor[2])
+      doc.text(pdfSafeText(card.value), cx + 4.2, y + 13.4, { maxWidth: cardW - 8 })
+    })
+    y += cardH + 6.5
+  } else {
+    y += 2
+  }
+
+  return y
+}
+
+function drawSectionHeading(
+  doc: JsPDFWithAutoTable,
+  y: number,
+  title: string,
+  accent: RGB = BRAND_DEEP,
+): number {
+  let nextY = y
+  if (nextY > 256) {
+    doc.addPage()
+    nextY = 18
+  }
+  doc.setFillColor(accent[0], accent[1], accent[2])
+  doc.roundedRect(14, nextY - 3.6, 2.6, 5.6, 0.8, 0.8, 'F')
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(10.2)
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+  doc.text(pdfSafeText(title), 19, nextY + 0.5, { maxWidth: 176 })
+  doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
+  doc.setLineWidth(0.2)
+  doc.line(14, nextY + 3.4, 196, nextY + 3.4)
+  return nextY + 6.2
+}
+
+function styleOpnameDiffCell(
+  data: {
+    section: string
+    column: { index: number }
+    cell: { raw: unknown; styles: { textColor?: unknown; fillColor?: unknown; fontStyle?: string } }
+  },
+  diffColIdx: number,
+) {
+  if (data.section !== 'body' || data.column.index !== diffColIdx) return
+  const rawText = String(data.cell.raw ?? '').trim()
+  if (rawText.startsWith('-')) {
+    data.cell.styles.textColor = SEMANTIC_RED
+    data.cell.styles.fillColor = SEMANTIC_RED_BG
+    data.cell.styles.fontStyle = 'bold'
+  } else if (rawText.startsWith('+')) {
+    data.cell.styles.textColor = SEMANTIC_GREEN
+    data.cell.styles.fillColor = SEMANTIC_GREEN_BG
+    data.cell.styles.fontStyle = 'bold'
+  } else {
+    data.cell.styles.textColor = INK_MUTED
+    data.cell.styles.fontStyle = 'normal'
+  }
+}
+
+function styleStatusCell(
+  data: {
+    section: string
+    column: { index: number }
+    cell: { raw: unknown; styles: { textColor?: unknown; fillColor?: unknown; fontStyle?: string } }
+  },
+  statusColIdx: number,
+) {
+  if (data.section !== 'body' || data.column.index !== statusColIdx) return
+  const raw = String(data.cell.raw ?? '').trim().toLowerCase()
+  if (raw === 'lunas' || raw === 'sudah diproses' || raw === 'diproses') {
+    data.cell.styles.textColor = SEMANTIC_GREEN
+    data.cell.styles.fillColor = SEMANTIC_GREEN_BG
+    data.cell.styles.fontStyle = 'bold'
+  } else if (raw === 'sebagian' || raw === 'menunggu') {
+    data.cell.styles.textColor = SEMANTIC_AMBER
+    data.cell.styles.fillColor = SEMANTIC_AMBER_BG
+    data.cell.styles.fontStyle = 'bold'
+  } else if (raw === 'belum bayar' || raw === 'dibatalkan' || raw === 'batal') {
+    data.cell.styles.textColor = SEMANTIC_RED
+    data.cell.styles.fillColor = SEMANTIC_RED_BG
+    data.cell.styles.fontStyle = 'bold'
   }
 }
 
@@ -198,30 +434,59 @@ export async function downloadInvoicePdf(
 ): Promise<void> {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable
   const storeName = settings?.store_name || 'Stokruang'
-  drawHeader(doc, settings, 'INVOICE', invoice.invoice_number)
+  drawHeader(doc, settings, 'INVOICE TAGIHAN', invoice.invoice_number, 'TAGIHAN RESMI')
 
-  doc.setFillColor(248, 250, 252)
-  doc.setDrawColor(226, 232, 240)
-  doc.roundedRect(14, 38, 182, 26, 2, 2, 'FD')
+  const isLunas = invoice.remaining_amount <= 0
+  const isPartial = !isLunas && invoice.paid_amount > 0
+  const statusColor: RGB = isLunas ? SEMANTIC_GREEN : isPartial ? SEMANTIC_AMBER : SEMANTIC_RED
+  const statusBg: RGB = isLunas ? SEMANTIC_GREEN_BG : isPartial ? SEMANTIC_AMBER_BG : SEMANTIC_RED_BG
 
-  doc.setFontSize(8.5)
+  doc.setFillColor(BRAND_SOFT_BG[0], BRAND_SOFT_BG[1], BRAND_SOFT_BG[2])
+  doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
+  doc.setLineWidth(0.25)
+  doc.roundedRect(14, 41, 108, 28, 2.4, 2.4, 'FD')
+
+  doc.setFontSize(7.2)
   doc.setFont('helvetica', 'bold')
-  doc.setTextColor(100, 116, 139)
-  doc.text('PEMESAN', 18, 44.5)
-  doc.text('NOMOR PO', 96, 44.5)
-  doc.text('STATUS INVOICE', 150, 44.5)
-
-  doc.setFontSize(10.5)
-  doc.setTextColor(15, 23, 42)
-  doc.text(pdfSafeText(po.customer_name), 18, 51.5, { maxWidth: 74 })
-  doc.text(pdfSafeText(po.po_number), 96, 51.5)
-  doc.text(pdfSafeText(invoice.status), 150, 51.5)
-
-  doc.setFontSize(8.5)
+  doc.setTextColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc.text('DITAGIHKAN KEPADA', 19, 47)
+  doc.setFontSize(12)
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+  doc.text(pdfSafeText(po.customer_name), 19, 54, { maxWidth: 98 })
+  doc.setFontSize(8.2)
   doc.setFont('helvetica', 'normal')
-  doc.setTextColor(71, 85, 105)
-  doc.text(pdfSafeText(`Tanggal PO: ${formatDateID(po.order_date)}`), 18, 59)
-  doc.text(pdfSafeText(`Dicetak: ${formatDateID(new Date().toISOString().slice(0, 10))}`), 150, 59)
+  doc.setTextColor(INK_SECONDARY[0], INK_SECONDARY[1], INK_SECONDARY[2])
+  doc.text(pdfSafeText(`Tanggal Pesan: ${formatDateID(po.order_date)}`), 19, 60.4)
+  if (po.notes) {
+    doc.text(pdfSafeText(`Catatan: ${po.notes}`), 19, 65.4, { maxWidth: 98 })
+  }
+
+  doc.setFillColor(255, 255, 255)
+  doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
+  doc.roundedRect(126, 41, 70, 28, 2.4, 2.4, 'FD')
+
+  doc.setFontSize(7.2)
+  doc.setFont('helvetica', 'bold')
+  doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
+  doc.text('NOMOR PO', 131, 47)
+  doc.setFontSize(10.2)
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+  doc.text(pdfSafeText(po.po_number), 131, 53.2)
+
+  doc.setFillColor(statusBg[0], statusBg[1], statusBg[2])
+  doc.setDrawColor(statusColor[0], statusColor[1], statusColor[2])
+  doc.setLineWidth(0.35)
+  doc.roundedRect(162, 45, 30, 7.6, 1.8, 1.8, 'FD')
+  doc.setFontSize(7.5)
+  doc.setFont('helvetica', 'bold')
+  doc.setTextColor(statusColor[0], statusColor[1], statusColor[2])
+  doc.text(pdfSafeText(invoice.status).toUpperCase(), 177, 50, { align: 'center' })
+
+  doc.setFontSize(8)
+  doc.setFont('helvetica', 'normal')
+  doc.setTextColor(INK_SECONDARY[0], INK_SECONDARY[1], INK_SECONDARY[2])
+  doc.text(pdfSafeText(`Rincian: ${invoice.items.length} baris barang`), 131, 60.4)
+  doc.text(pdfSafeText(`Dicetak: ${formatDateID(new Date().toISOString().slice(0, 10))}`), 131, 65.4)
 
   const photoById = new Map<string, string>()
   const photoByKey = new Map<string, string>()
@@ -253,21 +518,21 @@ export async function downloadInvoicePdf(
   ])
 
   safeAutoTable(doc, {
-    startY: 70,
+    startY: 75,
     head: [['No', 'Foto', 'Tgl Pesan', 'Barang & Ukuran', 'Jumlah', 'Harga Satuan', 'Subtotal']],
     body: rows,
     theme: 'grid',
-    headStyles: { fillColor: [10, 99, 75], fontSize: 8.2 },
+    headStyles: { fillColor: BRAND_TABLE_HEAD, fontSize: 8.1 },
     bodyStyles: {
       fontSize: 8.2,
-      minCellHeight: hasAnyPhoto ? 16 : 9,
+      minCellHeight: hasAnyPhoto ? 16 : 9.5,
     },
     columnStyles: {
       0: { cellWidth: 9, halign: 'center' },
       1: { cellWidth: 16, halign: 'center' },
-      2: { cellWidth: 26 },
-      3: { cellWidth: 53 },
-      4: { cellWidth: 22, halign: 'right' },
+      2: { cellWidth: 26, halign: 'center' },
+      3: { cellWidth: 53, halign: 'left' },
+      4: { cellWidth: 22, halign: 'center', fontStyle: 'bold' },
       5: { cellWidth: 28, halign: 'right' },
       6: { cellWidth: 28, halign: 'right', fontStyle: 'bold' },
     },
@@ -280,60 +545,70 @@ export async function downloadInvoicePdf(
           const y = data.cell.y + (data.cell.height - imgSize) / 2
           try {
             doc.addImage(imgData, 'JPEG', x, y, imgSize, imgSize)
-            doc.setDrawColor(226, 232, 240)
+            doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
             doc.rect(x, y, imgSize, imgSize)
-          } catch {
-
-          }
+          } catch {}
         }
       }
     },
   })
 
-  let afterTableY = (doc.lastAutoTable?.finalY ?? 110) + 8
-  if (afterTableY > 240) {
+  let afterTableY = (doc.lastAutoTable?.finalY ?? 116) + 8
+  if (afterTableY > 218) {
     doc.addPage()
     afterTableY = 18
   }
 
-  doc.setFillColor(248, 250, 252)
-  doc.setDrawColor(203, 213, 225)
-  doc.roundedRect(116, afterTableY, 80, 32, 2, 2, 'FD')
-
-  doc.setFontSize(9.5)
-  doc.setFont('helvetica', 'normal')
-  doc.setTextColor(71, 85, 105)
-  doc.text('Total Invoice', 121, afterTableY + 8)
-  doc.text('Jumlah Dibayar', 121, afterTableY + 16)
+  doc.setFillColor(BRAND_SOFT_BG[0], BRAND_SOFT_BG[1], BRAND_SOFT_BG[2])
+  doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
+  doc.roundedRect(14, afterTableY, 96, 36, 2.4, 2.4, 'FD')
+  doc.setFontSize(7.2)
   doc.setFont('helvetica', 'bold')
-  doc.setTextColor(15, 23, 42)
-  doc.text('Sisa Tagihan', 121, afterTableY + 25)
+  doc.setTextColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc.text('TERBILANG TOTAL INVOICE', 19, afterTableY + 6.5)
+  doc.setFont('helvetica', 'italic')
+  doc.setFontSize(8.8)
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+  doc.text(pdfSafeText(`"${terbilangRupiah(invoice.total_amount)}"`), 19, afterTableY + 13, { maxWidth: 86 })
 
   doc.setFont('helvetica', 'normal')
-  doc.text(pdfSafeText(formatRupiah(invoice.total_amount)), 191, afterTableY + 8, { align: 'right' })
-  doc.setTextColor(13, 148, 136)
-  doc.text(pdfSafeText(formatRupiah(invoice.paid_amount)), 191, afterTableY + 16, { align: 'right' })
-  doc.setFont('helvetica', 'bold')
-  doc.setTextColor(
-    invoice.remaining_amount > 0 ? 185 : 13,
-    invoice.remaining_amount > 0 ? 28 : 148,
-    invoice.remaining_amount > 0 ? 28 : 136,
-  )
-  doc.text(pdfSafeText(formatRupiah(invoice.remaining_amount)), 191, afterTableY + 25, { align: 'right' })
+  doc.setFontSize(7.5)
+  doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
+  doc.text('Harap simpan dokumen invoice ini sebagai bukti tagihan resmi.', 19, afterTableY + 29)
 
+  doc.setFillColor(255, 255, 255)
+  doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
+  doc.roundedRect(114, afterTableY, 82, 36, 2.4, 2.4, 'FD')
+
+  doc.setFontSize(8.6)
+  doc.setFont('helvetica', 'normal')
+  doc.setTextColor(INK_SECONDARY[0], INK_SECONDARY[1], INK_SECONDARY[2])
+  doc.text('Total Tagihan Invoice', 119, afterTableY + 8.5)
+  doc.text('Total Sudah Dibayar', 119, afterTableY + 15.8)
+
+  doc.setFont('helvetica', 'bold')
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+  doc.text(pdfSafeText(formatRupiah(invoice.total_amount)), 191, afterTableY + 8.5, { align: 'right' })
+  doc.setTextColor(SEMANTIC_GREEN[0], SEMANTIC_GREEN[1], SEMANTIC_GREEN[2])
+  doc.text(pdfSafeText(formatRupiah(invoice.paid_amount)), 191, afterTableY + 15.8, { align: 'right' })
+
+  const remFill = isLunas ? BRAND_DEEP : SEMANTIC_RED_BG
+  const remText = isLunas ? ([255, 255, 255] as RGB) : SEMANTIC_RED
+  doc.setFillColor(remFill[0], remFill[1], remFill[2])
+  doc.roundedRect(116, afterTableY + 21, 78, 12.5, 2, 2, 'F')
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(8.8)
+  doc.setTextColor(remText[0], remText[1], remText[2])
+  doc.text(isLunas ? 'STATUS: LUNAS' : 'SISA TAGIHAN', 120, afterTableY + 28.8)
+  doc.setFontSize(10.5)
+  doc.text(pdfSafeText(formatRupiah(invoice.remaining_amount)), 191, afterTableY + 28.8, { align: 'right' })
+
+  let nextSectionY = afterTableY + 46
   if (invoice.payments.length > 0) {
-    let payY = afterTableY + 42
-    if (payY > 250) {
-      doc.addPage()
-      payY = 18
-    }
-    doc.setFontSize(10)
-    doc.setFont('helvetica', 'bold')
-    doc.setTextColor(15, 23, 42)
-    doc.text('Riwayat Pembayaran Invoice Ini', 14, payY)
+    nextSectionY = drawSectionHeading(doc, nextSectionY, 'Riwayat Pembayaran Invoice Ini')
 
     safeAutoTable(doc, {
-      startY: payY + 3,
+      startY: nextSectionY,
       head: [['No. Kwitansi', 'Tanggal Bayar', 'Nominal Diterima', 'Sisa Setelah Bayar', 'Catatan']],
       body: invoice.payments.map((p) => [
         p.receipt_number,
@@ -342,17 +617,37 @@ export async function downloadInvoicePdf(
         formatRupiah(p.remaining_after),
         p.notes || '-',
       ]),
-      theme: 'striped',
-      headStyles: { fillColor: [51, 65, 85], fontSize: 8.2 },
-      bodyStyles: { fontSize: 8.2 },
+      theme: 'grid',
+      headStyles: { fillColor: BRAND_TABLE_HEAD, fontSize: 8 },
+      bodyStyles: { fontSize: 8 },
       columnStyles: {
-        0: { cellWidth: 34 },
-        1: { cellWidth: 30 },
-        2: { cellWidth: 32, halign: 'right' },
+        0: { cellWidth: 34, halign: 'center', fontStyle: 'bold' },
+        1: { cellWidth: 30, halign: 'center' },
+        2: { cellWidth: 32, halign: 'right', fontStyle: 'bold', textColor: SEMANTIC_GREEN },
         3: { cellWidth: 32, halign: 'right' },
-        4: { cellWidth: 54 },
+        4: { cellWidth: 54, halign: 'left' },
       },
     })
+    nextSectionY = (doc.lastAutoTable?.finalY ?? nextSectionY + 20) + 12
+  }
+
+  if (nextSectionY < 252) {
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(8)
+    doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
+    doc.text('Penerima / Pemesan,', 44, nextSectionY, { align: 'center' })
+    doc.text('Hormat Kami,', 166, nextSectionY, { align: 'center' })
+
+    doc.setDrawColor(190, 204, 197)
+    doc.setLineWidth(0.3)
+    doc.line(20, nextSectionY + 17, 68, nextSectionY + 17)
+    doc.line(142, nextSectionY + 17, 190, nextSectionY + 17)
+
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(8.4)
+    doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+    doc.text(pdfSafeText(po.customer_name), 44, nextSectionY + 22, { align: 'center' })
+    doc.text(pdfSafeText(storeName), 166, nextSectionY + 22, { align: 'center' })
   }
 
   addPageFooters(doc, storeName)
@@ -369,71 +664,142 @@ export function downloadReceiptPdf(
   const storeName = pdfSafeText(settings?.store_name || 'Stokruang')
   const storeAddress = pdfSafeText(settings?.store_address || '')
   const storePhone = pdfSafeText(settings?.store_phone || '')
+  const storeLogo = (settings?.store_logo || '').trim()
+  const isLunas = payment.remaining_after <= 0
 
-  doc.setFillColor(15, 23, 42)
-  doc.rect(0, 0, 210, 26, 'F')
+  doc.setFillColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc.rect(0, 0, 210, 2.8, 'F')
+  doc.rect(0, 2.8, 3.6, 145.2, 'F')
 
-  doc.setTextColor(255, 255, 255)
+  doc.setFillColor(252, 253, 252)
+  doc.rect(3.6, 2.8, 206.4, 27.2, 'F')
+
+  drawBrandEmblem(doc, 11, 7.5, 16.5, storeName, storeLogo)
+
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
   doc.setFont('helvetica', 'bold')
-  doc.setFontSize(15)
-  doc.text(storeName, 14, 12)
+  doc.setFontSize(14.5)
+  doc.text(storeName, 31.5, 13.8, { maxWidth: 92 })
 
   doc.setFont('helvetica', 'normal')
-  doc.setFontSize(8.5)
-  doc.text([storeAddress, storePhone ? `Telp: ${storePhone}` : ''].filter(Boolean).join('  |  '), 14, 19, {
-    maxWidth: 112,
+  doc.setFontSize(7.8)
+  doc.setTextColor(INK_SECONDARY[0], INK_SECONDARY[1], INK_SECONDARY[2])
+  doc.text([storeAddress, storePhone ? `Telp: ${storePhone}` : ''].filter(Boolean).join('  |  '), 31.5, 19.8, {
+    maxWidth: 100,
   })
 
   doc.setFont('helvetica', 'bold')
-  doc.setFontSize(14)
-  doc.text('KWITANSI PEMBAYARAN', 196, 12, { align: 'right' })
-  doc.setFontSize(10)
-  doc.setTextColor(153, 246, 228)
-  doc.text(pdfSafeText(payment.receipt_number), 196, 19, { align: 'right' })
+  doc.setFontSize(7)
+  doc.setTextColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc.text('BUKTI PEMBAYARAN RESMI', 198, 9.8, { align: 'right' })
 
-  doc.setDrawColor(203, 213, 225)
-  doc.setFillColor(248, 250, 252)
-  doc.roundedRect(14, 33, 182, 82, 3, 3, 'FD')
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(13.5)
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+  doc.text('KWITANSI', 198, 16.4, { align: 'right' })
 
-  const rows: Array<[string, string]> = [
-    ['Sudah diterima dari', po.customer_name],
-    ['Nomor PO', po.po_number],
-    ['Invoice Tujuan', payment.invoice_number],
-    ['Tanggal Pembayaran', formatDateID(payment.payment_date)],
-    ['Nominal Diterima', formatRupiah(payment.amount)],
-    ['Terbilang', terbilangRupiah(payment.amount)],
-    ['Sisa Tagihan Setelah Pembayaran', formatRupiah(payment.remaining_after)],
-    ['Keterangan', payment.notes || 'Pembayaran pesanan'],
-  ]
+  const rcptLabel = pdfSafeText(payment.receipt_number)
+  doc.setFontSize(8.2)
+  const pillW = Math.max(32, doc.getTextWidth(rcptLabel) + 9)
+  doc.setFillColor(BRAND_SOFT_BG[0], BRAND_SOFT_BG[1], BRAND_SOFT_BG[2])
+  doc.setDrawColor(186, 214, 202)
+  doc.setLineWidth(0.25)
+  doc.roundedRect(198 - pillW, 19.2, pillW, 6.4, 1.6, 1.6, 'FD')
+  doc.setTextColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc.text(rcptLabel, 198 - pillW / 2, 23.4, { align: 'center' })
 
-  let y = 43
-  for (const [label, value] of rows) {
-    doc.setFont('helvetica', 'normal')
-    doc.setFontSize(9.5)
-    doc.setTextColor(71, 85, 105)
-    doc.text(pdfSafeText(label), 20, y)
-    doc.text(':', 76, y)
+  doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
+  doc.setLineWidth(0.35)
+  doc.line(11, 30, 198, 30)
+  doc.setFillColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc.rect(11, 29.5, 24, 1, 'F')
 
-    doc.setFont('helvetica', label === 'Nominal Diterima' || label === 'Sisa Tagihan Setelah Pembayaran' ? 'bold' : 'normal')
-    doc.setTextColor(15, 23, 42)
-    doc.text(pdfSafeText(value), 81, y, { maxWidth: 108 })
-    y += 9
+  doc.setFillColor(255, 255, 255)
+  doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
+  doc.setLineWidth(0.3)
+  doc.roundedRect(11, 35, 187, 73, 2.8, 2.8, 'FD')
+
+  const stampBg = isLunas ? SEMANTIC_GREEN_BG : SEMANTIC_AMBER_BG
+  const stampColor = isLunas ? SEMANTIC_GREEN : SEMANTIC_AMBER
+  doc.setFillColor(stampBg[0], stampBg[1], stampBg[2])
+  doc.setDrawColor(stampColor[0], stampColor[1], stampColor[2])
+  doc.setLineWidth(0.4)
+  doc.roundedRect(150, 39.5, 42, 9.5, 2, 2, 'FD')
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(8.4)
+  doc.setTextColor(stampColor[0], stampColor[1], stampColor[2])
+  doc.text(isLunas ? 'LUNAS' : 'SEBAGIAN / DP', 171, 45.6, { align: 'center' })
+
+  const drawRow = (label: string, value: string, yPos: number, boldVal = false, valColor: RGB = INK_PRIMARY) => {
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(8)
+    doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
+    doc.text(pdfSafeText(label), 17, yPos)
+    doc.text(':', 57, yPos)
+
+    doc.setFont('helvetica', boldVal ? 'bold' : 'normal')
+    doc.setFontSize(boldVal ? 9.5 : 8.9)
+    doc.setTextColor(valColor[0], valColor[1], valColor[2])
+    doc.text(pdfSafeText(value), 61, yPos, { maxWidth: 85 })
+
+    doc.setDrawColor(237, 242, 239)
+    doc.setLineWidth(0.2)
+    doc.line(17, yPos + 3.1, 192, yPos + 3.1)
   }
 
-  doc.setFillColor(240, 253, 250)
-  doc.setDrawColor(13, 148, 136)
-  doc.roundedRect(14, 121, 90, 16, 2, 2, 'FD')
+  drawRow('Sudah Diterima Dari', po.customer_name, 44.5, true)
+  drawRow('Referensi PO / Inv', `${po.po_number}  |  ${payment.invoice_number}`, 54.5, true)
+  drawRow('Tanggal Pembayaran', formatDateID(payment.payment_date), 64.5)
+  drawRow(
+    'Sisa Tagihan',
+    isLunas ? 'Rp 0 (Lunas)' : formatRupiah(payment.remaining_after),
+    74.5,
+    true,
+    isLunas ? SEMANTIC_GREEN : SEMANTIC_RED,
+  )
+  drawRow('Keterangan', payment.notes || `Pembayaran pesanan ${payment.invoice_number}`, 84.5)
+
+  doc.setFillColor(BRAND_SOFT_BG[0], BRAND_SOFT_BG[1], BRAND_SOFT_BG[2])
+  doc.setDrawColor(194, 220, 209)
+  doc.setLineWidth(0.25)
+  doc.roundedRect(17, 91.5, 175, 11.5, 2, 2, 'FD')
   doc.setFont('helvetica', 'bold')
-  doc.setFontSize(12)
-  doc.setTextColor(13, 148, 136)
-  doc.text(pdfSafeText(`Diterima: ${formatRupiah(payment.amount)}`), 20, 131)
+  doc.setFontSize(7.4)
+  doc.setTextColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc.text('TERBILANG:', 21, 98.4)
+  doc.setFont('helvetica', 'italic')
+  doc.setFontSize(8.7)
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+  doc.text(pdfSafeText(`# ${terbilangRupiah(payment.amount)} #`), 42, 98.4, { maxWidth: 146 })
+
+  doc.setFillColor(BRAND_TABLE_HEAD[0], BRAND_TABLE_HEAD[1], BRAND_TABLE_HEAD[2])
+  doc.roundedRect(11, 114, 98, 22, 2.6, 2.6, 'F')
+  doc.setFillColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc.rect(11, 114, 3.2, 22, 'F')
+
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(7.2)
+  doc.setTextColor(178, 224, 206)
+  doc.text('NOMINAL PEMBAYARAN DITERIMA', 18.5, 121.2)
+  doc.setFontSize(14.8)
+  doc.setTextColor(255, 255, 255)
+  doc.text(pdfSafeText(formatRupiah(payment.amount)), 18.5, 131)
 
   doc.setFont('helvetica', 'normal')
+  doc.setFontSize(7.8)
+  doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
+  doc.text(`Diterima pada ${pdfSafeText(formatDateID(payment.payment_date))}`, 167, 117.2, { align: 'center' })
+  doc.setDrawColor(186, 200, 193)
+  doc.setLineWidth(0.3)
+  doc.line(138, 131.5, 196, 131.5)
+  doc.setFont('helvetica', 'bold')
   doc.setFontSize(8.5)
-  doc.setTextColor(100, 116, 139)
-  doc.text('Petugas Penerima,', 166, 125, { align: 'center' })
-  doc.line(142, 138, 190, 138)
-  doc.text(storeName, 166, 143, { align: 'center' })
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+  doc.text(pdfSafeText(payment.created_by_name || storeName), 167, 136.2, { align: 'center' })
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(7.2)
+  doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
+  doc.text(`Petugas Penerima - ${storeName}`, 167, 140.4, { align: 'center' })
 
   doc.save(`${payment.receipt_number}-${payment.invoice_number}.pdf`)
 }
@@ -441,10 +807,22 @@ export function downloadReceiptPdf(
 export function downloadStockReportPdf(items: Item[], settings: AppSettings | null): void {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable
   const storeName = settings?.store_name || 'Stokruang'
-  drawHeader(doc, settings, 'LAPORAN STOK BARANG', formatDateID(new Date().toISOString().slice(0, 10)))
+  const todayLabel = formatDateID(new Date().toISOString().slice(0, 10))
+  const threshold = settings?.low_stock_threshold ?? 5
+  const totalStock = items.reduce((s, i) => s + i.stok, 0)
+  const lowCount = items.filter((i) => i.stok <= threshold).length
+  const totalVal = items.reduce((s, i) => s + i.stok * i.harga, 0)
+
+  drawHeader(doc, settings, 'LAPORAN STOK BARANG', todayLabel, 'INVENTORI GUDANG')
+  const startY = drawReportMetaBanner(doc, todayLabel, `${items.length} jenis barang terdaftar`, [
+    { label: 'Total Jenis', value: String(items.length), accent: BRAND_DEEP },
+    { label: 'Total Unit Stok', value: totalStock.toLocaleString('id-ID'), accent: SEMANTIC_GREEN, valueColor: SEMANTIC_GREEN },
+    { label: `Stok Menipis (<=${threshold})`, value: String(lowCount), accent: lowCount > 0 ? SEMANTIC_RED : BRAND_DEEP, valueColor: lowCount > 0 ? SEMANTIC_RED : SEMANTIC_GREEN },
+    { label: 'Estimasi Nilai Stok', value: formatRupiah(totalVal), accent: BRAND_TABLE_HEAD },
+  ])
 
   safeAutoTable(doc, {
-    startY: 38,
+    startY,
     head: [['No', 'Kode', 'Nama Barang', 'Ukuran', 'Satuan', 'Harga', 'Stok Awal', 'Stok Kini']],
     body: items.map((it, i) => [
       String(i + 1),
@@ -457,17 +835,28 @@ export function downloadStockReportPdf(items: Item[], settings: AppSettings | nu
       String(it.stok),
     ]),
     theme: 'grid',
-    headStyles: { fillColor: [15, 23, 42], fontSize: 8 },
+    headStyles: { fontSize: 8 },
     bodyStyles: { fontSize: 8 },
     columnStyles: {
       0: { cellWidth: 10, halign: 'center' },
-      1: { cellWidth: 22 },
-      2: { cellWidth: 46 },
-      3: { cellWidth: 20 },
-      4: { cellWidth: 18 },
+      1: { cellWidth: 22, halign: 'center', fontStyle: 'bold' },
+      2: { cellWidth: 46, halign: 'left' },
+      3: { cellWidth: 20, halign: 'center' },
+      4: { cellWidth: 18, halign: 'center' },
       5: { cellWidth: 26, halign: 'right' },
-      6: { cellWidth: 20, halign: 'right' },
-      7: { cellWidth: 20, halign: 'right', fontStyle: 'bold' },
+      6: { cellWidth: 20, halign: 'center' },
+      7: { cellWidth: 20, halign: 'center', fontStyle: 'bold' },
+    },
+    didParseCell: (data) => {
+      if (data.section === 'body' && data.column.index === 7) {
+        const val = Number(data.cell.raw)
+        if (Number.isFinite(val) && val <= threshold) {
+          data.cell.styles.textColor = SEMANTIC_RED
+          data.cell.styles.fillColor = SEMANTIC_RED_BG
+        } else {
+          data.cell.styles.textColor = SEMANTIC_GREEN
+        }
+      }
     },
   })
 
@@ -478,11 +867,22 @@ export function downloadStockReportPdf(items: Item[], settings: AppSettings | nu
 export function downloadStockInReportPdf(records: StockInRecord[], settings: AppSettings | null): void {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable
   const storeName = settings?.store_name || 'Stokruang'
-  drawHeader(doc, settings, 'LAPORAN BARANG MASUK', formatDateID(new Date().toISOString().slice(0, 10)))
+  const todayLabel = formatDateID(new Date().toISOString().slice(0, 10))
+  const totalQty = records.reduce((s, r) => s + r.jumlah, 0)
+  const recipeCount = records.filter((r) => r.source === 'recipe').length
+  const manualCount = records.length - recipeCount
+
+  drawHeader(doc, settings, 'LAPORAN BARANG MASUK', todayLabel, 'PENERIMAAN GUDANG')
+  const startY = drawReportMetaBanner(doc, todayLabel, `${records.length} catatan barang masuk`, [
+    { label: 'Total Transaksi', value: String(records.length), accent: BRAND_DEEP },
+    { label: 'Total Unit Masuk', value: `+${totalQty.toLocaleString('id-ID')}`, accent: SEMANTIC_GREEN, valueColor: SEMANTIC_GREEN },
+    { label: 'Input Manual', value: String(manualCount), accent: BRAND_TABLE_HEAD },
+    { label: 'Dari Resep Atasan', value: String(recipeCount), accent: BRAND_DEEP },
+  ])
 
   safeAutoTable(doc, {
-    startY: 38,
-    head: [['No', 'Tanggal', 'Kode/Resep', 'Barang & Ukuran', 'Jumlah', 'PIC', 'Catatan']],
+    startY,
+    head: [['No', 'Tanggal', 'Kode / Resep', 'Barang & Ukuran', 'Jumlah', 'PIC', 'Catatan']],
     body: records.map((r, i) => [
       String(i + 1),
       formatDateID(r.tanggal),
@@ -493,16 +893,16 @@ export function downloadStockInReportPdf(records: StockInRecord[], settings: App
       r.catatan || '-',
     ]),
     theme: 'grid',
-    headStyles: { fillColor: [10, 99, 75], fontSize: 8 },
+    headStyles: { fontSize: 8 },
     bodyStyles: { fontSize: 7.8 },
     columnStyles: {
       0: { cellWidth: 9, halign: 'center' },
-      1: { cellWidth: 25 },
-      2: { cellWidth: 24 },
-      3: { cellWidth: 46 },
-      4: { cellWidth: 22, halign: 'right', fontStyle: 'bold', textColor: [4, 120, 87] },
-      5: { cellWidth: 24 },
-      6: { cellWidth: 32 },
+      1: { cellWidth: 25, halign: 'center' },
+      2: { cellWidth: 24, halign: 'center', fontStyle: 'bold' },
+      3: { cellWidth: 46, halign: 'left' },
+      4: { cellWidth: 22, halign: 'center', fontStyle: 'bold', textColor: SEMANTIC_GREEN },
+      5: { cellWidth: 24, halign: 'center' },
+      6: { cellWidth: 32, halign: 'left' },
     },
   })
 
@@ -513,10 +913,21 @@ export function downloadStockInReportPdf(records: StockInRecord[], settings: App
 export function downloadStockOutReportPdf(records: StockOutRecord[], settings: AppSettings | null): void {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable
   const storeName = settings?.store_name || 'Stokruang'
-  drawHeader(doc, settings, 'LAPORAN BARANG KELUAR', formatDateID(new Date().toISOString().slice(0, 10)))
+  const todayLabel = formatDateID(new Date().toISOString().slice(0, 10))
+  const totalQty = records.reduce((s, r) => s + r.jumlah, 0)
+  const poCount = records.filter((r) => r.source === 'po').length
+  const recipeCount = records.filter((r) => r.source === 'recipe').length
+
+  drawHeader(doc, settings, 'LAPORAN BARANG KELUAR', todayLabel, 'PENGELUARAN GUDANG')
+  const startY = drawReportMetaBanner(doc, todayLabel, `${records.length} catatan barang keluar`, [
+    { label: 'Total Transaksi', value: String(records.length), accent: BRAND_TABLE_HEAD },
+    { label: 'Total Unit Keluar', value: `-${totalQty.toLocaleString('id-ID')}`, accent: SEMANTIC_RED, valueColor: SEMANTIC_RED },
+    { label: 'Otomatis PO', value: String(poCount), accent: BRAND_DEEP },
+    { label: 'Dari Resep Atasan', value: String(recipeCount), accent: BRAND_DEEP },
+  ])
 
   safeAutoTable(doc, {
-    startY: 38,
+    startY,
     head: [['No', 'Tanggal', 'Sumber', 'Barang & Ukuran', 'Jumlah', 'Referensi / Catatan']],
     body: records.map((r, i) => [
       String(i + 1),
@@ -531,15 +942,15 @@ export function downloadStockOutReportPdf(records: StockOutRecord[], settings: A
           : r.catatan || '-',
     ]),
     theme: 'grid',
-    headStyles: { fillColor: [185, 28, 28], fontSize: 8 },
+    headStyles: { fontSize: 8 },
     bodyStyles: { fontSize: 7.8 },
     columnStyles: {
       0: { cellWidth: 9, halign: 'center' },
-      1: { cellWidth: 25 },
-      2: { cellWidth: 22 },
-      3: { cellWidth: 46 },
-      4: { cellWidth: 22, halign: 'right', fontStyle: 'bold', textColor: [185, 28, 28] },
-      5: { cellWidth: 58 },
+      1: { cellWidth: 25, halign: 'center' },
+      2: { cellWidth: 22, halign: 'center', fontStyle: 'bold' },
+      3: { cellWidth: 46, halign: 'left' },
+      4: { cellWidth: 22, halign: 'center', fontStyle: 'bold', textColor: SEMANTIC_RED },
+      5: { cellWidth: 58, halign: 'left' },
     },
   })
 
@@ -555,16 +966,17 @@ export function downloadStockOpnameReportPdf(
   const doc = new jsPDF({ unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable
   const storeName = settings?.store_name || 'Stokruang'
   const headerPeriod = periodText || formatDateID(new Date().toISOString().slice(0, 10))
-  drawHeader(doc, settings, 'LAPORAN STOCK OPNAME', headerPeriod)
+  drawHeader(doc, settings, 'LAPORAN STOCK OPNAME', headerPeriod, 'AUDIT FISIK GUDANG')
 
   const surplusCount = records.filter((r) => r.selisih > 0).length
   const kurangCount = records.filter((r) => r.selisih < 0).length
   const sesuaiCount = records.filter((r) => r.selisih === 0).length
 
-  const y = drawReportMetaBanner(doc, headerPeriod, `${records.length} baris Stock Opname`, [
-    { label: 'Surplus (+)', value: String(surplusCount) },
-    { label: 'Kurang (-)', value: String(kurangCount) },
-    { label: 'Sesuai (0)', value: String(sesuaiCount) },
+  const y = drawReportMetaBanner(doc, headerPeriod, `${records.length} baris hasil pemeriksaan`, [
+    { label: 'Total Diperiksa', value: String(records.length), accent: BRAND_TABLE_HEAD },
+    { label: 'Surplus (+)', value: `+${surplusCount} item`, accent: SEMANTIC_GREEN, valueColor: SEMANTIC_GREEN },
+    { label: 'Kurang / Hilang (-)', value: `-${kurangCount} item`, accent: SEMANTIC_RED, valueColor: SEMANTIC_RED },
+    { label: 'Sesuai (0)', value: `${sesuaiCount} item`, accent: BRAND_DEEP },
   ])
 
   safeAutoTable(doc, {
@@ -582,74 +994,26 @@ export function downloadStockOpnameReportPdf(
       r.catatan || '-',
     ]),
     theme: 'grid',
-    headStyles: { fillColor: [10, 99, 75], fontSize: 7.5 },
-    bodyStyles: { fontSize: 7.4 },
+    headStyles: { fontSize: 7.5 },
+    bodyStyles: { fontSize: 7.5 },
     columnStyles: {
       0: { cellWidth: 8, halign: 'center' },
-      1: { cellWidth: 22 },
-      2: { cellWidth: 20 },
-      3: { cellWidth: 36 },
-      4: { cellWidth: 17, halign: 'right' },
-      5: { cellWidth: 17, halign: 'right' },
-      6: { cellWidth: 17, halign: 'right', fontStyle: 'bold' },
-      7: { cellWidth: 19 },
-      8: { cellWidth: 26 },
+      1: { cellWidth: 22, halign: 'center' },
+      2: { cellWidth: 20, halign: 'center', fontStyle: 'bold' },
+      3: { cellWidth: 36, halign: 'left' },
+      4: { cellWidth: 17, halign: 'center' },
+      5: { cellWidth: 17, halign: 'center', fontStyle: 'bold' },
+      6: { cellWidth: 17, halign: 'center', fontStyle: 'bold' },
+      7: { cellWidth: 19, halign: 'center' },
+      8: { cellWidth: 26, halign: 'left' },
+    },
+    didParseCell: (data) => {
+      styleOpnameDiffCell(data, 6)
     },
   })
 
   addPageFooters(doc, storeName)
   doc.save(`laporan-stock-opname-${new Date().toISOString().slice(0, 10)}.pdf`)
-}
-
-function drawReportMetaBanner(
-  doc: jsPDF,
-  periodText: string,
-  filterText: string,
-  summaryChips: Array<{ label: string; value: string }>,
-): number {
-  doc.setFillColor(244, 248, 246)
-  doc.setDrawColor(198, 224, 212)
-  doc.roundedRect(14, 36, 182, 22, 2.5, 2.5, 'FD')
-
-  doc.setFontSize(8.4)
-  doc.setFont('helvetica', 'bold')
-  doc.setTextColor(8, 76, 59)
-  doc.text(pdfSafeText(`Periode: ${periodText}`), 18, 42.5, { maxWidth: 174 })
-  doc.setFont('helvetica', 'normal')
-  doc.setTextColor(71, 85, 105)
-  doc.text(pdfSafeText(`Filter Barang: ${filterText}`), 18, 48, { maxWidth: 174 })
-
-  if (summaryChips.length > 0) {
-    const startX = 18
-    const step = Math.floor(174 / summaryChips.length)
-    summaryChips.forEach((chip, i) => {
-      doc.setFont('helvetica', 'bold')
-      doc.setFontSize(8.2)
-      doc.setTextColor(17, 34, 28)
-      doc.text(pdfSafeText(`${chip.label}: ${chip.value}`), startX + i * step, 54.5, { maxWidth: step - 2 })
-    })
-  }
-  return 63
-}
-
-function drawSectionHeading(
-  doc: JsPDFWithAutoTable,
-  y: number,
-  title: string,
-  accent: [number, number, number] = [10, 99, 75],
-): number {
-  let nextY = y
-  if (nextY > 256) {
-    doc.addPage()
-    nextY = 18
-  }
-  doc.setFillColor(accent[0], accent[1], accent[2])
-  doc.rect(14, nextY - 3.5, 3, 5.5, 'F')
-  doc.setFont('helvetica', 'bold')
-  doc.setFontSize(10.2)
-  doc.setTextColor(17, 34, 28)
-  doc.text(pdfSafeText(title), 19.5, nextY + 0.5, { maxWidth: 176 })
-  return nextY + 5
 }
 
 export interface StockMovementPdfOptions {
@@ -681,7 +1045,7 @@ export function downloadStockMovementReportPdf(opts: StockMovementPdfOptions): v
         ? opts.selectedNames.join(', ')
         : `${opts.selectedNames.slice(0, 3).join(', ')} (+${opts.selectedNames.length - 3} lainnya)`
 
-  drawHeader(doc, opts.settings, 'LAPORAN STOK & MUTASI', periodText)
+  drawHeader(doc, opts.settings, 'LAPORAN STOK & MUTASI', periodText, 'RINGKASAN INVENTORI')
 
   const inByItem = new Map<string, number>()
   for (const r of opts.stockIn) {
@@ -697,10 +1061,10 @@ export function downloadStockMovementReportPdf(opts: StockMovementPdfOptions): v
   const totalStokNow = opts.items.reduce((s, it) => s + it.stok, 0)
 
   let y = drawReportMetaBanner(doc, periodText, filterText, [
-    { label: 'Jenis Barang', value: String(opts.items.length) },
-    { label: 'Masuk Periode', value: `+${totalMasuk.toLocaleString('id-ID')}` },
-    { label: 'Keluar Periode', value: `-${totalKeluar.toLocaleString('id-ID')}` },
-    { label: 'Stok Saat Ini', value: totalStokNow.toLocaleString('id-ID') },
+    { label: 'Jenis Barang', value: String(opts.items.length), accent: BRAND_TABLE_HEAD },
+    { label: 'Masuk Periode', value: `+${totalMasuk.toLocaleString('id-ID')}`, accent: SEMANTIC_GREEN, valueColor: SEMANTIC_GREEN },
+    { label: 'Keluar Periode', value: `-${totalKeluar.toLocaleString('id-ID')}`, accent: SEMANTIC_RED, valueColor: SEMANTIC_RED },
+    { label: 'Stok Saat Ini', value: totalStokNow.toLocaleString('id-ID'), accent: BRAND_DEEP, valueColor: BRAND_DEEP },
   ])
 
   y = drawSectionHeading(doc, y, '1. Ringkasan Stok Saat Ini & Mutasi Periode')
@@ -725,27 +1089,26 @@ export function downloadStockMovementReportPdf(opts: StockMovementPdfOptions): v
       ]
     }),
     theme: 'grid',
-    headStyles: { fillColor: [10, 99, 75], fontSize: 7.6 },
+    headStyles: { fontSize: 7.6 },
     bodyStyles: { fontSize: 7.6 },
     columnStyles: {
       0: { cellWidth: 8, halign: 'center' },
-      1: { cellWidth: 18 },
-      2: { cellWidth: 36 },
-      3: { cellWidth: 15 },
-      4: { cellWidth: 14 },
-      5: { cellWidth: 16, halign: 'right' },
-      6: { cellWidth: 16, halign: 'right', textColor: [4, 120, 87], fontStyle: 'bold' },
-      7: { cellWidth: 16, halign: 'right', textColor: [185, 28, 28], fontStyle: 'bold' },
-      8: { cellWidth: 21, halign: 'right', fontStyle: 'bold' },
+      1: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+      2: { cellWidth: 36, halign: 'left' },
+      3: { cellWidth: 15, halign: 'center' },
+      4: { cellWidth: 14, halign: 'center' },
+      5: { cellWidth: 16, halign: 'center' },
+      6: { cellWidth: 16, halign: 'center', textColor: SEMANTIC_GREEN, fontStyle: 'bold' },
+      7: { cellWidth: 16, halign: 'center', textColor: SEMANTIC_RED, fontStyle: 'bold' },
+      8: { cellWidth: 21, halign: 'center', fontStyle: 'bold' },
       9: { cellWidth: 22, halign: 'right' },
     },
   })
 
   if (opts.includeDetails !== false) {
     y = (doc.lastAutoTable?.finalY ?? y + 20) + 10
-    y = drawSectionHeading(doc, y, `2. Rincian Barang Masuk pada Periode (${opts.stockIn.length} transaksi)`, [4, 120, 87])
+    y = drawSectionHeading(doc, y, `2. Rincian Barang Masuk pada Periode (${opts.stockIn.length} transaksi)`, SEMANTIC_GREEN)
     if (opts.stockIn.length > 0) {
-
       safeAutoTable(doc, {
         startY: y,
         head: [['No', 'Tanggal', 'Kode/Resep', 'Sumber', 'Barang & Ukuran', 'Jumlah', 'PIC', 'Catatan']],
@@ -760,31 +1123,30 @@ export function downloadStockMovementReportPdf(opts: StockMovementPdfOptions): v
           r.catatan || '-',
         ]),
         theme: 'grid',
-        headStyles: { fillColor: [4, 120, 87], fontSize: 7.4 },
+        headStyles: { fontSize: 7.4 },
         bodyStyles: { fontSize: 7.4 },
         columnStyles: {
           0: { cellWidth: 8, halign: 'center' },
-          1: { cellWidth: 22 },
-          2: { cellWidth: 22 },
-          3: { cellWidth: 18 },
-          4: { cellWidth: 38 },
-          5: { cellWidth: 20, halign: 'right', fontStyle: 'bold', textColor: [4, 120, 87] },
-          6: { cellWidth: 22 },
-          7: { cellWidth: 32 },
+          1: { cellWidth: 22, halign: 'center' },
+          2: { cellWidth: 22, halign: 'center', fontStyle: 'bold' },
+          3: { cellWidth: 18, halign: 'center' },
+          4: { cellWidth: 38, halign: 'left' },
+          5: { cellWidth: 20, halign: 'center', fontStyle: 'bold', textColor: SEMANTIC_GREEN },
+          6: { cellWidth: 22, halign: 'center' },
+          7: { cellWidth: 32, halign: 'left' },
         },
       })
     } else {
       doc.setFont('helvetica', 'italic')
       doc.setFontSize(8.2)
-      doc.setTextColor(110, 120, 116)
+      doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
       doc.text('Tidak ada transaksi barang masuk pada periode dan filter yang dipilih.', 18, y + 4)
       doc.lastAutoTable = { finalY: y + 8 }
     }
 
     y = (doc.lastAutoTable?.finalY ?? y + 16) + 10
-    y = drawSectionHeading(doc, y, `3. Rincian Barang Keluar pada Periode (${opts.stockOut.length} transaksi)`, [185, 28, 28])
+    y = drawSectionHeading(doc, y, `3. Rincian Barang Keluar pada Periode (${opts.stockOut.length} transaksi)`, SEMANTIC_RED)
     if (opts.stockOut.length > 0) {
-
       safeAutoTable(doc, {
         startY: y,
         head: [['No', 'Tanggal', 'Kode/Ref', 'Sumber', 'Barang & Ukuran', 'Jumlah', 'PIC', 'Keterangan']],
@@ -799,23 +1161,23 @@ export function downloadStockMovementReportPdf(opts: StockMovementPdfOptions): v
           r.source === 'po' ? `${r.po_number || ''} - ${r.customer_name || ''}` : r.catatan || '-',
         ]),
         theme: 'grid',
-        headStyles: { fillColor: [185, 28, 28], fontSize: 7.4 },
+        headStyles: { fontSize: 7.4 },
         bodyStyles: { fontSize: 7.4 },
         columnStyles: {
           0: { cellWidth: 8, halign: 'center' },
-          1: { cellWidth: 22 },
-          2: { cellWidth: 22 },
-          3: { cellWidth: 18 },
-          4: { cellWidth: 38 },
-          5: { cellWidth: 20, halign: 'right', fontStyle: 'bold', textColor: [185, 28, 28] },
-          6: { cellWidth: 22 },
-          7: { cellWidth: 32 },
+          1: { cellWidth: 22, halign: 'center' },
+          2: { cellWidth: 22, halign: 'center', fontStyle: 'bold' },
+          3: { cellWidth: 18, halign: 'center' },
+          4: { cellWidth: 38, halign: 'left' },
+          5: { cellWidth: 20, halign: 'center', fontStyle: 'bold', textColor: SEMANTIC_RED },
+          6: { cellWidth: 22, halign: 'center' },
+          7: { cellWidth: 32, halign: 'left' },
         },
       })
     } else {
       doc.setFont('helvetica', 'italic')
       doc.setFontSize(8.2)
-      doc.setTextColor(110, 120, 116)
+      doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
       doc.text('Tidak ada transaksi barang keluar pada periode dan filter yang dipilih.', 18, y + 4)
     }
   }
@@ -835,16 +1197,17 @@ export function downloadPOReportPdf(
 ): void {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable
   const storeName = settings?.store_name || 'Stokruang'
-  drawHeader(doc, settings, 'LAPORAN PESANAN (PO)', periodText)
+  drawHeader(doc, settings, 'LAPORAN PESANAN (PO)', periodText, 'PENJUALAN & PIUTANG')
 
   const totalTagihan = pos.reduce((s, p) => s + p.total_amount, 0)
   const totalBayar = pos.reduce((s, p) => s + p.paid_amount, 0)
   const totalSisa = pos.reduce((s, p) => s + p.remaining_amount, 0)
 
   const y = drawReportMetaBanner(doc, periodText, `${pos.length} Pesanan / PO`, [
-    { label: 'Total Tagihan', value: formatRupiah(totalTagihan) },
-    { label: 'Diterima', value: formatRupiah(totalBayar) },
-    { label: 'Sisa Piutang', value: formatRupiah(totalSisa) },
+    { label: 'Total PO', value: String(pos.length), accent: BRAND_TABLE_HEAD },
+    { label: 'Total Tagihan', value: formatRupiah(totalTagihan), accent: BRAND_DEEP },
+    { label: 'Total Diterima', value: formatRupiah(totalBayar), accent: SEMANTIC_GREEN, valueColor: SEMANTIC_GREEN },
+    { label: 'Sisa Piutang', value: formatRupiah(totalSisa), accent: totalSisa > 0 ? SEMANTIC_RED : BRAND_DEEP, valueColor: totalSisa > 0 ? SEMANTIC_RED : SEMANTIC_GREEN },
   ])
 
   safeAutoTable(doc, {
@@ -862,18 +1225,21 @@ export function downloadPOReportPdf(
       p.status,
     ]),
     theme: 'grid',
-    headStyles: { fillColor: [10, 99, 75], fontSize: 7.6 },
+    headStyles: { fontSize: 7.6 },
     bodyStyles: { fontSize: 7.6 },
     columnStyles: {
       0: { cellWidth: 8, halign: 'center' },
-      1: { cellWidth: 22 },
-      2: { cellWidth: 23 },
-      3: { cellWidth: 31 },
+      1: { cellWidth: 22, halign: 'center', fontStyle: 'bold' },
+      2: { cellWidth: 23, halign: 'center' },
+      3: { cellWidth: 31, halign: 'left' },
       4: { cellWidth: 10, halign: 'center' },
       5: { cellWidth: 24, halign: 'right' },
-      6: { cellWidth: 24, halign: 'right', textColor: [4, 120, 87] },
-      7: { cellWidth: 24, halign: 'right', textColor: [185, 28, 28], fontStyle: 'bold' },
-      8: { cellWidth: 16 },
+      6: { cellWidth: 24, halign: 'right', textColor: SEMANTIC_GREEN, fontStyle: 'bold' },
+      7: { cellWidth: 24, halign: 'right', textColor: SEMANTIC_RED, fontStyle: 'bold' },
+      8: { cellWidth: 16, halign: 'center' },
+    },
+    didParseCell: (data) => {
+      styleStatusCell(data, 8)
     },
   })
 
@@ -888,7 +1254,17 @@ export function downloadRecipesReportPdf(
 ): void {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable
   const storeName = settings?.store_name || 'Stokruang'
-  drawHeader(doc, settings, 'LAPORAN RESEP ATASAN', periodText)
+  drawHeader(doc, settings, 'LAPORAN RESEP ATASAN', periodText, 'INSTRUKSI GUDANG')
+
+  const pendingCnt = recipes.filter((r) => r.status === 'pending').length
+  const procCnt = recipes.filter((r) => r.status === 'processed').length
+  const editedCnt = recipes.filter((r) => r.is_edited).length
+  const y = drawReportMetaBanner(doc, periodText, `${recipes.length} resep atasan`, [
+    { label: 'Total Resep', value: String(recipes.length), accent: BRAND_TABLE_HEAD },
+    { label: 'Sudah Diproses', value: String(procCnt), accent: SEMANTIC_GREEN, valueColor: SEMANTIC_GREEN },
+    { label: 'Menunggu ACC', value: String(pendingCnt), accent: SEMANTIC_AMBER, valueColor: SEMANTIC_AMBER },
+    { label: 'Ada Perubahan', value: String(editedCnt), accent: BRAND_DEEP },
+  ])
 
   const rows: string[][] = []
   let idx = 1
@@ -907,21 +1283,24 @@ export function downloadRecipesReportPdf(
   }
 
   safeAutoTable(doc, {
-    startY: 38,
+    startY: y,
     head: [['No', 'Kode Resep', 'Jenis', 'Tgl Pesan', 'Rincian Barang', 'Status', 'Tracking', 'Pembuat']],
     body: rows,
     theme: 'grid',
-    headStyles: { fillColor: [79, 70, 229], fontSize: 7.5 },
+    headStyles: { fontSize: 7.5 },
     bodyStyles: { fontSize: 7.4 },
     columnStyles: {
       0: { cellWidth: 8, halign: 'center' },
-      1: { cellWidth: 22 },
-      2: { cellWidth: 19 },
-      3: { cellWidth: 22 },
-      4: { cellWidth: 45 },
-      5: { cellWidth: 20 },
-      6: { cellWidth: 24 },
-      7: { cellWidth: 22 },
+      1: { cellWidth: 22, halign: 'center', fontStyle: 'bold' },
+      2: { cellWidth: 19, halign: 'center' },
+      3: { cellWidth: 22, halign: 'center' },
+      4: { cellWidth: 45, halign: 'left' },
+      5: { cellWidth: 20, halign: 'center' },
+      6: { cellWidth: 24, halign: 'center' },
+      7: { cellWidth: 22, halign: 'center' },
+    },
+    didParseCell: (data) => {
+      styleStatusCell(data, 5)
     },
   })
 
@@ -936,10 +1315,18 @@ export function downloadActivityLogReportPdf(
 ): void {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable
   const storeName = settings?.store_name || 'Stokruang'
-  drawHeader(doc, settings, 'LAPORAN RIWAYAT AKTIVITAS', periodText)
+  drawHeader(doc, settings, 'LAPORAN RIWAYAT AKTIVITAS', periodText, 'JEJAK AUDIT SISTEM')
+
+  const masterCnt = logs.filter((l) => l.actor_role === 'master').length
+  const adminCnt = logs.length - masterCnt
+  const y = drawReportMetaBanner(doc, periodText, `${logs.length} catatan jejak audit`, [
+    { label: 'Total Aktivitas', value: String(logs.length), accent: BRAND_TABLE_HEAD },
+    { label: 'Aksi Master', value: String(masterCnt), accent: SEMANTIC_AMBER, valueColor: SEMANTIC_AMBER },
+    { label: 'Aksi Administrator', value: String(adminCnt), accent: BRAND_DEEP, valueColor: BRAND_DEEP },
+  ])
 
   safeAutoTable(doc, {
-    startY: 38,
+    startY: y,
     head: [['No', 'Waktu', 'PIC', 'Peran', 'Modul', 'Ref', 'Rincian Perubahan']],
     body: logs.map((l, i) => [
       String(i + 1),
@@ -951,16 +1338,16 @@ export function downloadActivityLogReportPdf(
       l.description,
     ]),
     theme: 'grid',
-    headStyles: { fillColor: [17, 34, 28], fontSize: 7.5 },
+    headStyles: { fontSize: 7.5 },
     bodyStyles: { fontSize: 7.3 },
     columnStyles: {
       0: { cellWidth: 8, halign: 'center' },
-      1: { cellWidth: 25 },
-      2: { cellWidth: 24 },
-      3: { cellWidth: 18 },
-      4: { cellWidth: 20 },
-      5: { cellWidth: 22 },
-      6: { cellWidth: 65 },
+      1: { cellWidth: 25, halign: 'center' },
+      2: { cellWidth: 24, halign: 'center', fontStyle: 'bold' },
+      3: { cellWidth: 18, halign: 'center' },
+      4: { cellWidth: 20, halign: 'center' },
+      5: { cellWidth: 22, halign: 'center' },
+      6: { cellWidth: 65, halign: 'left' },
     },
   })
 
@@ -1013,8 +1400,9 @@ export function downloadAllDataReportPdf(bundle: {
   drawHeader(
     doc,
     bundle.settings,
-    isAll ? 'LAPORAN LENGKAP SISTEM' : `LAPORAN TERPILIH (${activeSet.size} MODUL)`,
+    isAll ? 'LAPORAN LENGKAP GUDANG' : `LAPORAN TERPILIH (${activeSet.size} MODUL)`,
     periodText,
+    'REKAPITULASI RESMI',
   )
 
   const inByItem = new Map<string, number>()
@@ -1023,10 +1411,10 @@ export function downloadAllDataReportPdf(bundle: {
   for (const r of bundle.stockOut) outByItem.set(r.item_id, (outByItem.get(r.item_id) ?? 0) + r.jumlah)
 
   let y = drawReportMetaBanner(doc, periodText, filterText, [
-    { label: 'Modul Dipilih', value: `${activeSet.size} / ${allKeys.length}` },
-    { label: 'Barang', value: String(bundle.items.length) },
-    { label: 'Masuk / Keluar', value: `${bundle.stockIn.length} / ${bundle.stockOut.length}` },
-    { label: 'PO / SO / Resep', value: `${bundle.pos.length} / ${bundle.opnames.length} / ${bundle.recipes.length}` },
+    { label: 'Modul Dipilih', value: `${activeSet.size} / ${allKeys.length}`, accent: BRAND_DEEP },
+    { label: 'Jenis Barang', value: String(bundle.items.length), accent: BRAND_TABLE_HEAD },
+    { label: 'Masuk / Keluar', value: `${bundle.stockIn.length} / ${bundle.stockOut.length}`, accent: SEMANTIC_GREEN },
+    { label: 'PO / SO / Resep', value: `${bundle.pos.length} / ${bundle.opnames.length} / ${bundle.recipes.length}`, accent: BRAND_DEEP },
   ])
 
   let sectionNo = 0
@@ -1056,17 +1444,17 @@ export function downloadAllDataReportPdf(bundle: {
         formatRupiah(it.harga),
       ]),
       theme: 'grid',
-      headStyles: { fillColor: [10, 99, 75], fontSize: 7.6 },
+      headStyles: { fontSize: 7.6 },
       bodyStyles: { fontSize: 7.5 },
       columnStyles: {
         0: { cellWidth: 8, halign: 'center' },
-        1: { cellWidth: 20 },
-        2: { cellWidth: 40 },
-        3: { cellWidth: 18 },
-        4: { cellWidth: 16 },
-        5: { cellWidth: 17, halign: 'right', textColor: [4, 120, 87] },
-        6: { cellWidth: 17, halign: 'right', textColor: [185, 28, 28] },
-        7: { cellWidth: 22, halign: 'right', fontStyle: 'bold' },
+        1: { cellWidth: 20, halign: 'center', fontStyle: 'bold' },
+        2: { cellWidth: 40, halign: 'left' },
+        3: { cellWidth: 18, halign: 'center' },
+        4: { cellWidth: 16, halign: 'center' },
+        5: { cellWidth: 17, halign: 'center', textColor: SEMANTIC_GREEN, fontStyle: 'bold' },
+        6: { cellWidth: 17, halign: 'center', textColor: SEMANTIC_RED, fontStyle: 'bold' },
+        7: { cellWidth: 22, halign: 'center', fontStyle: 'bold' },
         8: { cellWidth: 24, halign: 'right' },
       },
     })
@@ -1074,10 +1462,9 @@ export function downloadAllDataReportPdf(bundle: {
 
   if (activeSet.has('stock_in')) {
     sectionNo += 1
-    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Barang Masuk (${bundle.stockIn.length} baris)`, [4, 120, 87])
+    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Barang Masuk (${bundle.stockIn.length} baris)`, SEMANTIC_GREEN)
     hasPrintedAny = true
     if (bundle.stockIn.length > 0) {
-
       safeAutoTable(doc, {
         startY: y,
         head: [['Tanggal', 'Kode/Resep', 'Sumber', 'Barang', 'Jumlah', 'PIC']],
@@ -1090,20 +1477,20 @@ export function downloadAllDataReportPdf(bundle: {
           r.created_by_name || '-',
         ]),
         theme: 'grid',
-        headStyles: { fillColor: [4, 120, 87], fontSize: 7.6 },
+        headStyles: { fontSize: 7.6 },
         bodyStyles: { fontSize: 7.5 },
         columnStyles: {
-          0: { cellWidth: 26 },
-          1: { cellWidth: 26 },
-          2: { cellWidth: 20 },
-          3: { cellWidth: 52 },
-          4: { cellWidth: 24, halign: 'right', fontStyle: 'bold', textColor: [4, 120, 87] },
-          5: { cellWidth: 34 },
+          0: { cellWidth: 26, halign: 'center' },
+          1: { cellWidth: 26, halign: 'center', fontStyle: 'bold' },
+          2: { cellWidth: 20, halign: 'center' },
+          3: { cellWidth: 52, halign: 'left' },
+          4: { cellWidth: 24, halign: 'center', fontStyle: 'bold', textColor: SEMANTIC_GREEN },
+          5: { cellWidth: 34, halign: 'center' },
         },
       })
     } else {
       doc.setFontSize(8.2)
-      doc.setTextColor(120, 130, 126)
+      doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
       doc.text('Tidak ada data barang masuk pada periode ini.', 18, y + 4)
       doc.lastAutoTable = { finalY: y + 8 }
     }
@@ -1111,10 +1498,9 @@ export function downloadAllDataReportPdf(bundle: {
 
   if (activeSet.has('stock_out')) {
     sectionNo += 1
-    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Barang Keluar (${bundle.stockOut.length} baris)`, [185, 28, 28])
+    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Barang Keluar (${bundle.stockOut.length} baris)`, SEMANTIC_RED)
     hasPrintedAny = true
     if (bundle.stockOut.length > 0) {
-
       safeAutoTable(doc, {
         startY: y,
         head: [['Tanggal', 'Kode/Ref', 'Sumber', 'Barang', 'Jumlah', 'PIC']],
@@ -1127,20 +1513,20 @@ export function downloadAllDataReportPdf(bundle: {
           r.created_by_name || '-',
         ]),
         theme: 'grid',
-        headStyles: { fillColor: [185, 28, 28], fontSize: 7.6 },
+        headStyles: { fontSize: 7.6 },
         bodyStyles: { fontSize: 7.5 },
         columnStyles: {
-          0: { cellWidth: 26 },
-          1: { cellWidth: 26 },
-          2: { cellWidth: 20 },
-          3: { cellWidth: 52 },
-          4: { cellWidth: 24, halign: 'right', fontStyle: 'bold', textColor: [185, 28, 28] },
-          5: { cellWidth: 34 },
+          0: { cellWidth: 26, halign: 'center' },
+          1: { cellWidth: 26, halign: 'center', fontStyle: 'bold' },
+          2: { cellWidth: 20, halign: 'center' },
+          3: { cellWidth: 52, halign: 'left' },
+          4: { cellWidth: 24, halign: 'center', fontStyle: 'bold', textColor: SEMANTIC_RED },
+          5: { cellWidth: 34, halign: 'center' },
         },
       })
     } else {
       doc.setFontSize(8.2)
-      doc.setTextColor(120, 130, 126)
+      doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
       doc.text('Tidak ada data barang keluar pada periode ini.', 18, y + 4)
       doc.lastAutoTable = { finalY: y + 8 }
     }
@@ -1148,10 +1534,9 @@ export function downloadAllDataReportPdf(bundle: {
 
   if (activeSet.has('pos')) {
     sectionNo += 1
-    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Pesanan / PO & Pembayaran (${bundle.pos.length} PO)`, [217, 119, 6])
+    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Pesanan / PO & Pembayaran (${bundle.pos.length} PO)`, BRAND_DEEP)
     hasPrintedAny = true
     if (bundle.pos.length > 0) {
-
       safeAutoTable(doc, {
         startY: y,
         head: [['No. PO', 'Tanggal', 'Pemesan', 'Total', 'Dibayar', 'Sisa', 'Status']],
@@ -1165,21 +1550,24 @@ export function downloadAllDataReportPdf(bundle: {
           p.status,
         ]),
         theme: 'grid',
-        headStyles: { fillColor: [180, 83, 9], fontSize: 7.6 },
+        headStyles: { fontSize: 7.6 },
         bodyStyles: { fontSize: 7.5 },
         columnStyles: {
-          0: { cellWidth: 22 },
-          1: { cellWidth: 24 },
-          2: { cellWidth: 38 },
+          0: { cellWidth: 22, halign: 'center', fontStyle: 'bold' },
+          1: { cellWidth: 24, halign: 'center' },
+          2: { cellWidth: 38, halign: 'left' },
           3: { cellWidth: 26, halign: 'right' },
-          4: { cellWidth: 26, halign: 'right', textColor: [4, 120, 87] },
-          5: { cellWidth: 26, halign: 'right', textColor: [185, 28, 28] },
-          6: { cellWidth: 20 },
+          4: { cellWidth: 26, halign: 'right', textColor: SEMANTIC_GREEN, fontStyle: 'bold' },
+          5: { cellWidth: 26, halign: 'right', textColor: SEMANTIC_RED, fontStyle: 'bold' },
+          6: { cellWidth: 20, halign: 'center' },
+        },
+        didParseCell: (data) => {
+          styleStatusCell(data, 6)
         },
       })
     } else {
       doc.setFontSize(8.2)
-      doc.setTextColor(120, 130, 126)
+      doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
       doc.text('Tidak ada data PO pada periode ini.', 18, y + 4)
       doc.lastAutoTable = { finalY: y + 8 }
     }
@@ -1187,10 +1575,9 @@ export function downloadAllDataReportPdf(bundle: {
 
   if (activeSet.has('opnames')) {
     sectionNo += 1
-    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Stock Opname & Arsip Selisih (${bundle.opnames.length} baris)`, [15, 23, 42])
+    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Stock Opname & Arsip Selisih (${bundle.opnames.length} baris)`, BRAND_TABLE_HEAD)
     hasPrintedAny = true
     if (bundle.opnames.length > 0) {
-
       safeAutoTable(doc, {
         startY: y,
         head: [['Tanggal', 'Batch', 'Barang', 'Sistem', 'Aktual', 'Selisih', 'Catatan']],
@@ -1204,21 +1591,24 @@ export function downloadAllDataReportPdf(bundle: {
           o.catatan || '-',
         ]),
         theme: 'grid',
-        headStyles: { fillColor: [30, 41, 59], fontSize: 7.6 },
+        headStyles: { fontSize: 7.6 },
         bodyStyles: { fontSize: 7.5 },
         columnStyles: {
-          0: { cellWidth: 24 },
-          1: { cellWidth: 22 },
-          2: { cellWidth: 40 },
-          3: { cellWidth: 18, halign: 'right' },
-          4: { cellWidth: 18, halign: 'right' },
-          5: { cellWidth: 18, halign: 'right', fontStyle: 'bold' },
-          6: { cellWidth: 42 },
+          0: { cellWidth: 24, halign: 'center' },
+          1: { cellWidth: 22, halign: 'center', fontStyle: 'bold' },
+          2: { cellWidth: 40, halign: 'left' },
+          3: { cellWidth: 18, halign: 'center' },
+          4: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+          5: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+          6: { cellWidth: 42, halign: 'left' },
+        },
+        didParseCell: (data) => {
+          styleOpnameDiffCell(data, 5)
         },
       })
     } else {
       doc.setFontSize(8.2)
-      doc.setTextColor(120, 130, 126)
+      doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
       doc.text('Tidak ada data stock opname pada periode ini.', 18, y + 4)
       doc.lastAutoTable = { finalY: y + 8 }
     }
@@ -1226,10 +1616,9 @@ export function downloadAllDataReportPdf(bundle: {
 
   if (activeSet.has('recipes')) {
     sectionNo += 1
-    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Resep Atasan (${bundle.recipes.length} resep)`, [79, 70, 229])
+    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Resep Atasan (${bundle.recipes.length} resep)`, BRAND_DEEP)
     hasPrintedAny = true
     if (bundle.recipes.length > 0) {
-
       safeAutoTable(doc, {
         startY: y,
         head: [['Kode', 'Jenis', 'Tgl Pesan', 'Rincian', 'Status', 'Tracking']],
@@ -1242,20 +1631,23 @@ export function downloadAllDataReportPdf(bundle: {
           r.is_edited ? `Diubah ${r.edit_count}x` : 'Asli',
         ]),
         theme: 'grid',
-        headStyles: { fillColor: [79, 70, 229], fontSize: 7.6 },
+        headStyles: { fontSize: 7.6 },
         bodyStyles: { fontSize: 7.5 },
         columnStyles: {
-          0: { cellWidth: 24 },
-          1: { cellWidth: 18 },
-          2: { cellWidth: 24 },
-          3: { cellWidth: 68 },
-          4: { cellWidth: 24 },
-          5: { cellWidth: 24 },
+          0: { cellWidth: 24, halign: 'center', fontStyle: 'bold' },
+          1: { cellWidth: 18, halign: 'center' },
+          2: { cellWidth: 24, halign: 'center' },
+          3: { cellWidth: 68, halign: 'left' },
+          4: { cellWidth: 24, halign: 'center' },
+          5: { cellWidth: 24, halign: 'center' },
+        },
+        didParseCell: (data) => {
+          styleStatusCell(data, 4)
         },
       })
     } else {
       doc.setFontSize(8.2)
-      doc.setTextColor(120, 130, 126)
+      doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
       doc.text('Tidak ada data resep atasan pada periode ini.', 18, y + 4)
       doc.lastAutoTable = { finalY: y + 8 }
     }
@@ -1263,10 +1655,9 @@ export function downloadAllDataReportPdf(bundle: {
 
   if (activeSet.has('activities')) {
     sectionNo += 1
-    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Riwayat Aktivitas Sistem (${bundle.activities.length} catatan)`, [51, 65, 85])
+    y = drawSectionHeading(doc, nextY(), `${sectionNo}. Riwayat Aktivitas Sistem (${bundle.activities.length} catatan)`, BRAND_TABLE_HEAD)
     hasPrintedAny = true
     if (bundle.activities.length > 0) {
-
       safeAutoTable(doc, {
         startY: y,
         head: [['Waktu', 'PIC', 'Modul', 'Ref', 'Aktivitas']],
@@ -1278,19 +1669,19 @@ export function downloadAllDataReportPdf(bundle: {
           a.description,
         ]),
         theme: 'grid',
-        headStyles: { fillColor: [51, 65, 85], fontSize: 7.5 },
+        headStyles: { fontSize: 7.5 },
         bodyStyles: { fontSize: 7.3 },
         columnStyles: {
-          0: { cellWidth: 24 },
-          1: { cellWidth: 28 },
-          2: { cellWidth: 22 },
-          3: { cellWidth: 24 },
-          4: { cellWidth: 84 },
+          0: { cellWidth: 24, halign: 'center' },
+          1: { cellWidth: 28, halign: 'center', fontStyle: 'bold' },
+          2: { cellWidth: 22, halign: 'center' },
+          3: { cellWidth: 24, halign: 'center' },
+          4: { cellWidth: 84, halign: 'left' },
         },
       })
     } else {
       doc.setFontSize(8.2)
-      doc.setTextColor(120, 130, 126)
+      doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
       doc.text('Tidak ada riwayat aktivitas pada periode ini.', 18, y + 4)
       doc.lastAutoTable = { finalY: y + 8 }
     }

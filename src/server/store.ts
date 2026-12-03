@@ -135,6 +135,12 @@ export interface CreatePOPaymentInput {
   notes?: string
 }
 
+export interface UpdatePOPaymentInput {
+  payment_date?: string
+  amount?: number
+  notes?: string
+}
+
 export interface CreateStockOpnameBatchInput {
   tanggal: string
   items: Array<{ item_id: string; stok_fisik: number; catatan?: string }>
@@ -234,6 +240,12 @@ export interface InventoryStore {
   recordPOPayment(
     poId: string,
     input: CreatePOPaymentInput,
+    actor: ActivityActor,
+  ): Promise<{ po: PurchaseOrderDetail; payment: POPaymentRecord }>
+  updatePOPayment(
+    poId: string,
+    paymentId: string,
+    input: UpdatePOPaymentInput,
     actor: ActivityActor,
   ): Promise<{ po: PurchaseOrderDetail; payment: POPaymentRecord }>
 
@@ -757,10 +769,20 @@ class SupabaseStore implements InventoryStore {
     }
   }
 
+  private static settingsCache: { value: AppSettings; expiresAt: number } | null = null
+
   async getSettings(): Promise<AppSettings> {
+    const now = Date.now()
+    if (SupabaseStore.settingsCache && SupabaseStore.settingsCache.expiresAt > now) {
+      return SupabaseStore.settingsCache.value
+    }
     const { data, error } = await this.sb.from('app_settings').select('*').eq('id', 1).maybeSingle()
     if (error) throw new AppError(`Gagal mengambil pengaturan: ${error.message}`, 500)
-    if (data) return this.normalizeSettings(data as Record<string, unknown>)
+    if (data) {
+      const normalized = this.normalizeSettings(data as Record<string, unknown>)
+      SupabaseStore.settingsCache = { value: normalized, expiresAt: now + 45_000 }
+      return normalized
+    }
 
     const defaults = {
       id: 1,
@@ -773,7 +795,9 @@ class SupabaseStore implements InventoryStore {
     }
     const { data: inserted, error: insErr } = await this.sb.from('app_settings').upsert(defaults).select('*').single()
     if (insErr) throw new AppError(`Gagal inisialisasi pengaturan: ${insErr.message}`, 500)
-    return this.normalizeSettings(inserted as Record<string, unknown>)
+    const normalized = this.normalizeSettings(inserted as Record<string, unknown>)
+    SupabaseStore.settingsCache = { value: normalized, expiresAt: Date.now() + 45_000 }
+    return normalized
   }
 
   async updateSettings(input: UpdateSettingsInput, actor: ActivityActor): Promise<AppSettings> {
@@ -849,7 +873,9 @@ class SupabaseStore implements InventoryStore {
       actor,
     })
 
-    return this.normalizeSettings(data as Record<string, unknown>)
+    const normalized = this.normalizeSettings(data as Record<string, unknown>)
+    SupabaseStore.settingsCache = { value: normalized, expiresAt: Date.now() + 45_000 }
+    return normalized
   }
 
   async listItems(): Promise<Item[]> {
@@ -989,7 +1015,17 @@ class SupabaseStore implements InventoryStore {
     let q = this.sb.from('recipes').select('*').order('created_at', { ascending: false })
     if (type) q = q.eq('recipe_type', type)
 
-    const { data: recipes, error } = await q
+    const [recipesRes, riRes, editLogsRes] = await Promise.all([
+      q,
+      this.sb.from('recipe_items').select('*').order('created_at', { ascending: true }),
+      this.sb
+        .from('activity_logs')
+        .select('id, entity_id, actor_name, actor_role, description, created_at')
+        .eq('action', 'RECIPE_EDIT')
+        .order('created_at', { ascending: false }),
+    ])
+
+    const { data: recipes, error } = recipesRes
     if (error) {
       if (error.message.includes('recipes')) {
         throw new AppError(
@@ -1000,21 +1036,12 @@ class SupabaseStore implements InventoryStore {
       throw new AppError(`Gagal memuat daftar resep: ${error.message}`, 500)
     }
     if (!recipes || recipes.length === 0) return []
-
-    const ids = recipes.map((r) => r.id)
-    const [riRes, editLogsRes] = await Promise.all([
-      this.sb.from('recipe_items').select('*').in('recipe_id', ids).order('created_at', { ascending: true }),
-      this.sb
-        .from('activity_logs')
-        .select('id, entity_id, actor_name, actor_role, description, created_at')
-        .eq('action', 'RECIPE_EDIT')
-        .in('entity_id', ids)
-        .order('created_at', { ascending: false }),
-    ])
     if (riRes.error) throw new AppError(`Gagal memuat rincian barang resep: ${riRes.error.message}`, 500)
 
+    const allowedIds = new Set(recipes.map((r) => r.id))
     const grouped = new Map<string, RecipeItemRecord[]>()
     for (const row of riRes.data || []) {
+      if (!allowedIds.has(row.recipe_id)) continue
       const rec: RecipeItemRecord = { ...row, qty: toNum(row.qty) }
       const arr = grouped.get(row.recipe_id) || []
       arr.push(rec)
@@ -1023,7 +1050,7 @@ class SupabaseStore implements InventoryStore {
 
     const editMap = new Map<string, RecipeEditEntry[]>()
     for (const log of editLogsRes.data || []) {
-      if (!log.entity_id) continue
+      if (!log.entity_id || !allowedIds.has(log.entity_id)) continue
       const arr = editMap.get(log.entity_id) || []
       arr.push(parseRecipeEditEntry(log))
       editMap.set(log.entity_id, arr)
@@ -2490,6 +2517,90 @@ class SupabaseStore implements InventoryStore {
     return { po: updatedPo, payment }
   }
 
+  async updatePOPayment(
+    poId: string,
+    paymentId: string,
+    input: UpdatePOPaymentInput,
+    actor: ActivityActor,
+  ): Promise<{ po: PurchaseOrderDetail; payment: POPaymentRecord }> {
+    const detail = await this.getPODetail(poId)
+    const existingPay = detail.payments.find((p) => p.id === paymentId)
+    if (!existingPay) {
+      throw new AppError('Data pembayaran tidak ditemukan pada PO ini.', 404)
+    }
+
+    const invoice = detail.invoices.find((inv) => inv.id === existingPay.invoice_id)
+    if (!invoice) {
+      throw new AppError('Invoice terkait pembayaran tidak ditemukan.', 404)
+    }
+
+    const nextDate = input.payment_date !== undefined ? input.payment_date.trim() : existingPay.payment_date
+    const nextAmount = input.amount !== undefined ? Number(input.amount) : existingPay.amount
+    const nextNotes = input.notes !== undefined ? input.notes.trim() : existingPay.notes
+
+    if (!nextDate) throw new AppError('Tanggal pembayaran wajib diisi.', 400)
+    if (!Number.isFinite(nextAmount) || nextAmount <= 0) {
+      throw new AppError('Nominal pembayaran harus lebih dari 0.', 400)
+    }
+
+    const otherPaidTotal = invoice.payments
+      .filter((p) => p.id !== paymentId)
+      .reduce((sum, p) => sum + p.amount, 0)
+    const maxAllowed = Math.max(0, invoice.total_amount - otherPaidTotal)
+
+    if (nextAmount > maxAllowed) {
+      throw new AppError(
+        `Nominal pembayaran melebihi batas tagihan invoice ${invoice.invoice_number} (maksimal Rp${maxAllowed.toLocaleString('id-ID')}).`,
+        400,
+      )
+    }
+
+    const reordered = invoice.payments
+      .map((p) =>
+        p.id === paymentId
+          ? { ...p, payment_date: nextDate, amount: nextAmount, notes: nextNotes }
+          : { ...p },
+      )
+      .sort((a, b) => a.payment_date.localeCompare(b.payment_date) || a.created_at.localeCompare(b.created_at))
+
+    let runningPaid = 0
+    for (const p of reordered) {
+      runningPaid += p.amount
+      const nextRem = Math.max(0, invoice.total_amount - runningPaid)
+      if (p.id === paymentId) {
+        const { error: upErr } = await this.sb
+          .from('po_payments')
+          .update({
+            payment_date: nextDate,
+            amount: nextAmount,
+            remaining_after: nextRem,
+            notes: nextNotes,
+          })
+          .eq('id', p.id)
+        if (upErr) throw new AppError(`Gagal memperbarui pembayaran: ${upErr.message}`, 500)
+      } else if (p.remaining_after !== nextRem) {
+        const { error: remErr } = await this.sb
+          .from('po_payments')
+          .update({ remaining_after: nextRem })
+          .eq('id', p.id)
+        if (remErr) throw new AppError(`Gagal menyinkronkan sisa pembayaran: ${remErr.message}`, 500)
+      }
+    }
+
+    await this.logActivity({
+      action: 'PO_PAYMENT_UPDATE',
+      module: 'Pesanan / PO',
+      entity_id: poId,
+      entity_label: existingPay.receipt_number,
+      description: `Mengubah pembayaran ${existingPay.receipt_number} (${invoice.invoice_number}): Rp${existingPay.amount.toLocaleString('id-ID')} -> Rp${nextAmount.toLocaleString('id-ID')}`,
+      actor,
+    })
+
+    const updatedPo = await this.getPODetail(poId)
+    const updatedPayment = updatedPo.payments.find((p) => p.id === paymentId)!
+    return { po: updatedPo, payment: updatedPayment }
+  }
+
   async listStockOpnames(): Promise<StockOpnameRecord[]> {
     const { data, error } = await this.sb
       .from('stock_opnames')
@@ -2706,15 +2817,61 @@ class SupabaseStore implements InventoryStore {
   }
 
   async getDashboard(): Promise<DashboardSummary> {
-    const [settings, items, pos, stockIn, stockOut, activities, recipes] = await Promise.all([
-      this.getSettings(),
-      this.listItems(),
-      this.listPOs(),
-      this.listStockIn(),
-      this.listStockOut(),
-      this.listActivities(10).catch(() => [] as ActivityLogRecord[]),
-      this.listRecipes().catch(() => [] as RecipeRecord[]),
-    ])
+    const [settings, items, pos, stockInRes, stockOutRes, activities, recipesRes, recipeEditsRes] =
+      await Promise.all([
+        this.getSettings(),
+        this.listItems(),
+        this.listPOs(),
+        this.sb
+          .from('stock_in')
+          .select('*')
+          .order('tanggal', { ascending: false })
+          .order('created_at', { ascending: false })
+          .limit(6),
+        this.sb
+          .from('stock_out')
+          .select('*')
+          .order('tanggal', { ascending: false })
+          .order('created_at', { ascending: false })
+          .limit(6),
+        this.listActivities(8).catch(() => [] as ActivityLogRecord[]),
+        this.sb.from('recipes').select('id, recipe_type, status'),
+        this.sb.from('activity_logs').select('entity_id').eq('action', 'RECIPE_EDIT'),
+      ])
+
+    if (stockInRes.error) throw new AppError(`Gagal memuat barang masuk: ${stockInRes.error.message}`, 500)
+    if (stockOutRes.error) throw new AppError(`Gagal memuat barang keluar: ${stockOutRes.error.message}`, 500)
+
+    const recentStockIn = (stockInRes.data || []).map((r) => ({
+      ...r,
+      batch_code: r.batch_code || r.recipe_code || '',
+      source:
+        r.source === 'recipe' || r.source === 'resep' || Boolean(r.recipe_id || r.recipe_code) ? 'recipe' : 'manual',
+      jumlah: toNum(r.jumlah),
+    })) as StockInRecord[]
+
+    const recentStockOut = (stockOutRes.data || []).map((r) => {
+      const normalizedSource =
+        r.source === 'po' || Boolean(r.po_id || r.po_number)
+          ? 'po'
+          : r.source === 'recipe' || r.source === 'resep' || Boolean(r.recipe_id || r.recipe_code)
+            ? 'recipe'
+            : 'manual'
+      return {
+        ...r,
+        source: normalizedSource,
+        batch_code: r.batch_code || r.po_number || r.recipe_code || '',
+        jumlah: toNum(r.jumlah),
+      }
+    }) as StockOutRecord[]
+
+    const recipeRows = recipesRes.error ? [] : recipesRes.data || []
+    const editedRecipeIds = new Set<string>()
+    if (!recipeEditsRes.error) {
+      for (const row of recipeEditsRes.data || []) {
+        if (row.entity_id) editedRecipeIds.add(String(row.entity_id))
+      }
+    }
 
     const threshold = settings.low_stock_threshold
     const lowStockItems = items.filter((i) => i.stok <= threshold)
@@ -2731,13 +2888,13 @@ class SupabaseStore implements InventoryStore {
       total_po_amount: pos.reduce((s, p) => s + p.total_amount, 0),
       total_po_paid: pos.reduce((s, p) => s + p.paid_amount, 0),
       total_po_remaining: pos.reduce((s, p) => s + p.remaining_amount, 0),
-      pending_recipe_in_count: recipes.filter((r) => r.recipe_type === 'in' && r.status === 'pending').length,
-      pending_recipe_out_count: recipes.filter((r) => r.recipe_type === 'out' && r.status === 'pending').length,
-      edited_recipes_count: recipes.filter((r) => r.is_edited).length,
+      pending_recipe_in_count: recipeRows.filter((r) => r.recipe_type === 'in' && r.status === 'pending').length,
+      pending_recipe_out_count: recipeRows.filter((r) => r.recipe_type === 'out' && r.status === 'pending').length,
+      edited_recipes_count: recipeRows.filter((r) => editedRecipeIds.has(String(r.id))).length,
       low_stock_items: lowStockItems.slice(0, 8),
       recent_pos: pos.slice(0, 6),
-      recent_stock_in: stockIn.slice(0, 6),
-      recent_stock_out: stockOut.slice(0, 6),
+      recent_stock_in: recentStockIn,
+      recent_stock_out: recentStockOut,
       recent_activities: activities.slice(0, 8),
       storage_mode: this.mode,
     }
@@ -4251,6 +4408,63 @@ class LocalDemoStore implements InventoryStore {
 
     const updatedPo = await this.getPODetail(poId)
     return { po: updatedPo, payment }
+  }
+
+  async updatePOPayment(
+    poId: string,
+    paymentId: string,
+    input: UpdatePOPaymentInput,
+    actor: ActivityActor,
+  ): Promise<{ po: PurchaseOrderDetail; payment: POPaymentRecord }> {
+    const detail = await this.getPODetail(poId)
+    const existing = this.state.poPayments.find((p) => p.id === paymentId && p.po_id === poId)
+    if (!existing) throw new AppError('Data pembayaran tidak ditemukan pada PO ini.', 404)
+
+    const invoice = detail.invoices.find((i) => i.id === existing.invoice_id)
+    if (!invoice) throw new AppError('Invoice terkait pembayaran tidak ditemukan.', 404)
+
+    const nextDate = input.payment_date !== undefined ? input.payment_date.trim() : existing.payment_date
+    const nextAmount = input.amount !== undefined ? Number(input.amount) : existing.amount
+    const nextNotes = input.notes !== undefined ? input.notes.trim() : existing.notes
+
+    if (!nextDate) throw new AppError('Tanggal pembayaran wajib diisi.', 400)
+    if (!Number.isFinite(nextAmount) || nextAmount <= 0) throw new AppError('Nominal pembayaran harus lebih dari 0.', 400)
+
+    const otherPaidTotal = invoice.payments
+      .filter((p) => p.id !== paymentId)
+      .reduce((sum, p) => sum + p.amount, 0)
+    const maxAllowed = Math.max(0, invoice.total_amount - otherPaidTotal)
+    if (nextAmount > maxAllowed) {
+      throw new AppError(`Nominal pembayaran melebihi batas tagihan invoice ${invoice.invoice_number}.`, 400)
+    }
+
+    const oldAmount = existing.amount
+    existing.payment_date = nextDate
+    existing.amount = nextAmount
+    existing.notes = nextNotes
+
+    const invPayments = this.state.poPayments
+      .filter((p) => p.invoice_id === invoice.id)
+      .sort((a, b) => a.payment_date.localeCompare(b.payment_date) || a.created_at.localeCompare(b.created_at))
+
+    let runningPaid = 0
+    for (const p of invPayments) {
+      runningPaid += p.amount
+      p.remaining_after = Math.max(0, invoice.total_amount - runningPaid)
+    }
+
+    this.addLog({
+      action: 'PO_PAYMENT_UPDATE',
+      module: 'Pesanan / PO',
+      entity_id: poId,
+      entity_label: existing.receipt_number,
+      description: `Mengubah pembayaran ${existing.receipt_number} (${invoice.invoice_number}): Rp${oldAmount.toLocaleString('id-ID')} -> Rp${nextAmount.toLocaleString('id-ID')}`,
+      actor,
+    })
+
+    const updatedPo = await this.getPODetail(poId)
+    const updatedPayment = updatedPo.payments.find((p) => p.id === paymentId)!
+    return { po: updatedPo, payment: updatedPayment }
   }
 
   async listStockOpnames(): Promise<StockOpnameRecord[]> {

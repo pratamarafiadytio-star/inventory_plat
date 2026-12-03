@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { Crown, History, RefreshCw, Search, ShieldCheck } from 'lucide-vue-next'
+import { History, RefreshCw, Search, ShieldCheck, UserCog } from 'lucide-vue-next'
 import type { ActivityLogRecord } from '@shared/types'
-import { api } from '@/lib/api'
+import { api, invalidateApiCache } from '@/lib/api'
 import { formatDateTimeID, roleLabel } from '@/lib/format'
+import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
 import { useToast } from '@/composables/useToast'
 import PaginationBar from '@/components/PaginationBar.vue'
+import SearchableSelect from '@/components/SearchableSelect.vue'
 
 const toast = useToast()
 
@@ -20,6 +22,17 @@ const modules = computed(() => {
   for (const l of logs.value) set.add(l.module)
   return [...set].sort()
 })
+
+const moduleFilterOptions = computed(() => [
+  { value: 'all', label: 'Semua Modul' },
+  ...modules.value.map((m) => ({ value: m, label: m })),
+])
+
+const roleFilterOptions = [
+  { value: 'all', label: 'Semua Role PIC' },
+  { value: 'master', label: 'Master (Atasan)' },
+  { value: 'administrator', label: 'Administrator' },
+]
 
 const filteredLogs = computed(() => {
   const q = search.value.trim().toLowerCase()
@@ -56,8 +69,9 @@ function moduleBadge(mod: string) {
   return 'badge-neutral'
 }
 
-async function loadLogs() {
-  loading.value = true
+async function loadLogs(forceRefresh = false) {
+  if (forceRefresh) invalidateApiCache(['/api/activities'])
+  if (logs.value.length === 0) loading.value = true
   try {
     const res = await api.activities.list(250)
     logs.value = res.logs
@@ -67,6 +81,8 @@ async function loadLogs() {
     loading.value = false
   }
 }
+
+useSyncOnActivate(() => loadLogs(false))
 
 onMounted(loadLogs)
 </script>
@@ -84,18 +100,25 @@ onMounted(loadLogs)
             placeholder="Cari PIC, deskripsi, kode transaksi..."
           />
         </div>
-        <select v-model="moduleFilter" class="select select-sm" style="width: auto">
-          <option value="all">Semua Modul</option>
-          <option v-for="m in modules" :key="m" :value="m">{{ m }}</option>
-        </select>
-        <select v-model="roleFilter" class="select select-sm" style="width: auto">
-          <option value="all">Semua Role PIC</option>
-          <option value="master">Master (Atasan)</option>
-          <option value="administrator">Administrator</option>
-        </select>
+        <div style="min-width: 175px">
+          <SearchableSelect
+            v-model="moduleFilter"
+            :options="moduleFilterOptions"
+            size="sm"
+            search-placeholder="Cari modul..."
+          />
+        </div>
+        <div style="min-width: 165px">
+          <SearchableSelect
+            v-model="roleFilter"
+            :options="roleFilterOptions"
+            size="sm"
+            search-placeholder="Cari role..."
+          />
+        </div>
       </div>
 
-      <button type="button" class="btn btn-secondary" :disabled="loading" @click="loadLogs">
+      <button type="button" class="btn btn-secondary" :disabled="loading" @click="loadLogs(true)">
         <RefreshCw :size="15" />
         Muat Ulang
       </button>
@@ -118,22 +141,22 @@ onMounted(loadLogs)
         <table v-if="!loading && filteredLogs.length > 0" class="table">
           <thead>
             <tr>
-              <th>Waktu (Tanggal &amp; Jam)</th>
-              <th>PIC (Akun)</th>
-              <th>Modul</th>
-              <th>Referensi</th>
-              <th>Rincian Perubahan / Aksi</th>
+              <th class="text-center">Waktu (Tanggal &amp; Jam)</th>
+              <th class="text-center">PIC (Akun)</th>
+              <th class="text-center">Modul</th>
+              <th class="text-center">Referensi</th>
+              <th class="text-left">Rincian Perubahan / Aksi</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="log in paginatedLogs" :key="log.id">
-              <td class="text-sm num font-semibold" style="white-space: nowrap">
+              <td class="text-center text-sm num font-semibold" style="white-space: nowrap">
                 {{ formatDateTimeID(log.created_at) }}
               </td>
-              <td>
-                <div style="display: flex; align-items: center; gap: 7px">
+              <td class="text-center">
+                <div style="display: inline-flex; align-items: center; gap: 7px">
                   <span class="badge" :class="log.actor_role === 'master' ? 'badge-master' : 'badge-admin'">
-                    <Crown v-if="log.actor_role === 'master'" :size="11" />
+                    <UserCog v-if="log.actor_role === 'master'" :size="11" />
                     <ShieldCheck v-else :size="11" />
                     {{ roleLabel(log.actor_role) }}
                   </span>
@@ -148,7 +171,7 @@ onMounted(loadLogs)
                 <code v-if="log.entity_label">{{ log.entity_label }}</code>
                 <span v-else class="text-muted">-</span>
               </td>
-              <td class="text-sm">{{ log.description }}</td>
+              <td class="text-left text-sm">{{ log.description }}</td>
             </tr>
           </tbody>
         </table>

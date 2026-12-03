@@ -1,12 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import {
-  ArrowDownToLine,
-  ArrowUpFromLine,
   Calendar,
   Check,
   CheckSquare,
-  ClipboardCheck,
   FileDown,
   FileSpreadsheet,
   FileText,
@@ -14,9 +11,12 @@ import {
   History,
   Layers,
   Package,
+  PackageMinus,
+  PackagePlus,
   RefreshCw,
-  ShoppingBag,
+  ScanBarcode,
   Square,
+  Truck,
 } from 'lucide-vue-next'
 import type {
   ActivityLogRecord,
@@ -28,7 +28,7 @@ import type {
   StockOpnameRecord,
   StockOutRecord,
 } from '@shared/types'
-import { api } from '@/lib/api'
+import { api, invalidateApiCache } from '@/lib/api'
 import { formatDateID, formatQtySummary, formatRupiah, todayISO } from '@/lib/format'
 import {
   downloadActivityLogReportPdf,
@@ -50,6 +50,7 @@ import {
   exportStockOpnamesCsv,
   exportStockOutCsv,
 } from '@/lib/export'
+import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
 import { useToast } from '@/composables/useToast'
 
 const toast = useToast()
@@ -205,8 +206,9 @@ function setPreset(preset: 'today' | '7d' | '30d' | 'month' | 'all') {
   filter.dateTo = today
 }
 
-async function loadAll() {
-  loading.value = true
+async function loadAll(forceRefresh = false) {
+  if (forceRefresh) invalidateApiCache()
+  if (items.value.length === 0) loading.value = true
   try {
     const [setRes, itRes, inRes, outRes, poRes, soRes, recRes, actRes] = await Promise.all([
       api.settings.get(),
@@ -232,6 +234,8 @@ async function loadAll() {
     loading.value = false
   }
 }
+
+useSyncOnActivate(() => loadAll(false))
 
 function dlSelectedPdf() {
   const keys = checkedSectionKeys.value
@@ -312,7 +316,7 @@ onMounted(loadAll)
         </div>
 
         <div class="toolbar-group">
-          <button type="button" class="btn btn-secondary btn-sm" :disabled="loading" @click="loadAll">
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="loading" @click="loadAll(true)">
             <RefreshCw :size="14" />
             Segarkan
           </button>
@@ -569,7 +573,7 @@ onMounted(loadAll)
             >
               <Check v-if="selectedSections.stock_in" :size="13" />
             </button>
-            <div class="kpi-icon success"><ArrowDownToLine :size="20" /></div>
+            <div class="kpi-icon success"><PackagePlus :size="20" /></div>
             <div style="flex: 1; min-width: 0">
               <h3 class="card-title">Laporan Barang Masuk</h3>
               <p class="card-subtitle">
@@ -619,7 +623,7 @@ onMounted(loadAll)
             >
               <Check v-if="selectedSections.stock_out" :size="13" />
             </button>
-            <div class="kpi-icon danger"><ArrowUpFromLine :size="20" /></div>
+            <div class="kpi-icon danger"><PackageMinus :size="20" /></div>
             <div style="flex: 1; min-width: 0">
               <h3 class="card-title">Laporan Barang Keluar</h3>
               <p class="card-subtitle">
@@ -669,7 +673,7 @@ onMounted(loadAll)
             >
               <Check v-if="selectedSections.pos" :size="13" />
             </button>
-            <div class="kpi-icon warning"><ShoppingBag :size="20" /></div>
+            <div class="kpi-icon warning"><Truck :size="20" /></div>
             <div style="flex: 1; min-width: 0">
               <h3 class="card-title">Laporan Pesanan (PO) &amp; Pembayaran</h3>
               <p class="card-subtitle">
@@ -720,7 +724,7 @@ onMounted(loadAll)
             >
               <Check v-if="selectedSections.opnames" :size="13" />
             </button>
-            <div class="kpi-icon info"><ClipboardCheck :size="20" /></div>
+            <div class="kpi-icon info"><ScanBarcode :size="20" /></div>
             <div style="flex: 1; min-width: 0">
               <h3 class="card-title">Laporan Stock Opname &amp; Arsip Selisih</h3>
               <p class="card-subtitle">

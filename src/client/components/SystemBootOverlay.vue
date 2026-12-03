@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Boxes } from 'lucide-vue-next'
+import { Warehouse } from 'lucide-vue-next'
 
 defineProps<{
   visible: boolean
@@ -28,7 +28,7 @@ defineProps<{
           </div>
 
           <div class="boot-brand-pill">
-            <Boxes :size="13" />
+            <Warehouse :size="13" />
             <span>{{ brandName || 'Stokruang' }} &bull; Powered by DaySheet.id</span>
           </div>
 
