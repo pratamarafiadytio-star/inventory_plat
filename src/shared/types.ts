@@ -256,6 +256,30 @@ export interface ActivityLogRecord {
   created_at: string
 }
 
+export type SyncModule =
+  | 'dashboard'
+  | 'items'
+  | 'stock-in'
+  | 'stock-out'
+  | 'pos'
+  | 'recipes'
+  | 'stock-opnames'
+  | 'activities'
+  | 'settings'
+  | 'users'
+
+export type SyncVersionsMap = Partial<Record<SyncModule, number>>
+
+export interface RealtimeConfig {
+  url: string
+  anon_key: string
+}
+
+export interface StockFlowPoint {
+  tanggal: string
+  jumlah: number
+}
+
 export interface DashboardSummary {
   total_item_types: number
   total_stock: number
@@ -275,6 +299,8 @@ export interface DashboardSummary {
   recent_pos: PurchaseOrderSummary[]
   recent_stock_in: StockInRecord[]
   recent_stock_out: StockOutRecord[]
+  flow_stock_in?: StockFlowPoint[]
+  flow_stock_out?: StockFlowPoint[]
   recent_activities: ActivityLogRecord[]
   storage_mode: 'supabase' | 'local-demo'
 }

@@ -254,7 +254,7 @@ async function loadAll(silent = false) {
   }
 }
 
-const { markSynced } = useSyncOnActivate(() => loadAll(true))
+const { markSynced } = useSyncOnActivate(() => loadAll(true), ['recipes', 'items'])
 
 function openCreateModal(dir: RecipeType = 'in') {
   createForm.recipe_type = dir

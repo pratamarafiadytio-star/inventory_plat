@@ -227,7 +227,7 @@ async function loadData(silent = false) {
   }
 }
 
-const { markSynced } = useSyncOnActivate(() => loadData(true))
+const { markSynced } = useSyncOnActivate(() => loadData(true), ['stock-in', 'items', 'recipes'])
 onActivated(checkRecipeRouteQuery)
 
 function getAvailableEditRecipeOptions(rowIdx: number) {

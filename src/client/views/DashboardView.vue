@@ -12,7 +12,7 @@ import {
   ScanBarcode,
   Truck,
 } from 'lucide-vue-next'
-import type { DashboardSummary, StockInRecord, StockOutRecord } from '@shared/types'
+import type { DashboardSummary, StockFlowPoint } from '@shared/types'
 import { api } from '@/lib/api'
 import { formatDateShortID, formatRupiah, formatTimeID } from '@/lib/format'
 import { useAuth } from '@/composables/useAuth'
@@ -26,8 +26,8 @@ const toast = useToast()
 
 const loading = ref(true)
 const summary = ref<DashboardSummary | null>(null)
-const allStockIn = ref<StockInRecord[]>([])
-const allStockOut = ref<StockOutRecord[]>([])
+const allStockIn = ref<StockFlowPoint[]>([])
+const allStockOut = ref<StockFlowPoint[]>([])
 
 interface UnifiedMovement {
   id: string
@@ -81,14 +81,10 @@ const unifiedMovements = computed<UnifiedMovement[]>(() => {
 async function loadDashboard(silent = false) {
   if (!silent && !summary.value) loading.value = true
   try {
-    const [dash, inRes, outRes] = await Promise.all([
-      api.dashboard.get(),
-      api.stockIn.list().catch(() => ({ records: [] as StockInRecord[] })),
-      api.stockOut.list().catch(() => ({ records: [] as StockOutRecord[] })),
-    ])
+    const dash = await api.dashboard.get()
     summary.value = dash
-    allStockIn.value = inRes.records
-    allStockOut.value = outRes.records
+    allStockIn.value = dash.flow_stock_in || dash.recent_stock_in
+    allStockOut.value = dash.flow_stock_out || dash.recent_stock_out
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal memuat dashboard.')
   } finally {
@@ -96,7 +92,7 @@ async function loadDashboard(silent = false) {
   }
 }
 
-useSyncOnActivate(() => loadDashboard(true))
+useSyncOnActivate(() => loadDashboard(true), ['dashboard'])
 
 const paymentProgressPct = computed(() => {
   if (!summary.value || summary.value.total_po_amount <= 0) return 0

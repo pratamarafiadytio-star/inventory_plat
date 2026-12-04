@@ -318,7 +318,7 @@ async function loadData(silent = false) {
   }
 }
 
-const { markSynced } = useSyncOnActivate(() => loadData(true))
+const { markSynced } = useSyncOnActivate(() => loadData(true), ['stock-opnames', 'items', 'settings'])
 
 async function submitBatchOpname() {
   if (items.value.length === 0) return

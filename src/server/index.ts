@@ -2,21 +2,61 @@ import { Hono, type Context } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import { sign, verify } from 'hono/jwt'
 import bcrypt from 'bcryptjs'
-import type { RecipeType, UserProfile, UserRole } from '@shared/types'
-import { isSupabaseConfigured, normalizeRole, type AuthUser, type Bindings } from './env'
+import type { RecipeType, SyncModule, SyncVersionsMap, UserProfile, UserRole } from '@shared/types'
+import {
+  getRealtimeClientConfig,
+  isSupabaseConfigured,
+  normalizeRole,
+  type AuthUser,
+  type Bindings,
+} from './env'
 import { actorFromAuth, AppError, createStore } from './store'
 
 const AUTH_COOKIE_NAME = 'stokruang_session'
 const TAB_SESSION_HEADER = 'X-Session-Tab'
 const TOKEN_TTL_SECONDS = 60 * 60 * 12
 const AUTH_USER_CACHE_TTL_MS = 60_000
-const SERVER_READ_CACHE_TTL_MS = 20_000
+const SERVER_READ_CACHE_TTL_MS = 120_000
+
+interface ServerCacheEntry {
+  module: SyncModule
+  json: string
+  etag: string
+  expiresAt: number
+}
 
 const authUserCache = new Map<string, { user: UserProfile; expiresAt: number }>()
-const serverReadCache = new Map<string, { payload: unknown; expiresAt: number }>()
-const serverInflightRead = new Map<string, Promise<unknown>>()
+const serverReadCache = new Map<string, ServerCacheEntry>()
+const serverInflightRead = new Map<string, Promise<ServerCacheEntry>>()
 let serverCacheEpoch = 0
+const serverLocalVersions: Record<SyncModule, number> = {
+  dashboard: 1,
+  items: 1,
+  'stock-in': 1,
+  'stock-out': 1,
+  pos: 1,
+  recipes: 1,
+  'stock-opnames': 1,
+  activities: 1,
+  settings: 1,
+  users: 1,
+}
 let defaultAccountsEnsured = false
+
+function computeWeakEtag(body: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  for (let i = 0; i < body.length; i++) {
+    const ch = body.charCodeAt(i)
+    h1 ^= ch
+    h1 = Math.imul(h1, 0x01000193)
+    h2 ^= ch
+    h2 = Math.imul(h2, 0x85ebca6b)
+  }
+  const hex1 = (h1 >>> 0).toString(36)
+  const hex2 = (h2 >>> 0).toString(36)
+  return `W/"${body.length.toString(36)}-${hex1}${hex2}"`
+}
 
 function clearServerReadCache() {
   serverCacheEpoch += 1
@@ -24,31 +64,93 @@ function clearServerReadCache() {
   serverInflightRead.clear()
 }
 
-async function cachedServerRead<T>(key: string, loader: () => Promise<T>): Promise<T> {
+function invalidateServerModules(modules: SyncModule[]) {
+  serverCacheEpoch += 1
+  const set = new Set(modules)
+  for (const mod of set) {
+    serverLocalVersions[mod] = (serverLocalVersions[mod] || 1) + 1
+  }
+  for (const [key, entry] of serverReadCache.entries()) {
+    if (set.has(entry.module)) {
+      serverReadCache.delete(key)
+    }
+  }
+  serverInflightRead.clear()
+}
+
+function resolveMutationModules(path: string): SyncModule[] {
+  if (path.startsWith('/api/users')) return ['users', 'activities']
+  if (path.startsWith('/api/items')) return ['items', 'dashboard', 'activities']
+  if (path.startsWith('/api/recipes')) return ['recipes', 'dashboard', 'activities']
+  if (path.startsWith('/api/stock-in')) return ['stock-in', 'items', 'recipes', 'dashboard', 'activities']
+  if (path.startsWith('/api/stock-out')) return ['stock-out', 'items', 'recipes', 'dashboard', 'activities']
+  if (/^\/api\/pos\/[^/]+\/payments/.test(path)) return ['pos', 'dashboard', 'activities']
+  if (path.startsWith('/api/pos')) return ['pos', 'items', 'stock-out', 'dashboard', 'activities']
+  if (path.startsWith('/api/stock-opnames')) return ['stock-opnames', 'items', 'dashboard', 'activities']
+  if (path.startsWith('/api/settings')) return ['settings', 'dashboard', 'activities']
+  return ['dashboard', 'items', 'stock-in', 'stock-out', 'pos', 'recipes', 'stock-opnames', 'activities', 'settings', 'users']
+}
+
+async function cachedJsonResponse<T>(
+  c: Context<{ Bindings: Bindings; Variables: AppVariables }>,
+  module: SyncModule,
+  cacheKey: string,
+  loader: () => Promise<T>,
+): Promise<Response> {
+  const forceFresh = c.req.header('X-Sync-Refresh') === '1'
   const now = Date.now()
-  const hit = serverReadCache.get(key)
-  if (hit && hit.expiresAt > now) {
-    return hit.payload as T
-  }
-  const inflight = serverInflightRead.get(key) as Promise<T> | undefined
-  if (inflight) {
-    return inflight
-  }
-  const requestEpoch = serverCacheEpoch
-  const promise = loader()
-    .then((value) => {
-      if (requestEpoch === serverCacheEpoch) {
-        serverReadCache.set(key, { payload: value, expiresAt: Date.now() + SERVER_READ_CACHE_TTL_MS })
+  let entry = !forceFresh ? serverReadCache.get(cacheKey) : undefined
+  if (!entry || entry.expiresAt <= now) {
+    const existingInflight = !forceFresh ? serverInflightRead.get(cacheKey) : undefined
+    if (existingInflight) {
+      entry = await existingInflight
+    } else {
+      const requestEpoch = serverCacheEpoch
+      const promise = loader()
+        .then((payload) => {
+          const json = JSON.stringify(payload)
+          const built: ServerCacheEntry = {
+            module,
+            json,
+            etag: computeWeakEtag(json),
+            expiresAt: Date.now() + SERVER_READ_CACHE_TTL_MS,
+          }
+          if (requestEpoch === serverCacheEpoch) {
+            serverReadCache.set(cacheKey, built)
+          }
+          return built
+        })
+        .finally(() => {
+          if (serverInflightRead.get(cacheKey) === promise) {
+            serverInflightRead.delete(cacheKey)
+          }
+        })
+      if (!forceFresh) {
+        serverInflightRead.set(cacheKey, promise)
       }
-      return value
+      entry = await promise
+    }
+  }
+
+  const ifNoneMatch = (c.req.header('If-None-Match') || '').trim()
+  if (ifNoneMatch && ifNoneMatch === entry.etag) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        ETag: entry.etag,
+        'Cache-Control': 'no-cache',
+      },
     })
-    .finally(() => {
-      if (serverInflightRead.get(key) === promise) {
-        serverInflightRead.delete(key)
-      }
-    })
-  serverInflightRead.set(key, promise)
-  return promise
+  }
+
+  return new Response(entry.json, {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ETag: entry.etag,
+      'Cache-Control': 'no-cache',
+    },
+  })
 }
 
 function invalidateAuthUserCache(userId?: string) {
@@ -173,6 +275,7 @@ app.get('/api/health', (c) => {
     app: 'stokruang',
     storage_mode: isSupabaseConfigured(c.env) ? 'supabase' : 'local-demo',
     media_storage: c.env.MEDIA_BUCKET ? 'cloudflare-r2' : 'local-memory',
+    realtime_configured: Boolean(getRealtimeClientConfig(c.env)),
     timestamp: new Date().toISOString(),
   })
 })
@@ -216,6 +319,7 @@ app.post('/api/auth/login', async (c) => {
     sid,
   })
 
+  const syncVersions = await store.getSyncVersions().catch(() => null)
   return c.json({
     user: {
       id: user.id,
@@ -227,6 +331,8 @@ app.post('/api/auth/login', async (c) => {
     },
     storage_mode: store.mode,
     tab_token: sid,
+    realtime: getRealtimeClientConfig(c.env),
+    sync_versions: syncVersions || { ...serverLocalVersions },
   })
 })
 
@@ -254,7 +360,13 @@ app.get('/api/auth/me', async (c) => {
       deleteCookie(c, AUTH_COOKIE_NAME, { path: '/' })
       return c.json({ user: null, storage_mode: store.mode })
     }
-    return c.json({ user, storage_mode: store.mode })
+    const syncVersions = await store.getSyncVersions().catch(() => null)
+    return c.json({
+      user,
+      storage_mode: store.mode,
+      realtime: getRealtimeClientConfig(c.env),
+      sync_versions: syncVersions || { ...serverLocalVersions },
+    })
   } catch {
     deleteCookie(c, AUTH_COOKIE_NAME, { path: '/' })
     return c.json({ user: null, storage_mode: store.mode })
@@ -317,16 +429,17 @@ function getEdgeCache(): Cache | null {
 
 app.use('/api/*', async (c, next) => {
   const method = c.req.method
-  const isMutation =
+  const isMutationPath =
     (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') &&
     c.req.path !== '/api/media/upload' &&
-    c.req.path !== '/api/auth/login'
-  if (isMutation) {
-    clearServerReadCache()
+    c.req.path !== '/api/auth/login' &&
+    c.req.path !== '/api/auth/logout'
+  if (isMutationPath) {
+    invalidateServerModules(resolveMutationModules(c.req.path))
   }
   await next()
-  if (isMutation) {
-    clearServerReadCache()
+  if (isMutationPath && c.res.status >= 200 && c.res.status < 300) {
+    invalidateServerModules(resolveMutationModules(c.req.path))
   }
   if (!c.req.path.startsWith('/api/media/') && !c.res.headers.has('Cache-Control')) {
     c.res.headers.set('Cache-Control', 'no-store')
@@ -478,14 +591,17 @@ app.get('/api/media/:key', async (c) => {
 
 app.get('/api/public/branding', async (c) => {
   const store = createStore(c.env)
-  const s = await cachedServerRead(`settings:${store.mode}`, () => store.getSettings())
-  return c.json({
-    store_name: s.store_name || 'Stokruang',
-    store_logo: s.store_logo || '',
-    store_tagline: s.store_tagline || 'Inventori & Pesanan',
+  return cachedJsonResponse(c, 'settings', `branding:${store.mode}`, async () => {
+    const s = await store.getSettings()
+    return {
+      store_name: s.store_name || 'Stokruang',
+      store_logo: s.store_logo || '',
+      store_tagline: s.store_tagline || 'Inventori & Pesanan',
+    }
   })
 })
 
+app.use('/api/sync*', requireAuth)
 app.use('/api/dashboard*', requireAuth)
 app.use('/api/items*', requireAuth)
 app.use('/api/recipes*', requireAuth)
@@ -497,10 +613,23 @@ app.use('/api/activities*', requireAuth)
 app.use('/api/settings*', requireAuth)
 app.use('/api/users*', requireAuth)
 
+app.get('/api/sync/versions', async (c) => {
+  const store = createStore(c.env)
+  const dbVersions = await store.getSyncVersions().catch(() => null)
+  const versions: SyncVersionsMap = dbVersions || { ...serverLocalVersions }
+  return c.json({
+    supported: Boolean(dbVersions),
+    realtime_enabled: Boolean(getRealtimeClientConfig(c.env)),
+    versions,
+  })
+})
+
 app.get('/api/users', requireMaster, async (c) => {
   const store = createStore(c.env)
-  const users = await cachedServerRead(`users:${store.mode}`, () => store.listUsers())
-  return c.json({ users })
+  return cachedJsonResponse(c, 'users', `users:${store.mode}`, async () => {
+    const users = await store.listUsers()
+    return { users }
+  })
 })
 
 app.post('/api/users', requireMaster, async (c) => {
@@ -565,14 +694,15 @@ app.put('/api/users/:id', requireMaster, async (c) => {
 
 app.get('/api/dashboard', async (c) => {
   const store = createStore(c.env)
-  const data = await cachedServerRead(`dashboard:${store.mode}`, () => store.getDashboard())
-  return c.json(data)
+  return cachedJsonResponse(c, 'dashboard', `dashboard:${store.mode}`, () => store.getDashboard())
 })
 
 app.get('/api/items', async (c) => {
   const store = createStore(c.env)
-  const items = await cachedServerRead(`items:${store.mode}`, () => store.listItems())
-  return c.json({ items })
+  return cachedJsonResponse(c, 'items', `items:${store.mode}`, async () => {
+    const items = await store.listItems()
+    return { items }
+  })
 })
 
 app.post('/api/items', async (c) => {
@@ -620,8 +750,10 @@ app.get('/api/recipes', async (c) => {
   const store = createStore(c.env)
   const rawType = c.req.query('type')
   const type: RecipeType | undefined = rawType === 'in' || rawType === 'out' ? rawType : undefined
-  const recipes = await cachedServerRead(`recipes:${store.mode}:${type || 'all'}`, () => store.listRecipes(type))
-  return c.json({ recipes })
+  return cachedJsonResponse(c, 'recipes', `recipes:${store.mode}:${type || 'all'}`, async () => {
+    const recipes = await store.listRecipes(type)
+    return { recipes }
+  })
 })
 
 app.post('/api/recipes', requireMaster, async (c) => {
@@ -657,8 +789,10 @@ app.delete('/api/recipes/:id', requireMaster, async (c) => {
 
 app.get('/api/stock-in', async (c) => {
   const store = createStore(c.env)
-  const records = await cachedServerRead(`stock-in:${store.mode}`, () => store.listStockIn())
-  return c.json({ records })
+  return cachedJsonResponse(c, 'stock-in', `stock-in:${store.mode}`, async () => {
+    const records = await store.listStockIn()
+    return { records }
+  })
 })
 
 app.post('/api/stock-in', async (c) => {
@@ -686,8 +820,10 @@ app.delete('/api/stock-in/:id', async (c) => {
 
 app.get('/api/stock-out', async (c) => {
   const store = createStore(c.env)
-  const records = await cachedServerRead(`stock-out:${store.mode}`, () => store.listStockOut())
-  return c.json({ records })
+  return cachedJsonResponse(c, 'stock-out', `stock-out:${store.mode}`, async () => {
+    const records = await store.listStockOut()
+    return { records }
+  })
 })
 
 app.post('/api/stock-out', async (c) => {
@@ -715,14 +851,19 @@ app.delete('/api/stock-out/:id', async (c) => {
 
 app.get('/api/pos', async (c) => {
   const store = createStore(c.env)
-  const pos = await cachedServerRead(`pos:${store.mode}`, () => store.listPOs())
-  return c.json({ pos })
+  return cachedJsonResponse(c, 'pos', `pos:${store.mode}`, async () => {
+    const pos = await store.listPOs()
+    return { pos }
+  })
 })
 
 app.get('/api/pos/:id', async (c) => {
   const store = createStore(c.env)
-  const po = await store.getPODetail(c.req.param('id'))
-  return c.json({ po })
+  const poId = c.req.param('id')
+  return cachedJsonResponse(c, 'pos', `pos-detail:${store.mode}:${poId}`, async () => {
+    const po = await store.getPODetail(poId)
+    return { po }
+  })
 })
 
 app.post('/api/pos', async (c) => {
@@ -774,8 +915,10 @@ app.put('/api/pos/:id/payments/:paymentId', async (c) => {
 
 app.get('/api/stock-opnames', async (c) => {
   const store = createStore(c.env)
-  const records = await cachedServerRead(`stock-opnames:${store.mode}`, () => store.listStockOpnames())
-  return c.json({ records })
+  return cachedJsonResponse(c, 'stock-opnames', `stock-opnames:${store.mode}`, async () => {
+    const records = await store.listStockOpnames()
+    return { records }
+  })
 })
 
 app.post('/api/stock-opnames', async (c) => {
@@ -805,14 +948,18 @@ app.get('/api/activities', async (c) => {
   const store = createStore(c.env)
   const limit = Number(c.req.query('limit') || 200)
   const safeLimit = Number.isFinite(limit) ? limit : 200
-  const logs = await cachedServerRead(`activities:${store.mode}:${safeLimit}`, () => store.listActivities(safeLimit))
-  return c.json({ logs })
+  return cachedJsonResponse(c, 'activities', `activities:${store.mode}:${safeLimit}`, async () => {
+    const logs = await store.listActivities(safeLimit)
+    return { logs }
+  })
 })
 
 app.get('/api/settings', async (c) => {
   const store = createStore(c.env)
-  const settings = await cachedServerRead(`settings:${store.mode}`, () => store.getSettings())
-  return c.json({ settings })
+  return cachedJsonResponse(c, 'settings', `settings:${store.mode}`, async () => {
+    const settings = await store.getSettings()
+    return { settings }
+  })
 })
 
 app.put('/api/settings', async (c) => {

@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ArrowDownToLine, ArrowUpFromLine, BarChart3, TrendingUp } from 'lucide-vue-next'
-import type { StockInRecord, StockOutRecord } from '@shared/types'
+import type { StockFlowPoint } from '@shared/types'
 import { formatDateShortID } from '@/lib/format'
 
 const props = defineProps<{
-  stockIn: StockInRecord[]
-  stockOut: StockOutRecord[]
+  stockIn: StockFlowPoint[]
+  stockOut: StockFlowPoint[]
 }>()
 
 const rangeDays = ref<7 | 14 | 30>(14)

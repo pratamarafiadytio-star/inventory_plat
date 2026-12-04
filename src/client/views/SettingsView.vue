@@ -425,7 +425,7 @@ async function confirmToggleUserStatus() {
   }
 }
 
-const { markSynced } = useSyncOnActivate(() => loadAll(true))
+const { markSynced } = useSyncOnActivate(() => loadAll(true), ['settings', 'items', 'users'])
 onMounted(() => loadAll(false))
 </script>
 
