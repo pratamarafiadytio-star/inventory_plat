@@ -6268,3 +6268,68 @@ code,
   border-color: var(--brand);
   color: #064e3b;
 }
+
+/* ---------- Change-Driven Sync Pill (Topbar) ---------- */
+.sync-status-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: var(--bg-surface, #ffffff);
+  color: var(--text-secondary, #475569);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.sync-status-btn:hover:not(:disabled) {
+  background: var(--bg-subtle, #f8fafc);
+  border-color: var(--border-strong, #cbd5e1);
+  color: var(--text-primary, #0f172a);
+}
+
+.sync-status-btn.is-realtime {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #065f46;
+}
+
+.sync-status-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.sync-dot.dot-live {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
+}
+
+.sync-dot.dot-idle {
+  background: #64748b;
+}
+
+.spin-icon {
+  animation: stokruang-spin 0.8s linear infinite;
+}
+
+@keyframes stokruang-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 560px) {
+  .sync-status-label {
+    display: none;
+  }
+}

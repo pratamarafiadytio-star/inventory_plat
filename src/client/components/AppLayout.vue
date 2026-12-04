@@ -10,6 +10,7 @@ import {
   Menu,
   PackageMinus,
   PackagePlus,
+  RefreshCw,
   ScanBarcode,
   Settings,
   ShieldCheck,
@@ -20,16 +21,17 @@ import {
 } from 'lucide-vue-next'
 import { useAuth } from '@/composables/useAuth'
 import { useBranding } from '@/composables/useBranding'
+import { useRealtimeSync } from '@/composables/useRealtimeSync'
 import { useToast } from '@/composables/useToast'
-import { api } from '@/lib/api'
+import { moduleSyncVersions } from '@/lib/api'
 import { formatDateID, roleLabel, todayISO } from '@/lib/format'
-import { prefetchMainViews } from '@/router'
 
 const route = useRoute()
 const router = useRouter()
 const { state: authState, isMaster, logout } = useAuth()
 const { branding, loadBranding } = useBranding()
-const { toasts, dismiss, info } = useToast()
+const { state: syncState, checkNow } = useRealtimeSync()
+const { toasts, dismiss, info, success } = useToast()
 
 const mobileOpen = ref(false)
 const scrollAreaRef = ref<HTMLElement | null>(null)
@@ -37,12 +39,25 @@ const logoLoadError = ref(false)
 
 onMounted(() => {
   loadBranding()
-  prefetchMainViews(isMaster.value)
-  setTimeout(() => {
-    void api.items.list().catch(() => {})
-    void api.settings.get().catch(() => {})
-  }, 200)
 })
+
+watch(
+  () => moduleSyncVersions.settings,
+  (next, prev) => {
+    if (prev !== undefined && next !== prev) {
+      void loadBranding(true)
+    }
+  },
+)
+
+async function handleManualSync() {
+  const changed = await checkNow()
+  if (changed.length > 0) {
+    success(`Data diperbarui dari Supabase (${changed.length} modul berubah).`)
+  } else {
+    info('Data sudah paling baru — tidak ada perubahan di Supabase.')
+  }
+}
 
 watch(
   () => branding.storeLogo,
@@ -58,54 +73,6 @@ watch(
     window.scrollTo(0, 0)
   },
 )
-
-function prefetchRouteData(path: string) {
-  if (path === '/') {
-    void api.dashboard.get().catch(() => {})
-    return
-  }
-  if (path === '/barang') {
-    void api.items.list().catch(() => {})
-    void api.settings.get().catch(() => {})
-    return
-  }
-  if (path === '/resep-atasan') {
-    void api.recipes.list().catch(() => {})
-    void api.items.list().catch(() => {})
-    return
-  }
-  if (path === '/barang-masuk') {
-    void api.stockIn.list().catch(() => {})
-    void api.items.list().catch(() => {})
-    void api.recipes.list('in').catch(() => {})
-    return
-  }
-  if (path === '/barang-keluar') {
-    void api.stockOut.list().catch(() => {})
-    void api.items.list().catch(() => {})
-    void api.recipes.list('out').catch(() => {})
-    return
-  }
-  if (path === '/pesanan') {
-    void api.pos.list().catch(() => {})
-    void api.items.list().catch(() => {})
-    return
-  }
-  if (path === '/stock-opname') {
-    void api.stockOpnames.list().catch(() => {})
-    void api.items.list().catch(() => {})
-    void api.settings.get().catch(() => {})
-    return
-  }
-  if (path === '/riwayat-aktivitas') {
-    void api.activities.list(250).catch(() => {})
-    return
-  }
-  if (path === '/pengaturan') {
-    void api.settings.get().catch(() => {})
-    if (isMaster.value) void api.users.list().catch(() => {})
-  }
-}
 
 interface NavItem {
   to: string
@@ -222,8 +189,6 @@ async function handleLogout() {
             exact-active-class=""
             class="nav-link"
             :class="{ 'nav-active': isNavActive(item) }"
-            @mouseenter="prefetchRouteData(item.to)"
-            @touchstart.passive="prefetchRouteData(item.to)"
             @click="mobileOpen = false"
           >
             <component :is="item.icon" :size="18" class="nav-icon" />
@@ -266,6 +231,27 @@ async function handleLogout() {
         </div>
 
         <div class="topbar-right">
+          <button
+            type="button"
+            class="sync-status-btn"
+            :class="{
+              'is-realtime': syncState.mode === 'realtime',
+              'is-checking': syncState.checking || syncState.mode === 'connecting',
+            }"
+            :disabled="syncState.checking"
+            :title="
+              syncState.mode === 'realtime'
+                ? 'Supabase Realtime aktif (otomatis update saat ada perubahan di database). Klik untuk cek manual.'
+                : 'Mode hemat request (tanpa polling). Klik untuk cek apakah ada perubahan di Supabase.'
+            "
+            @click="handleManualSync"
+          >
+            <span class="sync-dot" :class="syncState.mode === 'realtime' ? 'dot-live' : 'dot-idle'" />
+            <span class="sync-status-label">
+              {{ syncState.mode === 'realtime' ? 'Realtime' : 'Sinkron' }}
+            </span>
+            <RefreshCw :size="12" :class="{ 'spin-icon': syncState.checking }" />
+          </button>
           <span class="badge topbar-role-badge" :class="isMaster ? 'badge-master' : 'badge-admin'">
             <UserCog v-if="isMaster" :size="12" />
             <ShieldCheck v-else :size="12" />

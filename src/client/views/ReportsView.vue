@@ -207,7 +207,10 @@ function setPreset(preset: 'today' | '7d' | '30d' | 'month' | 'all') {
 }
 
 async function loadAll(forceRefresh = false) {
-  if (forceRefresh) invalidateApiCache()
+  if (forceRefresh) {
+    invalidateApiCache()
+    markSynced()
+  }
   if (items.value.length === 0) loading.value = true
   try {
     const [setRes, itRes, inRes, outRes, poRes, soRes, recRes, actRes] = await Promise.all([
@@ -235,7 +238,10 @@ async function loadAll(forceRefresh = false) {
   }
 }
 
-useSyncOnActivate(() => loadAll(false))
+const { markSynced } = useSyncOnActivate(
+  () => loadAll(false),
+  ['items', 'stock-in', 'stock-out', 'pos', 'stock-opnames', 'recipes', 'activities', 'settings'],
+)
 
 function dlSelectedPdf() {
   const keys = checkedSectionKeys.value

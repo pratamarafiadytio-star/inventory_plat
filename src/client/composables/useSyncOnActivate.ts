@@ -1,8 +1,23 @@
 import { onActivated, onDeactivated, onMounted, onUnmounted, watch } from 'vue'
-import { apiMutationVersion } from '@/lib/api'
+import type { SyncModule } from '@shared/types'
+import { ALL_SYNC_MODULES, moduleSyncVersions } from '@/lib/api'
 
-export function useSyncOnActivate(refreshFn: () => Promise<unknown> | void) {
-  let seenVersion = apiMutationVersion.value
+/**
+ * Hanya memicu refresh view aktif jika salah satu modul yang benar-benar dipakai view ini berubah.
+ * View non-aktif di <KeepAlive> tidak melakukan request apa pun di background —
+ * baru menyinkronkan sekali saat dibuka kembali (onActivated) jika modulnya memang berubah.
+ */
+export function useSyncOnActivate(
+  refreshFn: () => Promise<unknown> | void,
+  modules: SyncModule[] = ALL_SYNC_MODULES,
+) {
+  const watched = Array.from(new Set(modules))
+
+  function computeSignature(): string {
+    return watched.map((m) => moduleSyncVersions[m]).join(':')
+  }
+
+  let seenSig = computeSignature()
   let isActive = true
   let syncTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -15,18 +30,18 @@ export function useSyncOnActivate(refreshFn: () => Promise<unknown> | void) {
 
   function triggerSync() {
     clearTimer()
-    seenVersion = apiMutationVersion.value
+    seenSig = computeSignature()
     void refreshFn()
   }
 
   onMounted(() => {
     isActive = true
-    seenVersion = apiMutationVersion.value
+    seenSig = computeSignature()
   })
 
   onActivated(() => {
     isActive = true
-    if (apiMutationVersion.value !== seenVersion) {
+    if (computeSignature() !== seenSig) {
       triggerSync()
     }
   })
@@ -41,19 +56,19 @@ export function useSyncOnActivate(refreshFn: () => Promise<unknown> | void) {
     clearTimer()
   })
 
-  watch(apiMutationVersion, (nextVer) => {
-    if (!isActive || nextVer === seenVersion) return
+  watch(computeSignature, (nextSig) => {
+    if (!isActive || nextSig === seenSig) return
     clearTimer()
     syncTimer = setTimeout(() => {
       syncTimer = null
-      if (isActive && apiMutationVersion.value !== seenVersion) {
+      if (isActive && computeSignature() !== seenSig) {
         triggerSync()
       }
     }, 90)
   })
 
   function markSynced() {
-    seenVersion = apiMutationVersion.value
+    seenSig = computeSignature()
   }
 
   return { markSynced }

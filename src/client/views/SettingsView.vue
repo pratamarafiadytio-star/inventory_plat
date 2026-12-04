@@ -411,7 +411,7 @@ async function confirmToggleUserStatus() {
   }
 }
 
-useSyncOnActivate(() => loadAll(true))
+useSyncOnActivate(() => loadAll(true), ['settings', 'items', 'users'])
 onMounted(() => loadAll(false))
 </script>
 

@@ -17,9 +17,12 @@ import type {
   RecipeRecord,
   RecipeType,
   SizeCategoryGroup,
+  StockFlowPoint,
   StockInRecord,
   StockOpnameRecord,
   StockOutRecord,
+  SyncModule,
+  SyncVersionsMap,
   UserProfile,
   UserRole,
 } from '@shared/types'
@@ -259,6 +262,7 @@ export interface InventoryStore {
 
   listActivities(limit?: number): Promise<ActivityLogRecord[]>
   getDashboard(): Promise<DashboardSummary>
+  getSyncVersions(): Promise<SyncVersionsMap | null>
 }
 
 export const DEFAULT_SIZE_OPTIONS = ['S', 'M', 'L', 'XL', 'XXL', 'All Size', '1.2mm', '2mm', '3mm']
@@ -2817,30 +2821,52 @@ class SupabaseStore implements InventoryStore {
   }
 
   async getDashboard(): Promise<DashboardSummary> {
-    const [settings, items, pos, stockInRes, stockOutRes, activities, recipesRes, recipeEditsRes] =
-      await Promise.all([
-        this.getSettings(),
-        this.listItems(),
-        this.listPOs(),
-        this.sb
-          .from('stock_in')
-          .select('*')
-          .order('tanggal', { ascending: false })
-          .order('created_at', { ascending: false })
-          .limit(6),
-        this.sb
-          .from('stock_out')
-          .select('*')
-          .order('tanggal', { ascending: false })
-          .order('created_at', { ascending: false })
-          .limit(6),
-        this.listActivities(8).catch(() => [] as ActivityLogRecord[]),
-        this.sb.from('recipes').select('id, recipe_type, status'),
-        this.sb.from('activity_logs').select('entity_id').eq('action', 'RECIPE_EDIT'),
-      ])
+    const cutoffDate = new Date(Date.now() - 32 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+    const [
+      settings,
+      items,
+      pos,
+      stockInRes,
+      stockOutRes,
+      flowInRes,
+      flowOutRes,
+      activities,
+      recipesRes,
+      recipeEditsRes,
+    ] = await Promise.all([
+      this.getSettings(),
+      this.listItems(),
+      this.listPOs(),
+      this.sb
+        .from('stock_in')
+        .select('*')
+        .order('tanggal', { ascending: false })
+        .order('created_at', { ascending: false })
+        .limit(6),
+      this.sb
+        .from('stock_out')
+        .select('*')
+        .order('tanggal', { ascending: false })
+        .order('created_at', { ascending: false })
+        .limit(6),
+      this.sb.from('stock_in').select('tanggal, jumlah').gte('tanggal', cutoffDate),
+      this.sb.from('stock_out').select('tanggal, jumlah').gte('tanggal', cutoffDate),
+      this.listActivities(8).catch(() => [] as ActivityLogRecord[]),
+      this.sb.from('recipes').select('id, recipe_type, status'),
+      this.sb.from('activity_logs').select('entity_id').eq('action', 'RECIPE_EDIT'),
+    ])
 
     if (stockInRes.error) throw new AppError(`Gagal memuat barang masuk: ${stockInRes.error.message}`, 500)
     if (stockOutRes.error) throw new AppError(`Gagal memuat barang keluar: ${stockOutRes.error.message}`, 500)
+
+    const flowStockIn: StockFlowPoint[] = (flowInRes.error ? [] : flowInRes.data || []).map((r) => ({
+      tanggal: String(r.tanggal || ''),
+      jumlah: toNum(r.jumlah),
+    }))
+    const flowStockOut: StockFlowPoint[] = (flowOutRes.error ? [] : flowOutRes.data || []).map((r) => ({
+      tanggal: String(r.tanggal || ''),
+      jumlah: toNum(r.jumlah),
+    }))
 
     const recentStockIn = (stockInRes.data || []).map((r) => ({
       ...r,
@@ -2895,9 +2921,25 @@ class SupabaseStore implements InventoryStore {
       recent_pos: pos.slice(0, 6),
       recent_stock_in: recentStockIn,
       recent_stock_out: recentStockOut,
+      flow_stock_in: flowStockIn,
+      flow_stock_out: flowStockOut,
       recent_activities: activities.slice(0, 8),
       storage_mode: this.mode,
     }
+  }
+
+  async getSyncVersions(): Promise<SyncVersionsMap | null> {
+    const { data, error } = await this.sb.from('sync_versions').select('module, version')
+    if (error) {
+      // Migrasi 0003 belum dijalankan di Supabase -> fallback aman tanpa error
+      return null
+    }
+    const map: SyncVersionsMap = {}
+    for (const row of data || []) {
+      const mod = String(row.module || '') as SyncModule
+      if (mod) map[mod] = toNum(row.version)
+    }
+    return map
   }
 }
 
@@ -4617,9 +4659,15 @@ class LocalDemoStore implements InventoryStore {
       recent_pos: pos.slice(0, 6),
       recent_stock_in: stockIn.slice(0, 6),
       recent_stock_out: stockOut.slice(0, 6),
+      flow_stock_in: stockIn.map((r) => ({ tanggal: r.tanggal, jumlah: r.jumlah })),
+      flow_stock_out: stockOut.map((r) => ({ tanggal: r.tanggal, jumlah: r.jumlah })),
       recent_activities: activities.slice(0, 8),
       storage_mode: this.mode,
     }
+  }
+
+  async getSyncVersions(): Promise<SyncVersionsMap | null> {
+    return null
   }
 }
 

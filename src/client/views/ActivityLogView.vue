@@ -70,7 +70,10 @@ function moduleBadge(mod: string) {
 }
 
 async function loadLogs(forceRefresh = false) {
-  if (forceRefresh) invalidateApiCache(['/api/activities'])
+  if (forceRefresh) {
+    invalidateApiCache(['/api/activities'])
+    markSynced()
+  }
   if (logs.value.length === 0) loading.value = true
   try {
     const res = await api.activities.list(250)
@@ -82,7 +85,7 @@ async function loadLogs(forceRefresh = false) {
   }
 }
 
-useSyncOnActivate(() => loadLogs(false))
+const { markSynced } = useSyncOnActivate(() => loadLogs(false), ['activities'])
 
 onMounted(loadLogs)
 </script>

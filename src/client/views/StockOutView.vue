@@ -261,7 +261,7 @@ async function loadData(silent = false) {
   }
 }
 
-useSyncOnActivate(() => loadData(true))
+useSyncOnActivate(() => loadData(true), ['stock-out', 'items', 'recipes'])
 onActivated(checkRecipeRouteQuery)
 
 function openModal(mode: 'manual' | 'recipe' = 'manual', recipeId = '') {

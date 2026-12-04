@@ -241,7 +241,7 @@ async function loadData(silent = false) {
   }
 }
 
-useSyncOnActivate(() => loadData(true))
+useSyncOnActivate(() => loadData(true), ['items', 'settings'])
 
 function openCreate() {
   editingId.value = null

@@ -318,7 +318,7 @@ async function loadAll(silent = false) {
   }
 }
 
-useSyncOnActivate(() => loadAll(true))
+useSyncOnActivate(() => loadAll(true), ['pos', 'items', 'settings'])
 
 function openCreateModal() {
   const first = items.value[0]

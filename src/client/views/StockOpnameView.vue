@@ -314,7 +314,7 @@ async function loadData(silent = false) {
   }
 }
 
-useSyncOnActivate(() => loadData(true))
+useSyncOnActivate(() => loadData(true), ['stock-opnames', 'items', 'settings'])
 
 async function submitBatchOpname() {
   if (items.value.length === 0) return

@@ -197,7 +197,7 @@ async function loadAll(silent = false) {
   }
 }
 
-useSyncOnActivate(() => loadAll(true))
+useSyncOnActivate(() => loadAll(true), ['recipes', 'items'])
 
 function openCreateModal(dir: RecipeType = 'in') {
   createForm.recipe_type = dir
