@@ -31,7 +31,7 @@ export async function downloadReceiptPdf(
   settings: AppSettings | null,
 ): Promise<void> {
   const m = await import('./pdf-engine')
-  m.downloadReceiptPdf(po, payment, settings)
+  return m.downloadReceiptPdf(po, payment, settings)
 }
 
 export async function downloadStockReportPdf(items: Item[], settings: AppSettings | null): Promise<void> {

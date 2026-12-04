@@ -13,6 +13,7 @@ export interface AuthUser {
   email: string
   name: string
   role: UserRole
+  sid?: string
   exp?: number
 }
 

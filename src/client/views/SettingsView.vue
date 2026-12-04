@@ -35,6 +35,7 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import SearchableSelect from '@/components/SearchableSelect.vue'
+import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
 
 interface ItemDraft {
   harga: number
@@ -530,7 +531,7 @@ onMounted(() => loadAll(false))
               </div>
               <div class="form-group">
                 <label class="form-label">Batas Peringatan Stok Menipis</label>
-                <input v-model.number="storeForm.low_stock_threshold" type="number" min="0" step="1" class="input num" />
+                <FormattedNumberInput v-model="storeForm.low_stock_threshold" :min="0" class="input num" />
               </div>
               <div class="form-group full">
                 <label class="form-label">Alamat Perusahaan / Gudang (Kop Invoice &amp; Laporan PDF)</label>
@@ -833,7 +834,7 @@ onMounted(() => loadAll(false))
               <td>
                 <div class="input-addon-wrap">
                   <span class="input-addon left">Rp.</span>
-                  <input v-model.number="drafts[item.id].harga" type="number" min="0" step="1" class="num font-semibold" />
+                  <FormattedNumberInput v-model="drafts[item.id].harga" :min="0" class="num font-semibold" />
                 </div>
               </td>
               <td>

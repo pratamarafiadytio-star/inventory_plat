@@ -32,11 +32,39 @@ interface CacheEntry<T = unknown> {
 }
 
 const DEFAULT_CACHE_TTL_MS = 45_000
+const TAB_SESSION_KEY = 'stokruang_tab_token'
 const responseCache = new Map<string, CacheEntry>()
 const inflightGet = new Map<string, Promise<unknown>>()
 let cacheEpoch = 0
 
 export const apiMutationVersion = ref(0)
+
+export function getTabSessionToken(): string {
+  if (typeof window === 'undefined') return ''
+  try {
+    return (window.sessionStorage.getItem(TAB_SESSION_KEY) || '').trim()
+  } catch {
+    return ''
+  }
+}
+
+export function setTabSessionToken(token: string) {
+  if (typeof window === 'undefined') return
+  try {
+    if (token) window.sessionStorage.setItem(TAB_SESSION_KEY, token)
+    else window.sessionStorage.removeItem(TAB_SESSION_KEY)
+  } catch {}
+}
+
+export function clearTabSessionToken() {
+  setTabSessionToken('')
+}
+
+let sessionExpiredHandler: (() => void) | null = null
+
+export function setSessionExpiredHandler(handler: () => void) {
+  sessionExpiredHandler = handler
+}
 
 const liveChannel =
   typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined'
@@ -79,6 +107,10 @@ async function rawFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
+  const tabToken = getTabSessionToken()
+  if (tabToken && !headers.has('X-Session-Tab')) {
+    headers.set('X-Session-Tab', tabToken)
+  }
 
   const res = await fetch(url, {
     ...options,
@@ -96,6 +128,13 @@ async function rawFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   }
 
   if (!res.ok) {
+    if (res.status === 401 && url !== '/api/auth/login' && url !== '/api/auth/me') {
+      clearTabSessionToken()
+      cacheEpoch += 1
+      responseCache.clear()
+      inflightGet.clear()
+      sessionExpiredHandler?.()
+    }
     const msg =
       (data && typeof data === 'object' && 'error' in data && typeof (data as { error: unknown }).error === 'string'
         ? (data as { error: string }).error
@@ -156,15 +195,24 @@ export const api = {
       cacheEpoch += 1
       responseCache.clear()
       inflightGet.clear()
-      return rawFetch<{ user: UserProfile; storage_mode: 'supabase' | 'local-demo' }>('/api/auth/login', {
+      const res = await rawFetch<{
+        user: UserProfile
+        storage_mode: 'supabase' | 'local-demo'
+        tab_token: string
+      }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify(payload),
       })
+      if (res.tab_token) {
+        setTabSessionToken(res.tab_token)
+      }
+      return res
     },
     logout: async () => {
       cacheEpoch += 1
       responseCache.clear()
       inflightGet.clear()
+      clearTabSessionToken()
       return rawFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' })
     },
   },

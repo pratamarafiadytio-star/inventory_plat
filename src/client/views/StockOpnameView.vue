@@ -26,6 +26,7 @@ import ModalDialog from '@/components/ModalDialog.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import SearchableSelect from '@/components/SearchableSelect.vue'
+import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
 
 interface OpnameDraftRow {
   stok_fisik: number
@@ -461,11 +462,9 @@ onMounted(loadData)
                 <td class="text-center num font-bold">{{ item.stok }} {{ item.satuan }}</td>
                 <td>
                   <div class="input-addon-wrap">
-                    <input
-                      v-model.number="drafts[item.id].stok_fisik"
-                      type="number"
-                      min="0"
-                      step="1"
+                    <FormattedNumberInput
+                      v-model="drafts[item.id].stok_fisik"
+                      :min="0"
                       class="num font-bold"
                     />
                     <span class="input-addon">{{ item.satuan }}</span>
@@ -935,7 +934,7 @@ onMounted(loadData)
           <div class="form-group">
             <label class="form-label">Stok Aktual (Fisik) <span class="req">*</span></label>
             <div class="input-addon-wrap">
-              <input v-model.number="editForm.stok_fisik" type="number" min="0" step="1" class="num font-bold" required />
+              <FormattedNumberInput v-model="editForm.stok_fisik" :min="0" class="num font-bold" required />
               <span class="input-addon">{{ editTarget.satuan }}</span>
             </div>
           </div>

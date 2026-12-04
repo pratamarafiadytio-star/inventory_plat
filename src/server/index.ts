@@ -7,7 +7,8 @@ import { isSupabaseConfigured, normalizeRole, type AuthUser, type Bindings } fro
 import { actorFromAuth, AppError, createStore } from './store'
 
 const AUTH_COOKIE_NAME = 'stokruang_session'
-const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7
+const TAB_SESSION_HEADER = 'X-Session-Tab'
+const TOKEN_TTL_SECONDS = 60 * 60 * 12
 const AUTH_USER_CACHE_TTL_MS = 60_000
 const SERVER_READ_CACHE_TTL_MS = 20_000
 
@@ -86,7 +87,6 @@ async function issueAuthCookie(
     sameSite: 'Lax',
     secure: isSecureRequest(c),
     path: '/',
-    maxAge: TOKEN_TTL_SECONDS,
   })
 }
 
@@ -95,13 +95,14 @@ async function requireAuth(
   next: () => Promise<void>,
 ) {
   const token = getCookie(c, AUTH_COOKIE_NAME)
-  if (!token) {
+  const tabToken = (c.req.header(TAB_SESSION_HEADER) || '').trim()
+  if (!token || !tabToken) {
     return c.json({ error: 'Sesi login tidak ditemukan. Silakan login terlebih dahulu.' }, 401)
   }
   try {
     const decoded = (await verify(token, getJwtSecret(c), 'HS256')) as unknown as AuthUser
-    if (!decoded || !decoded.sub) {
-      return c.json({ error: 'Token sesi tidak valid.' }, 401)
+    if (!decoded || !decoded.sub || !decoded.sid || decoded.sid !== tabToken) {
+      return c.json({ error: 'Sesi tab tidak valid. Silakan login kembali.' }, 401)
     }
     const store = createStore(c.env)
     const dbUser = await resolveAuthenticatedUser(store, decoded.sub)
@@ -118,6 +119,7 @@ async function requireAuth(
       email: dbUser.email,
       name: dbUser.name,
       role: normalizeRole(dbUser.role),
+      sid: decoded.sid,
     })
   } catch {
     deleteCookie(c, AUTH_COOKIE_NAME, { path: '/' })
@@ -185,11 +187,13 @@ app.post('/api/auth/login', async (c) => {
   }
 
   const role = normalizeRole(user.role)
+  const sid = crypto.randomUUID()
   await issueAuthCookie(c, {
     sub: user.id,
     email: user.email,
     name: user.name,
     role,
+    sid,
   })
 
   return c.json({
@@ -202,23 +206,29 @@ app.post('/api/auth/login', async (c) => {
       created_at: user.created_at,
     },
     storage_mode: store.mode,
+    tab_token: sid,
   })
 })
 
 app.post('/api/auth/logout', (c) => {
   invalidateAuthUserCache()
+  clearServerReadCache()
   deleteCookie(c, AUTH_COOKIE_NAME, { path: '/' })
   return c.json({ ok: true })
 })
 
 app.get('/api/auth/me', async (c) => {
   const token = getCookie(c, AUTH_COOKIE_NAME)
+  const tabToken = (c.req.header(TAB_SESSION_HEADER) || '').trim()
   const store = createStore(c.env)
-  if (!token) {
+  if (!token || !tabToken) {
     return c.json({ user: null, storage_mode: store.mode })
   }
   try {
     const decoded = (await verify(token, getJwtSecret(c), 'HS256')) as unknown as AuthUser
+    if (!decoded || !decoded.sub || !decoded.sid || decoded.sid !== tabToken) {
+      return c.json({ user: null, storage_mode: store.mode })
+    }
     const user = await resolveAuthenticatedUser(store, decoded.sub)
     if (!user || user.is_active === false) {
       deleteCookie(c, AUTH_COOKIE_NAME, { path: '/' })

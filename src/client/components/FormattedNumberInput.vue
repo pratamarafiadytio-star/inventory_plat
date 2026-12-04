@@ -1,0 +1,164 @@
+<script setup lang="ts" generic="T extends number | '' = number">
+import { nextTick, ref, watch } from 'vue'
+
+const props = withDefaults(
+  defineProps<{
+    modelValue: T
+    min?: number
+    max?: number
+    placeholder?: string
+    required?: boolean
+    disabled?: boolean
+    allowEmpty?: boolean
+  }>(),
+  {
+    placeholder: '',
+    required: false,
+    disabled: false,
+    allowEmpty: false,
+  },
+)
+
+const emit = defineEmits<{
+  'update:modelValue': [value: T]
+}>()
+
+const inputRef = ref<HTMLInputElement | null>(null)
+const displayValue = ref('')
+const isFocused = ref(false)
+const userCleared = ref(false)
+
+function formatNumberDots(val: number | '' | null | undefined): string {
+  if (val === '' || val === null || val === undefined) return ''
+  const num = Math.floor(Number(val))
+  if (!Number.isFinite(num)) return ''
+  if (num < 0) return `-${Math.abs(num).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')}`
+  return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+}
+
+function formatDigitsString(digits: string): string {
+  if (!digits) return ''
+  const normalized = digits.replace(/^0+(?=\d)/, '')
+  return normalized.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+}
+
+watch(
+  () => props.modelValue,
+  (val) => {
+    if (isFocused.value && userCleared.value && (val === 0 || val === '')) {
+      displayValue.value = ''
+      return
+    }
+    displayValue.value = formatNumberDots(val)
+  },
+  { immediate: true },
+)
+
+function handleKeydown(ev: KeyboardEvent) {
+  const el = inputRef.value
+  if (!el) return
+  if (ev.key === 'Backspace') {
+    const start = el.selectionStart ?? 0
+    const end = el.selectionEnd ?? 0
+    if (start === end && start > 0 && el.value[start - 1] === '.') {
+      ev.preventDefault()
+      const nextVal = el.value.slice(0, start - 2) + el.value.slice(start)
+      applyFormattedInput(nextVal, start - 2)
+    }
+  }
+}
+
+function applyFormattedInput(raw: string, caretPos: number) {
+  const digitsBeforeCaret = raw.slice(0, caretPos).replace(/\D/g, '').length
+  const digits = raw.replace(/\D/g, '')
+
+  if (!digits) {
+    userCleared.value = true
+    displayValue.value = ''
+    emit('update:modelValue', (props.allowEmpty ? '' : 0) as T)
+    return
+  }
+
+  userCleared.value = false
+  const formatted = formatDigitsString(digits)
+  const numericVal = Number(digits.replace(/^0+(?=\d)/, ''))
+  displayValue.value = formatted
+  emit('update:modelValue', numericVal as T)
+
+  void nextTick(() => {
+    const el = inputRef.value
+    if (!el || document.activeElement !== el) return
+    let seenDigits = 0
+    let targetPos = formatted.length
+    if (digitsBeforeCaret === 0) {
+      targetPos = 0
+    } else {
+      for (let i = 0; i < formatted.length; i++) {
+        if (/\d/.test(formatted[i])) {
+          seenDigits += 1
+          if (seenDigits >= digitsBeforeCaret) {
+            targetPos = i + 1
+            break
+          }
+        }
+      }
+    }
+    try {
+      el.setSelectionRange(targetPos, targetPos)
+    } catch {}
+  })
+}
+
+function handleInput(ev: Event) {
+  const el = ev.target as HTMLInputElement
+  applyFormattedInput(el.value, el.selectionStart ?? el.value.length)
+}
+
+function handleFocus() {
+  isFocused.value = true
+  if (!props.allowEmpty && props.modelValue === 0) {
+    void nextTick(() => {
+      try {
+        inputRef.value?.select()
+      } catch {}
+    })
+  }
+}
+
+function handleBlur() {
+  isFocused.value = false
+  if (displayValue.value === '') {
+    userCleared.value = false
+    if (props.allowEmpty) {
+      emit('update:modelValue', '' as T)
+      displayValue.value = ''
+    } else {
+      const fallback = props.min !== undefined && props.min > 0 ? props.min : 0
+      emit('update:modelValue', fallback as T)
+      displayValue.value = formatNumberDots(fallback)
+    }
+    return
+  }
+  const num = Number(displayValue.value.replace(/\D/g, ''))
+  if (Number.isFinite(num)) {
+    displayValue.value = formatNumberDots(num)
+  }
+}
+</script>
+
+<template>
+  <input
+    ref="inputRef"
+    type="text"
+    inputmode="numeric"
+    autocomplete="off"
+    :value="displayValue"
+    :placeholder="placeholder"
+    :required="required"
+    :disabled="disabled"
+    @keydown="handleKeydown"
+    @input="handleInput"
+    @focus="handleFocus"
+    @blur="handleBlur"
+  />
+</template>

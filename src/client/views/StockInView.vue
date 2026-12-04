@@ -30,6 +30,7 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import SearchableSelect from '@/components/SearchableSelect.vue'
+import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
 
 interface StockInLineDraft {
   item_id: string
@@ -802,10 +803,7 @@ onMounted(loadData)
           <div class="line-items-box">
             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px">
               <span class="font-bold text-sm">Daftar Barang Masuk (Multi-Barang)</span>
-              <button type="button" class="btn btn-outline-brand btn-sm" @click="addManualLine">
-                <Plus :size="14" />
-                Tambah Baris
-              </button>
+              <span class="text-xs text-muted">{{ manualForm.lines.length }} baris barang</span>
             </div>
 
             <div v-for="(line, idx) in manualForm.lines" :key="idx" class="line-item-row no-price">
@@ -833,7 +831,7 @@ onMounted(loadData)
               <div class="form-group">
                 <label v-if="idx === 0" class="form-label">Jumlah Masuk *</label>
                 <div class="input-addon-group">
-                  <input v-model.number="line.jumlah" type="number" min="1" step="1" class="input input-sm num" required />
+                  <FormattedNumberInput v-model="line.jumlah" :min="1" class="input input-sm num" required />
                   <span class="input-addon-suffix">
                     {{ itemMap.get(line.item_id)?.satuan || settings?.unit_options?.[0] || 'pcs' }}
                   </span>
@@ -849,6 +847,13 @@ onMounted(loadData)
                   <Trash2 :size="14" />
                 </button>
               </div>
+            </div>
+
+            <div class="add-line-footer-wrap">
+              <button type="button" class="add-line-footer-btn" @click="addManualLine">
+                <Plus :size="15" />
+                Tambah Baris
+              </button>
             </div>
           </div>
 
@@ -1004,10 +1009,7 @@ onMounted(loadData)
         <div class="line-items-box">
           <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px">
             <span class="font-bold text-sm">Rincian Barang Resep</span>
-            <button type="button" class="btn btn-outline-brand btn-sm" @click="addEditLine">
-              <Plus :size="14" />
-              Tambah Baris
-            </button>
+            <span class="text-xs text-muted">{{ editRecipeForm.lines.length }} baris barang</span>
           </div>
 
           <div v-for="(line, idx) in editRecipeForm.lines" :key="idx" class="line-item-row no-price">
@@ -1035,7 +1037,7 @@ onMounted(loadData)
             <div class="form-group">
               <label v-if="idx === 0" class="form-label">Jumlah *</label>
               <div class="input-addon-group">
-                <input v-model.number="line.qty" type="number" min="1" step="1" class="input input-sm num" required />
+                <FormattedNumberInput v-model="line.qty" :min="1" class="input input-sm num" required />
                 <span class="input-addon-suffix">{{ itemMap.get(line.item_id)?.satuan || 'pcs' }}</span>
               </div>
             </div>
@@ -1049,6 +1051,13 @@ onMounted(loadData)
                 <Trash2 :size="14" />
               </button>
             </div>
+          </div>
+
+          <div class="add-line-footer-wrap">
+            <button type="button" class="add-line-footer-btn" @click="addEditLine">
+              <Plus :size="15" />
+              Tambah Baris
+            </button>
           </div>
         </div>
       </form>
@@ -1181,7 +1190,7 @@ onMounted(loadData)
         <div class="form-group">
           <label class="form-label">Jumlah Masuk <span class="req">*</span></label>
           <div class="input-addon-group">
-            <input v-model.number="editRecordForm.jumlah" type="number" min="1" step="1" class="input num" required />
+            <FormattedNumberInput v-model="editRecordForm.jumlah" :min="1" class="input num" required />
             <span class="input-addon-suffix">{{ editRecordTarget.satuan }}</span>
           </div>
         </div>

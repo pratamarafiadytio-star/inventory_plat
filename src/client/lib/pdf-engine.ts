@@ -27,8 +27,10 @@ const A4_TABLE_WIDTH = 182
 const INK_PRIMARY: RGB = [18, 35, 30]
 const INK_SECONDARY: RGB = [75, 92, 85]
 const INK_MUTED: RGB = [110, 125, 118]
-const BRAND_DEEP: RGB = [10, 92, 70]
-const BRAND_TABLE_HEAD: RGB = [19, 43, 36]
+const BRAND_DEEP: RGB = [11, 79, 62]
+const BRAND_DEEP_ALT: RGB = [8, 61, 48]
+const BRAND_GOLD: RGB = [212, 172, 94]
+const BRAND_TABLE_HEAD: RGB = [15, 56, 45]
 const BRAND_SOFT_BG: RGB = [242, 248, 245]
 const BORDER_SUBTLE: RGB = [220, 229, 223]
 const ROW_STRIPE: RGB = [249, 251, 250]
@@ -426,6 +428,128 @@ async function loadImageAsJpegDataUrl(url: string): Promise<string | null> {
   }
 }
 
+async function resolveLogoDataUrl(rawLogo?: string | null): Promise<string> {
+  const trimmed = (rawLogo || '').trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('data:image/')) return trimmed
+  const loaded = await loadImageAsJpegDataUrl(trimmed)
+  return loaded || ''
+}
+
+function drawCurvedHeaderBanner(
+  doc: jsPDF,
+  settings: AppSettings | null,
+  logoDataUrl: string,
+  title: string,
+  docNumber: string,
+  eyebrow: string,
+  compact = false,
+) {
+  const storeName = pdfSafeText(settings?.store_name || 'Stokruang')
+  const storeTagline = pdfSafeText(settings?.store_tagline || 'Manajemen Gudang & Inventori')
+  const storeAddress = pdfSafeText(settings?.store_address || '')
+  const storePhone = pdfSafeText(settings?.store_phone || '')
+
+  const rightH = compact ? 27 : 31
+  const leftH = compact ? 32 : 37
+  const softRightH = compact ? 31.5 : 36.5
+  const softLeftH = compact ? 36 : 41.5
+
+  doc.setFillColor(235, 245, 240)
+  doc
+    .moveTo(0, 0)
+    .lineTo(210, 0)
+    .lineTo(210, softRightH)
+    .curveTo(152, softRightH + 6.5, 92, softLeftH - 9, 0, softLeftH)
+    .close()
+    .fill()
+
+  doc.setFillColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc
+    .moveTo(0, 0)
+    .lineTo(210, 0)
+    .lineTo(210, rightH)
+    .curveTo(154, rightH + 7, 94, leftH - 9.5, 0, leftH)
+    .close()
+    .fill()
+
+  doc.setFillColor(BRAND_DEEP_ALT[0], BRAND_DEEP_ALT[1], BRAND_DEEP_ALT[2])
+  doc
+    .moveTo(116, 0)
+    .lineTo(210, 0)
+    .lineTo(210, rightH)
+    .curveTo(176, rightH + 3.5, 144, rightH - 8, 116, 0)
+    .close()
+    .fill()
+
+  doc.setDrawColor(BRAND_GOLD[0], BRAND_GOLD[1], BRAND_GOLD[2])
+  doc.setLineWidth(0.7)
+  doc
+    .moveTo(0, leftH + 1.1)
+    .curveTo(94, leftH - 8.4, 154, rightH + 8.1, 210, rightH + 1.1)
+    .stroke()
+
+  const badgeSize = compact ? 15.5 : 17
+  const badgeY = compact ? 6.2 : 8
+  drawBrandEmblem(doc, 14, badgeY, badgeSize, storeName, logoDataUrl)
+
+  const textX = 14 + badgeSize + 4.5
+  doc.setTextColor(255, 255, 255)
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(compact ? 14 : 15.5)
+  doc.text(storeName, textX, compact ? 12.2 : 14.2, { maxWidth: 86 })
+
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(compact ? 7.4 : 7.9)
+  doc.setTextColor(209, 235, 226)
+  doc.text(storeAddress || storeTagline, textX, compact ? 17.4 : 19.8, { maxWidth: 88 })
+  if (storePhone) {
+    doc.text(`Telp: ${storePhone}`, textX, compact ? 21.8 : 24.5)
+  }
+
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(6.9)
+  doc.setTextColor(232, 207, 144)
+  doc.text(pdfSafeText(eyebrow).toUpperCase(), 196, compact ? 8.8 : 10.5, { align: 'right' })
+
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(compact ? 13.5 : 15)
+  doc.setTextColor(255, 255, 255)
+  doc.text(pdfSafeText(title), 196, compact ? 15.2 : 17.6, { align: 'right' })
+
+  const cleanNum = pdfSafeText(docNumber)
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(compact ? 8 : 8.5)
+  const pillW = Math.min(76, Math.max(30, doc.getTextWidth(cleanNum) + 10))
+  const pillY = compact ? 17.8 : 20.6
+  doc.setFillColor(16, 98, 77)
+  doc.setDrawColor(BRAND_GOLD[0], BRAND_GOLD[1], BRAND_GOLD[2])
+  doc.setLineWidth(0.3)
+  doc.roundedRect(196 - pillW, pillY, pillW, 6.4, 2, 2, 'FD')
+  doc.setTextColor(255, 255, 255)
+  doc.text(cleanNum, 196 - pillW / 2, pillY + 4.3, { align: 'center', maxWidth: pillW - 4 })
+
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+}
+
+function drawBottomCurveFlourish(doc: jsPDF, pageH: number) {
+  doc.setFillColor(237, 246, 242)
+  doc
+    .moveTo(124, pageH)
+    .curveTo(156, pageH - 1.5, 184, pageH - 8.5, 210, pageH - 11.5)
+    .lineTo(210, pageH)
+    .close()
+    .fill()
+
+  doc.setFillColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc
+    .moveTo(154, pageH)
+    .curveTo(176, pageH - 1, 194, pageH - 4.8, 210, pageH - 7)
+    .lineTo(210, pageH)
+    .close()
+    .fill()
+}
+
 export async function downloadInvoicePdf(
   po: PurchaseOrderDetail,
   invoice: POInvoiceSummary,
@@ -434,59 +558,100 @@ export async function downloadInvoicePdf(
 ): Promise<void> {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable
   const storeName = settings?.store_name || 'Stokruang'
-  drawHeader(doc, settings, 'INVOICE TAGIHAN', invoice.invoice_number, 'TAGIHAN RESMI')
+  const logoDataUrl = await resolveLogoDataUrl(settings?.store_logo)
+  drawCurvedHeaderBanner(doc, settings, logoDataUrl, 'INVOICE', invoice.invoice_number, 'TAGIHAN RESMI', false)
 
   const isLunas = invoice.remaining_amount <= 0
   const isPartial = !isLunas && invoice.paid_amount > 0
   const statusColor: RGB = isLunas ? SEMANTIC_GREEN : isPartial ? SEMANTIC_AMBER : SEMANTIC_RED
   const statusBg: RGB = isLunas ? SEMANTIC_GREEN_BG : isPartial ? SEMANTIC_AMBER_BG : SEMANTIC_RED_BG
+  const paidPct =
+    invoice.total_amount > 0 ? Math.min(100, Math.round((invoice.paid_amount / invoice.total_amount) * 100)) : 0
 
-  doc.setFillColor(BRAND_SOFT_BG[0], BRAND_SOFT_BG[1], BRAND_SOFT_BG[2])
+  const cardY = 45
+  const cardH = 30
+
+  doc.setFillColor(248, 251, 249)
   doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
-  doc.setLineWidth(0.25)
-  doc.roundedRect(14, 41, 108, 28, 2.4, 2.4, 'FD')
+  doc.setLineWidth(0.28)
+  doc.roundedRect(14, cardY, 76, cardH, 3, 3, 'FD')
+  doc.setFillColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc.roundedRect(14, cardY, 2.4, cardH, 1.2, 1.2, 'F')
 
-  doc.setFontSize(7.2)
   doc.setFont('helvetica', 'bold')
+  doc.setFontSize(6.9)
   doc.setTextColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
-  doc.text('DITAGIHKAN KEPADA', 19, 47)
-  doc.setFontSize(12)
+  doc.text('KEPADA / PEMESAN', 19.5, cardY + 5.6)
+  doc.setFontSize(11.4)
   doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
-  doc.text(pdfSafeText(po.customer_name), 19, 54, { maxWidth: 98 })
-  doc.setFontSize(8.2)
+  doc.text(pdfSafeText(po.customer_name), 19.5, cardY + 12.2, { maxWidth: 68 })
   doc.setFont('helvetica', 'normal')
+  doc.setFontSize(7.8)
   doc.setTextColor(INK_SECONDARY[0], INK_SECONDARY[1], INK_SECONDARY[2])
-  doc.text(pdfSafeText(`Tanggal Pesan: ${formatDateID(po.order_date)}`), 19, 60.4)
+  doc.text(pdfSafeText(`Nomor PO : ${po.po_number}`), 19.5, cardY + 18.6)
+  doc.text(pdfSafeText(`Tgl Pesan : ${formatDateID(po.order_date)}`), 19.5, cardY + 23.6)
   if (po.notes) {
-    doc.text(pdfSafeText(`Catatan: ${po.notes}`), 19, 65.4, { maxWidth: 98 })
+    doc.setFontSize(7.2)
+    doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
+    doc.text(pdfSafeText(`Catatan: ${po.notes}`), 19.5, cardY + 28, { maxWidth: 68 })
   }
 
   doc.setFillColor(255, 255, 255)
   doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
-  doc.roundedRect(126, 41, 70, 28, 2.4, 2.4, 'FD')
+  doc.roundedRect(93.5, cardY, 49, cardH, 3, 3, 'FD')
 
-  doc.setFontSize(7.2)
   doc.setFont('helvetica', 'bold')
+  doc.setFontSize(6.9)
   doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
-  doc.text('NOMOR PO', 131, 47)
-  doc.setFontSize(10.2)
-  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
-  doc.text(pdfSafeText(po.po_number), 131, 53.2)
+  doc.text('STATUS PEMBAYARAN', 98, cardY + 5.6)
 
   doc.setFillColor(statusBg[0], statusBg[1], statusBg[2])
   doc.setDrawColor(statusColor[0], statusColor[1], statusColor[2])
-  doc.setLineWidth(0.35)
-  doc.roundedRect(162, 45, 30, 7.6, 1.8, 1.8, 'FD')
-  doc.setFontSize(7.5)
-  doc.setFont('helvetica', 'bold')
+  doc.setLineWidth(0.32)
+  doc.roundedRect(98, cardY + 8.5, 40, 7.2, 2, 2, 'FD')
+  doc.setFontSize(7.8)
   doc.setTextColor(statusColor[0], statusColor[1], statusColor[2])
-  doc.text(pdfSafeText(invoice.status).toUpperCase(), 177, 50, { align: 'center' })
+  doc.text(pdfSafeText(invoice.status).toUpperCase(), 118, cardY + 13.3, { align: 'center' })
 
-  doc.setFontSize(8)
   doc.setFont('helvetica', 'normal')
+  doc.setFontSize(7.4)
   doc.setTextColor(INK_SECONDARY[0], INK_SECONDARY[1], INK_SECONDARY[2])
-  doc.text(pdfSafeText(`Rincian: ${invoice.items.length} baris barang`), 131, 60.4)
-  doc.text(pdfSafeText(`Dicetak: ${formatDateID(new Date().toISOString().slice(0, 10))}`), 131, 65.4)
+  doc.text(`Progres Bayar: ${paidPct}%`, 98, cardY + 20.6)
+
+  doc.setFillColor(229, 237, 233)
+  doc.roundedRect(98, cardY + 22.4, 40, 2.2, 1, 1, 'F')
+  if (paidPct > 0) {
+    doc.setFillColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+    doc.roundedRect(98, cardY + 22.4, Math.max(2.5, (40 * paidPct) / 100), 2.2, 1, 1, 'F')
+  }
+  doc.setFontSize(7)
+  doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
+  doc.text(pdfSafeText(`Dicetak: ${formatDateID(new Date().toISOString().slice(0, 10))}`), 98, cardY + 28)
+
+  const summaryBg = isLunas ? BRAND_DEEP : ([255, 255, 255] as RGB)
+  const summaryBorder = isLunas ? BRAND_DEEP : ([239, 198, 198] as RGB)
+  doc.setFillColor(summaryBg[0], summaryBg[1], summaryBg[2])
+  doc.setDrawColor(summaryBorder[0], summaryBorder[1], summaryBorder[2])
+  doc.roundedRect(146, cardY, 50, cardH, 3, 3, 'FD')
+
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(6.9)
+  doc.setTextColor(isLunas ? 186 : 153, isLunas ? 230 : 27, isLunas ? 214 : 27)
+  doc.text(isLunas ? 'TAGIHAN LUNAS' : 'SISA YANG HARUS DIBAYAR', 150.5, cardY + 5.6)
+
+  doc.setFontSize(11.6)
+  doc.setTextColor(isLunas ? 255 : SEMANTIC_RED[0], isLunas ? 255 : SEMANTIC_RED[1], isLunas ? 255 : SEMANTIC_RED[2])
+  doc.text(pdfSafeText(formatRupiah(invoice.remaining_amount)), 150.5, cardY + 14.5, { maxWidth: 42 })
+
+  doc.setDrawColor(isLunas ? 36 : 238, isLunas ? 116 : 226, isLunas ? 96 : 226)
+  doc.setLineWidth(0.25)
+  doc.line(150.5, cardY + 18.2, 191.5, cardY + 18.2)
+
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(7.3)
+  doc.setTextColor(isLunas ? 212 : 91, isLunas ? 238 : 107, isLunas ? 228 : 100)
+  doc.text(pdfSafeText(`Total: ${formatRupiah(invoice.total_amount)}`), 150.5, cardY + 23)
+  doc.text(pdfSafeText(`Dibayar: ${formatRupiah(invoice.paid_amount)}`), 150.5, cardY + 27.5)
 
   const photoById = new Map<string, string>()
   const photoByKey = new Map<string, string>()
@@ -511,21 +676,21 @@ export async function downloadInvoicePdf(
     String(idx + 1),
     rowPhotos[idx] ? '' : '-',
     formatDateID(it.order_date),
-    `${it.nama_barang} (${it.ukuran})\n[${it.kode_barang}]`,
+    `${it.nama_barang} (${it.ukuran})\nKode: ${it.kode_barang}`,
     `${it.qty} ${it.satuan}`,
     formatRupiah(it.unit_price),
     formatRupiah(it.subtotal),
   ])
 
   safeAutoTable(doc, {
-    startY: 75,
-    head: [['No', 'Foto', 'Tgl Pesan', 'Barang & Ukuran', 'Jumlah', 'Harga Satuan', 'Subtotal']],
+    startY: 81,
+    head: [['No', 'Foto', 'Tgl Pesan', 'Rincian Barang & Ukuran', 'Jumlah', 'Harga Satuan', 'Subtotal']],
     body: rows,
     theme: 'grid',
-    headStyles: { fillColor: BRAND_TABLE_HEAD, fontSize: 8.1 },
+    headStyles: { fillColor: BRAND_DEEP, fontSize: 8.1 },
     bodyStyles: {
       fontSize: 8.2,
-      minCellHeight: hasAnyPhoto ? 16 : 9.5,
+      minCellHeight: hasAnyPhoto ? 16 : 9.8,
     },
     columnStyles: {
       0: { cellWidth: 9, halign: 'center' },
@@ -546,64 +711,68 @@ export async function downloadInvoicePdf(
           try {
             doc.addImage(imgData, 'JPEG', x, y, imgSize, imgSize)
             doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
-            doc.rect(x, y, imgSize, imgSize)
+            doc.roundedRect(x, y, imgSize, imgSize, 1.2, 1.2, 'S')
           } catch {}
         }
       }
     },
   })
 
-  let afterTableY = (doc.lastAutoTable?.finalY ?? 116) + 8
-  if (afterTableY > 218) {
+  let afterTableY = (doc.lastAutoTable?.finalY ?? 120) + 8
+  if (afterTableY > 214) {
     doc.addPage()
     afterTableY = 18
   }
 
   doc.setFillColor(BRAND_SOFT_BG[0], BRAND_SOFT_BG[1], BRAND_SOFT_BG[2])
-  doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
-  doc.roundedRect(14, afterTableY, 96, 36, 2.4, 2.4, 'FD')
-  doc.setFontSize(7.2)
+  doc.setDrawColor(194, 218, 207)
+  doc.roundedRect(14, afterTableY, 96, 38, 3, 3, 'FD')
+  doc.setFontSize(7.1)
   doc.setFont('helvetica', 'bold')
   doc.setTextColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
-  doc.text('TERBILANG TOTAL INVOICE', 19, afterTableY + 6.5)
+  doc.text('TERBILANG TOTAL TAGIHAN', 19, afterTableY + 6.5)
   doc.setFont('helvetica', 'italic')
   doc.setFontSize(8.8)
   doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
   doc.text(pdfSafeText(`"${terbilangRupiah(invoice.total_amount)}"`), 19, afterTableY + 13, { maxWidth: 86 })
 
+  doc.setDrawColor(208, 224, 216)
+  doc.setLineWidth(0.2)
+  doc.line(19, afterTableY + 25.5, 105, afterTableY + 25.5)
   doc.setFont('helvetica', 'normal')
-  doc.setFontSize(7.5)
-  doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
-  doc.text('Harap simpan dokumen invoice ini sebagai bukti tagihan resmi.', 19, afterTableY + 29)
+  doc.setFontSize(7.4)
+  doc.setTextColor(INK_SECONDARY[0], INK_SECONDARY[1], INK_SECONDARY[2])
+  doc.text('Invoice ini sah dan diterbitkan secara resmi oleh sistem.', 19, afterTableY + 30.5)
+  doc.text('Terima kasih atas kepercayaan dan kerja sama Anda.', 19, afterTableY + 34.6)
 
   doc.setFillColor(255, 255, 255)
   doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
-  doc.roundedRect(114, afterTableY, 82, 36, 2.4, 2.4, 'FD')
+  doc.roundedRect(114, afterTableY, 82, 38, 3, 3, 'FD')
 
-  doc.setFontSize(8.6)
+  doc.setFontSize(8.5)
   doc.setFont('helvetica', 'normal')
   doc.setTextColor(INK_SECONDARY[0], INK_SECONDARY[1], INK_SECONDARY[2])
-  doc.text('Total Tagihan Invoice', 119, afterTableY + 8.5)
-  doc.text('Total Sudah Dibayar', 119, afterTableY + 15.8)
+  doc.text('Total Tagihan Invoice', 119.5, afterTableY + 8.5)
+  doc.text('Sudah Dibayar', 119.5, afterTableY + 16)
 
   doc.setFont('helvetica', 'bold')
   doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
-  doc.text(pdfSafeText(formatRupiah(invoice.total_amount)), 191, afterTableY + 8.5, { align: 'right' })
+  doc.text(pdfSafeText(formatRupiah(invoice.total_amount)), 190.5, afterTableY + 8.5, { align: 'right' })
   doc.setTextColor(SEMANTIC_GREEN[0], SEMANTIC_GREEN[1], SEMANTIC_GREEN[2])
-  doc.text(pdfSafeText(formatRupiah(invoice.paid_amount)), 191, afterTableY + 15.8, { align: 'right' })
+  doc.text(pdfSafeText(formatRupiah(invoice.paid_amount)), 190.5, afterTableY + 16, { align: 'right' })
 
   const remFill = isLunas ? BRAND_DEEP : SEMANTIC_RED_BG
   const remText = isLunas ? ([255, 255, 255] as RGB) : SEMANTIC_RED
   doc.setFillColor(remFill[0], remFill[1], remFill[2])
-  doc.roundedRect(116, afterTableY + 21, 78, 12.5, 2, 2, 'F')
+  doc.roundedRect(116.5, afterTableY + 21.5, 77, 13.5, 2.5, 2.5, 'F')
   doc.setFont('helvetica', 'bold')
-  doc.setFontSize(8.8)
+  doc.setFontSize(8.5)
   doc.setTextColor(remText[0], remText[1], remText[2])
-  doc.text(isLunas ? 'STATUS: LUNAS' : 'SISA TAGIHAN', 120, afterTableY + 28.8)
-  doc.setFontSize(10.5)
-  doc.text(pdfSafeText(formatRupiah(invoice.remaining_amount)), 191, afterTableY + 28.8, { align: 'right' })
+  doc.text(isLunas ? 'STATUS: LUNAS' : 'SISA TAGIHAN', 120.5, afterTableY + 29.8)
+  doc.setFontSize(10.8)
+  doc.text(pdfSafeText(formatRupiah(invoice.remaining_amount)), 190.5, afterTableY + 29.8, { align: 'right' })
 
-  let nextSectionY = afterTableY + 46
+  let nextSectionY = afterTableY + 47
   if (invoice.payments.length > 0) {
     nextSectionY = drawSectionHeading(doc, nextSectionY, 'Riwayat Pembayaran Invoice Ini')
 
@@ -631,7 +800,7 @@ export async function downloadInvoicePdf(
     nextSectionY = (doc.lastAutoTable?.finalY ?? nextSectionY + 20) + 12
   }
 
-  if (nextSectionY < 252) {
+  if (nextSectionY < 248) {
     doc.setFont('helvetica', 'normal')
     doc.setFontSize(8)
     doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
@@ -650,156 +819,176 @@ export async function downloadInvoicePdf(
     doc.text(pdfSafeText(storeName), 166, nextSectionY + 22, { align: 'center' })
   }
 
+  const totalPages = doc.getNumberOfPages()
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p)
+    drawBottomCurveFlourish(doc, 297)
+  }
   addPageFooters(doc, storeName)
   doc.save(`${invoice.invoice_number}.pdf`)
 }
 
-export function downloadReceiptPdf(
+export async function downloadReceiptPdf(
   po: PurchaseOrderDetail,
   payment: POPaymentRecord,
   settings: AppSettings | null,
-): void {
+): Promise<void> {
   const doc = new jsPDF({ unit: 'mm', format: 'a5', orientation: 'landscape' })
 
   const storeName = pdfSafeText(settings?.store_name || 'Stokruang')
-  const storeAddress = pdfSafeText(settings?.store_address || '')
-  const storePhone = pdfSafeText(settings?.store_phone || '')
-  const storeLogo = (settings?.store_logo || '').trim()
+  const logoDataUrl = await resolveLogoDataUrl(settings?.store_logo)
   const isLunas = payment.remaining_after <= 0
 
-  doc.setFillColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
-  doc.rect(0, 0, 210, 2.8, 'F')
-  doc.rect(0, 2.8, 3.6, 145.2, 'F')
+  drawCurvedHeaderBanner(
+    doc,
+    settings,
+    logoDataUrl,
+    'KWITANSI PEMBAYARAN',
+    payment.receipt_number,
+    'BUKTI PEMBAYARAN SAH',
+    true,
+  )
 
-  doc.setFillColor(252, 253, 252)
-  doc.rect(3.6, 2.8, 206.4, 27.2, 'F')
-
-  drawBrandEmblem(doc, 11, 7.5, 16.5, storeName, storeLogo)
-
-  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
-  doc.setFont('helvetica', 'bold')
-  doc.setFontSize(14.5)
-  doc.text(storeName, 31.5, 13.8, { maxWidth: 92 })
-
-  doc.setFont('helvetica', 'normal')
-  doc.setFontSize(7.8)
-  doc.setTextColor(INK_SECONDARY[0], INK_SECONDARY[1], INK_SECONDARY[2])
-  doc.text([storeAddress, storePhone ? `Telp: ${storePhone}` : ''].filter(Boolean).join('  |  '), 31.5, 19.8, {
-    maxWidth: 100,
-  })
-
-  doc.setFont('helvetica', 'bold')
-  doc.setFontSize(7)
-  doc.setTextColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
-  doc.text('BUKTI PEMBAYARAN RESMI', 198, 9.8, { align: 'right' })
-
-  doc.setFont('helvetica', 'bold')
-  doc.setFontSize(13.5)
-  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
-  doc.text('KWITANSI', 198, 16.4, { align: 'right' })
-
-  const rcptLabel = pdfSafeText(payment.receipt_number)
-  doc.setFontSize(8.2)
-  const pillW = Math.max(32, doc.getTextWidth(rcptLabel) + 9)
-  doc.setFillColor(BRAND_SOFT_BG[0], BRAND_SOFT_BG[1], BRAND_SOFT_BG[2])
-  doc.setDrawColor(186, 214, 202)
-  doc.setLineWidth(0.25)
-  doc.roundedRect(198 - pillW, 19.2, pillW, 6.4, 1.6, 1.6, 'FD')
-  doc.setTextColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
-  doc.text(rcptLabel, 198 - pillW / 2, 23.4, { align: 'center' })
-
-  doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
-  doc.setLineWidth(0.35)
-  doc.line(11, 30, 198, 30)
-  doc.setFillColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
-  doc.rect(11, 29.5, 24, 1, 'F')
+  drawBottomCurveFlourish(doc, 148)
 
   doc.setFillColor(255, 255, 255)
   doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
   doc.setLineWidth(0.3)
-  doc.roundedRect(11, 35, 187, 73, 2.8, 2.8, 'FD')
+  doc.roundedRect(14, 38.5, 182, 62, 3.5, 3.5, 'FD')
+
+  doc.setFillColor(246, 250, 248)
+  doc.roundedRect(14.4, 38.9, 181.2, 16.5, 3, 3, 'F')
+  doc.setDrawColor(225, 234, 229)
+  doc.setLineWidth(0.25)
+  doc.line(14, 55.4, 196, 55.4)
+
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(6.9)
+  doc.setTextColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
+  doc.text('SUDAH DITERIMA DARI', 19.5, 44.3)
+  doc.setFontSize(12.2)
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+  doc.text(pdfSafeText(po.customer_name), 19.5, 51.6, { maxWidth: 118 })
 
   const stampBg = isLunas ? SEMANTIC_GREEN_BG : SEMANTIC_AMBER_BG
   const stampColor = isLunas ? SEMANTIC_GREEN : SEMANTIC_AMBER
   doc.setFillColor(stampBg[0], stampBg[1], stampBg[2])
   doc.setDrawColor(stampColor[0], stampColor[1], stampColor[2])
-  doc.setLineWidth(0.4)
-  doc.roundedRect(150, 39.5, 42, 9.5, 2, 2, 'FD')
+  doc.setLineWidth(0.45)
+  doc.roundedRect(146, 42.3, 44, 9.6, 2.4, 2.4, 'FD')
   doc.setFont('helvetica', 'bold')
-  doc.setFontSize(8.4)
+  doc.setFontSize(8.2)
   doc.setTextColor(stampColor[0], stampColor[1], stampColor[2])
-  doc.text(isLunas ? 'LUNAS' : 'SEBAGIAN / DP', 171, 45.6, { align: 'center' })
+  doc.text(isLunas ? 'LUNAS' : 'SEBAGIAN / DP', 168, 48.3, { align: 'center' })
 
-  const drawRow = (label: string, value: string, yPos: number, boldVal = false, valColor: RGB = INK_PRIMARY) => {
+  const drawMetaPill = (x: number, w: number, label: string, val: string) => {
+    doc.setFillColor(248, 251, 249)
+    doc.setDrawColor(222, 232, 227)
+    doc.setLineWidth(0.22)
+    doc.roundedRect(x, 59, w, 12.2, 2.2, 2.2, 'FD')
     doc.setFont('helvetica', 'bold')
-    doc.setFontSize(8)
+    doc.setFontSize(6.4)
     doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
-    doc.text(pdfSafeText(label), 17, yPos)
-    doc.text(':', 57, yPos)
-
-    doc.setFont('helvetica', boldVal ? 'bold' : 'normal')
-    doc.setFontSize(boldVal ? 9.5 : 8.9)
-    doc.setTextColor(valColor[0], valColor[1], valColor[2])
-    doc.text(pdfSafeText(value), 61, yPos, { maxWidth: 85 })
-
-    doc.setDrawColor(237, 242, 239)
-    doc.setLineWidth(0.2)
-    doc.line(17, yPos + 3.1, 192, yPos + 3.1)
+    doc.text(label, x + 3.5, 63.3)
+    doc.setFontSize(8.6)
+    doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+    doc.text(pdfSafeText(val), x + 3.5, 68.8, { maxWidth: w - 6 })
   }
 
-  drawRow('Sudah Diterima Dari', po.customer_name, 44.5, true)
-  drawRow('Referensi PO / Inv', `${po.po_number}  |  ${payment.invoice_number}`, 54.5, true)
-  drawRow('Tanggal Pembayaran', formatDateID(payment.payment_date), 64.5)
-  drawRow(
-    'Sisa Tagihan',
-    isLunas ? 'Rp 0 (Lunas)' : formatRupiah(payment.remaining_after),
-    74.5,
-    true,
-    isLunas ? SEMANTIC_GREEN : SEMANTIC_RED,
-  )
-  drawRow('Keterangan', payment.notes || `Pembayaran pesanan ${payment.invoice_number}`, 84.5)
+  drawMetaPill(19.5, 52, 'NOMOR PO', po.po_number)
+  drawMetaPill(75, 58, 'INVOICE TUJUAN', payment.invoice_number)
+  drawMetaPill(136.5, 53.5, 'TANGGAL PEMBAYARAN', formatDateID(payment.payment_date))
 
   doc.setFillColor(BRAND_SOFT_BG[0], BRAND_SOFT_BG[1], BRAND_SOFT_BG[2])
-  doc.setDrawColor(194, 220, 209)
-  doc.setLineWidth(0.25)
-  doc.roundedRect(17, 91.5, 175, 11.5, 2, 2, 'FD')
+  doc.setDrawColor(190, 218, 206)
+  doc.setLineWidth(0.28)
+  doc.roundedRect(19.5, 74.5, 170.5, 12.2, 2.4, 2.4, 'FD')
   doc.setFont('helvetica', 'bold')
-  doc.setFontSize(7.4)
+  doc.setFontSize(7.2)
   doc.setTextColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
-  doc.text('TERBILANG:', 21, 98.4)
+  doc.text('TERBILANG', 23.5, 79.2)
   doc.setFont('helvetica', 'italic')
-  doc.setFontSize(8.7)
+  doc.setFontSize(8.9)
   doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
-  doc.text(pdfSafeText(`# ${terbilangRupiah(payment.amount)} #`), 42, 98.4, { maxWidth: 146 })
+  doc.text(pdfSafeText(`# ${terbilangRupiah(payment.amount)} #`), 23.5, 84.4, { maxWidth: 162 })
 
-  doc.setFillColor(BRAND_TABLE_HEAD[0], BRAND_TABLE_HEAD[1], BRAND_TABLE_HEAD[2])
-  doc.roundedRect(11, 114, 98, 22, 2.6, 2.6, 'F')
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(7.2)
+  doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
+  doc.text('KETERANGAN:', 19.5, 95)
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(8.6)
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+  doc.text(
+    pdfSafeText(payment.notes || `Pembayaran pesanan untuk ${payment.invoice_number}`),
+    44,
+    95,
+    { maxWidth: 146 },
+  )
+
+  const footY = 105.5
+  const footH = 29
+
   doc.setFillColor(BRAND_DEEP[0], BRAND_DEEP[1], BRAND_DEEP[2])
-  doc.rect(11, 114, 3.2, 22, 'F')
+  doc.roundedRect(14, footY, 72, footH, 3.2, 3.2, 'F')
+  doc.setFillColor(BRAND_GOLD[0], BRAND_GOLD[1], BRAND_GOLD[2])
+  doc.roundedRect(14, footY, 2.8, footH, 1.4, 1.4, 'F')
 
   doc.setFont('helvetica', 'bold')
-  doc.setFontSize(7.2)
-  doc.setTextColor(178, 224, 206)
-  doc.text('NOMINAL PEMBAYARAN DITERIMA', 18.5, 121.2)
-  doc.setFontSize(14.8)
+  doc.setFontSize(7)
+  doc.setTextColor(232, 207, 144)
+  doc.text('NOMINAL DITERIMA', 20.5, footY + 7.5)
+  doc.setFontSize(14.5)
   doc.setTextColor(255, 255, 255)
-  doc.text(pdfSafeText(formatRupiah(payment.amount)), 18.5, 131)
-
+  doc.text(pdfSafeText(formatRupiah(payment.amount)), 20.5, footY + 17.5, { maxWidth: 62 })
   doc.setFont('helvetica', 'normal')
-  doc.setFontSize(7.8)
-  doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
-  doc.text(`Diterima pada ${pdfSafeText(formatDateID(payment.payment_date))}`, 167, 117.2, { align: 'center' })
-  doc.setDrawColor(186, 200, 193)
-  doc.setLineWidth(0.3)
-  doc.line(138, 131.5, 196, 131.5)
+  doc.setFontSize(7)
+  doc.setTextColor(196, 228, 216)
+  doc.text('Pembayaran resmi tercatat di sistem', 20.5, footY + 24.4)
+
+  doc.setFillColor(isLunas ? SEMANTIC_GREEN_BG[0] : SEMANTIC_RED_BG[0], isLunas ? SEMANTIC_GREEN_BG[1] : SEMANTIC_RED_BG[1], isLunas ? SEMANTIC_GREEN_BG[2] : SEMANTIC_RED_BG[2])
+  doc.setDrawColor(isLunas ? 167 : 244, isLunas ? 228 : 196, isLunas ? 202 : 196)
+  doc.setLineWidth(0.28)
+  doc.roundedRect(90, footY, 52, footH, 3.2, 3.2, 'FD')
+
   doc.setFont('helvetica', 'bold')
-  doc.setFontSize(8.5)
-  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
-  doc.text(pdfSafeText(payment.created_by_name || storeName), 167, 136.2, { align: 'center' })
+  doc.setFontSize(6.9)
+  doc.setTextColor(isLunas ? SEMANTIC_GREEN[0] : SEMANTIC_RED[0], isLunas ? SEMANTIC_GREEN[1] : SEMANTIC_RED[1], isLunas ? SEMANTIC_GREEN[2] : SEMANTIC_RED[2])
+  doc.text('SISA TAGIHAN', 94.5, footY + 7.5)
+  doc.setFontSize(11.4)
+  doc.text(
+    pdfSafeText(isLunas ? 'Rp 0' : formatRupiah(payment.remaining_after)),
+    94.5,
+    footY + 17,
+    { maxWidth: 44 },
+  )
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(7.1)
+  doc.text(isLunas ? 'Tagihan invoice telah lunas' : 'Setelah pembayaran ini', 94.5, footY + 24.4)
+
+  doc.setFillColor(255, 255, 255)
+  doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2])
+  doc.roundedRect(146, footY, 50, footH, 3.2, 3.2, 'FD')
   doc.setFont('helvetica', 'normal')
   doc.setFontSize(7.2)
   doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
-  doc.text(`Petugas Penerima - ${storeName}`, 167, 140.4, { align: 'center' })
+  doc.text('Petugas Penerima,', 171, footY + 6.5, { align: 'center' })
+  doc.setDrawColor(186, 200, 193)
+  doc.setLineWidth(0.28)
+  doc.line(153, footY + 18.8, 189, footY + 18.8)
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(8.2)
+  doc.setTextColor(INK_PRIMARY[0], INK_PRIMARY[1], INK_PRIMARY[2])
+  doc.text(pdfSafeText(payment.created_by_name || storeName), 171, footY + 23.4, { align: 'center', maxWidth: 44 })
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(6.8)
+  doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
+  doc.text(storeName, 171, footY + 27, { align: 'center', maxWidth: 44 })
+
+  doc.setFontSize(7)
+  doc.setFont('helvetica', 'normal')
+  doc.setTextColor(INK_MUTED[0], INK_MUTED[1], INK_MUTED[2])
+  doc.text(pdfSafeText(`${storeName}  |  Dicetak ${formatDateTimeID(new Date().toISOString())}`), 14, 142.5)
 
   doc.save(`${payment.receipt_number}-${payment.invoice_number}.pdf`)
 }

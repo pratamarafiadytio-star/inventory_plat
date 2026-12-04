@@ -30,6 +30,7 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import SearchableSelect, { type SelectOption } from '@/components/SearchableSelect.vue'
+import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
 
 const toast = useToast()
 
@@ -947,7 +948,7 @@ onMounted(loadData)
             <label class="form-label">Harga Satuan <span class="req">*</span></label>
             <div class="input-addon-wrap">
               <span class="input-addon left">Rp.</span>
-              <input v-model.number="form.harga" type="number" min="0" step="1" class="num" required />
+              <FormattedNumberInput v-model="form.harga" :min="0" class="num" required />
               <span class="input-addon">/{{ activeUnit }}</span>
             </div>
           </div>
@@ -955,7 +956,7 @@ onMounted(loadData)
           <div v-if="!editingId" class="form-group">
             <label class="form-label">Stok Awal <span class="req">*</span></label>
             <div class="input-addon-wrap">
-              <input v-model.number="form.stok_awal" type="number" min="0" step="1" class="num" required />
+              <FormattedNumberInput v-model="form.stok_awal" :min="0" class="num" required />
               <span class="input-addon">{{ activeUnit }}</span>
             </div>
           </div>

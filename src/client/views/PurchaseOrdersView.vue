@@ -34,6 +34,7 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import SearchableSelect from '@/components/SearchableSelect.vue'
+import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
 
 interface OrderLineDraft {
   item_id: string
@@ -836,10 +837,7 @@ onMounted(loadAll)
 
             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px">
               <span class="font-bold" style="font-size: 13.5px; color: var(--brand-deep)">Barang Dipesan</span>
-              <button type="button" class="btn btn-outline-brand btn-sm" @click="addCreateLine">
-                <Plus :size="14" />
-                Tambah Baris
-              </button>
+              <span class="text-xs text-muted">{{ createForm.lines.length }} baris barang</span>
             </div>
 
             <table class="line-items-table">
@@ -897,11 +895,9 @@ onMounted(loadAll)
                   <td>
                     <div class="input-addon-group">
                       <span class="input-addon left" style="padding: 0 8px; font-size: 11.5px">Rp.</span>
-                      <input
-                        v-model.number="line.unit_price"
-                        type="number"
-                        min="0"
-                        step="1"
+                      <FormattedNumberInput
+                        v-model="line.unit_price"
+                        :min="0"
                         class="input input-sm num"
                         required
                       />
@@ -909,12 +905,10 @@ onMounted(loadAll)
                   </td>
                   <td>
                     <div class="input-addon-group">
-                      <input
-                        v-model.number="line.qty"
-                        type="number"
-                        min="1"
+                      <FormattedNumberInput
+                        v-model="line.qty"
+                        :min="1"
                         :max="getLineItem(line.item_id)?.stok ?? undefined"
-                        step="1"
                         class="input input-sm num"
                         required
                       />
@@ -937,6 +931,13 @@ onMounted(loadAll)
                 </tr>
               </tbody>
             </table>
+
+            <div class="add-line-footer-wrap">
+              <button type="button" class="add-line-footer-btn" @click="addCreateLine">
+                <Plus :size="15" />
+                Tambah Baris
+              </button>
+            </div>
 
             <div class="form-hint" style="margin-top: 6px">
               <Info :size="13" />
@@ -965,12 +966,11 @@ onMounted(loadAll)
                 <label class="form-label">Nominal Pembayaran Awal (Rp.)</label>
                 <div class="input-addon-wrap">
                   <span class="input-addon left">Rp.</span>
-                  <input
+                  <FormattedNumberInput
                     v-model="createForm.initial_payment_amount"
-                    type="number"
-                    min="0"
+                    :min="0"
                     :max="createEstimatedTotal"
-                    step="1"
+                    allow-empty
                     class="num"
                     placeholder="Kosongkan jika belum bayar"
                   />
@@ -1381,10 +1381,7 @@ onMounted(loadAll)
         <div class="section-card order-theme" style="margin-bottom: 0">
           <div class="section-card-head">
             <h4 class="section-card-title">Daftar Barang Tambahan</h4>
-            <button type="button" class="btn btn-secondary btn-sm" @click="addExtraLine">
-              <Plus :size="14" />
-              Tambah Baris
-            </button>
+            <span class="text-xs text-muted">{{ addForm.lines.length }} baris barang</span>
           </div>
           <div class="section-card-body">
             <table class="line-items-table">
@@ -1436,17 +1433,15 @@ onMounted(loadAll)
                   <td>
                     <div class="input-addon-group">
                       <span class="input-addon left" style="padding: 0 8px; font-size: 11.5px">Rp.</span>
-                      <input v-model.number="line.unit_price" type="number" min="0" step="1" class="input input-sm num" required />
+                      <FormattedNumberInput v-model="line.unit_price" :min="0" class="input input-sm num" required />
                     </div>
                   </td>
                   <td>
                     <div class="input-addon-group">
-                      <input
-                        v-model.number="line.qty"
-                        type="number"
-                        min="1"
+                      <FormattedNumberInput
+                        v-model="line.qty"
+                        :min="1"
                         :max="getLineItem(line.item_id)?.stok ?? undefined"
-                        step="1"
                         class="input input-sm num"
                         required
                       />
@@ -1469,6 +1464,13 @@ onMounted(loadAll)
                 </tr>
               </tbody>
             </table>
+
+            <div class="add-line-footer-wrap">
+              <button type="button" class="add-line-footer-btn" @click="addExtraLine">
+                <Plus :size="15" />
+                Tambah Baris
+              </button>
+            </div>
 
             <div class="summary-total-bar">
               <span class="font-bold text-brand">Estimasi Tambahan Tagihan</span>
@@ -1516,12 +1518,11 @@ onMounted(loadAll)
             <label class="form-label">Nominal Pembayaran <span class="req">*</span></label>
             <div class="input-addon-wrap">
               <span class="input-addon left">Rp.</span>
-              <input
+              <FormattedNumberInput
                 v-model="paymentForm.amount"
-                type="number"
-                min="1"
+                :min="1"
                 :max="selectedPaymentInvoice?.remaining_amount ?? undefined"
-                step="1"
+                allow-empty
                 class="num"
                 placeholder="Masukkan nominal bayar..."
                 required
@@ -1580,12 +1581,11 @@ onMounted(loadAll)
             <label class="form-label">Nominal Pembayaran <span class="req">*</span></label>
             <div class="input-addon-wrap">
               <span class="input-addon left">Rp.</span>
-              <input
+              <FormattedNumberInput
                 v-model="editPaymentForm.amount"
-                type="number"
-                min="1"
+                :min="1"
                 :max="editPaymentMaxAllowed || undefined"
-                step="1"
+                allow-empty
                 class="num"
                 placeholder="Masukkan nominal bayar..."
                 required
@@ -1703,11 +1703,9 @@ onMounted(loadAll)
                   <td>
                     <div class="input-addon-group">
                       <span class="input-addon left" style="padding: 0 8px; font-size: 11.5px">Rp.</span>
-                      <input
-                        v-model.number="line.unit_price"
-                        type="number"
-                        min="0"
-                        step="1"
+                      <FormattedNumberInput
+                        v-model="line.unit_price"
+                        :min="0"
                         class="input input-sm num"
                         required
                       />
@@ -1715,11 +1713,9 @@ onMounted(loadAll)
                   </td>
                   <td>
                     <div class="input-addon-group">
-                      <input
-                        v-model.number="line.qty"
-                        type="number"
-                        min="1"
-                        step="1"
+                      <FormattedNumberInput
+                        v-model="line.qty"
+                        :min="1"
                         class="input input-sm num"
                         required
                       />

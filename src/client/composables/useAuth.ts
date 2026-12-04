@@ -1,6 +1,6 @@
 import { computed, reactive } from 'vue'
 import type { UserProfile } from '@shared/types'
-import { api } from '@/lib/api'
+import { api, clearTabSessionToken, getTabSessionToken, setSessionExpiredHandler } from '@/lib/api'
 
 interface AuthState {
   user: UserProfile | null
@@ -22,22 +22,41 @@ const state = reactive<AuthState>({
 
 let initPromise: Promise<void> | null = null
 
+setSessionExpiredHandler(() => {
+  state.user = null
+  state.initialized = true
+  if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+    const redirect = encodeURIComponent(window.location.pathname + window.location.search)
+    window.location.replace(`/login?redirect=${redirect}`)
+  }
+})
+
 export function useAuth() {
   const isMaster = computed(() => state.user?.role === 'master')
 
   async function init(force = false): Promise<void> {
     if (state.initialized && !force) return
     if (initPromise && !force) return initPromise
+
+    if (!getTabSessionToken()) {
+      state.user = null
+      state.initialized = true
+      state.loading = false
+      return
+    }
+
     state.loading = true
     initPromise = api.auth
       .me()
       .then((res) => {
         state.user = res.user
         state.storageMode = res.storage_mode
+        if (!res.user) clearTabSessionToken()
         state.initialized = true
       })
       .catch(() => {
         state.user = null
+        clearTabSessionToken()
         state.initialized = true
       })
       .finally(() => {
@@ -57,6 +76,7 @@ export function useAuth() {
 
   async function logout(): Promise<void> {
     await api.auth.logout().catch(() => {})
+    clearTabSessionToken()
     state.user = null
   }
 
