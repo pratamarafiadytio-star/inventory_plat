@@ -82,13 +82,18 @@ if (liveChannel) {
 
 export function invalidateApiCache(prefixes?: string[]) {
   cacheEpoch += 1
-  inflightGet.clear()
   if (!prefixes || prefixes.length === 0) {
     responseCache.clear()
+    inflightGet.clear()
   } else {
     for (const key of responseCache.keys()) {
       if (prefixes.some((p) => key.startsWith(p))) {
         responseCache.delete(key)
+      }
+    }
+    for (const key of inflightGet.keys()) {
+      if (prefixes.some((p) => key.startsWith(p))) {
+        inflightGet.delete(key)
       }
     }
   }
@@ -220,12 +225,22 @@ export const api = {
   users: {
     list: () => cachedGet<{ users: UserProfile[] }>('/api/users'),
     create: (payload: { name: string; email: string; password: string; role: UserRole }) =>
-      mutate<{ user: UserProfile }>('/api/users', { method: 'POST', body: JSON.stringify(payload) }),
+      mutate<{ user: UserProfile }>(
+        '/api/users',
+        { method: 'POST', body: JSON.stringify(payload) },
+        ['/api/users', '/api/activities'],
+      ),
     update: (
       id: string,
       payload: { name?: string; email?: string; password?: string; role?: UserRole; is_active?: boolean },
-    ) => mutate<{ user: UserProfile }>(`/api/users/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
-    delete: (id: string) => mutate<{ ok: boolean }>(`/api/users/${id}`, { method: 'DELETE' }),
+    ) =>
+      mutate<{ user: UserProfile }>(
+        `/api/users/${id}`,
+        { method: 'PUT', body: JSON.stringify(payload) },
+        ['/api/users', '/api/activities'],
+      ),
+    delete: (id: string) =>
+      mutate<{ ok: boolean }>(`/api/users/${id}`, { method: 'DELETE' }, ['/api/users', '/api/activities']),
   },
 
   dashboard: {
@@ -245,7 +260,12 @@ export const api = {
       harga: number
       foto?: string
       stok_awal: number
-    }) => mutate<{ item: Item }>('/api/items', { method: 'POST', body: JSON.stringify(payload) }),
+    }) =>
+      mutate<{ item: Item }>(
+        '/api/items',
+        { method: 'POST', body: JSON.stringify(payload) },
+        ['/api/items', '/api/dashboard', '/api/activities'],
+      ),
     update: (
       id: string,
       payload: {
@@ -256,10 +276,20 @@ export const api = {
         harga?: number
         foto?: string
       },
-    ) => mutate<{ item: Item }>(`/api/items/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+    ) =>
+      mutate<{ item: Item }>(
+        `/api/items/${id}`,
+        { method: 'PUT', body: JSON.stringify(payload) },
+        ['/api/items', '/api/dashboard', '/api/activities'],
+      ),
     quickUpdate: (id: string, payload: { harga: number; foto: string }) =>
-      mutate<{ item: Item }>(`/api/items/${id}/quick`, { method: 'PATCH', body: JSON.stringify(payload) }),
-    delete: (id: string) => mutate<{ ok: boolean }>(`/api/items/${id}`, { method: 'DELETE' }),
+      mutate<{ item: Item }>(
+        `/api/items/${id}/quick`,
+        { method: 'PATCH', body: JSON.stringify(payload) },
+        ['/api/items', '/api/dashboard', '/api/activities'],
+      ),
+    delete: (id: string) =>
+      mutate<{ ok: boolean }>(`/api/items/${id}`, { method: 'DELETE' }, ['/api/items', '/api/dashboard', '/api/activities']),
   },
 
   recipes: {
@@ -271,7 +301,12 @@ export const api = {
       order_date: string
       notes?: string
       items: Array<{ item_id: string; qty: number }>
-    }) => mutate<{ recipe: RecipeRecord }>('/api/recipes', { method: 'POST', body: JSON.stringify(payload) }),
+    }) =>
+      mutate<{ recipe: RecipeRecord }>(
+        '/api/recipes',
+        { method: 'POST', body: JSON.stringify(payload) },
+        ['/api/recipes', '/api/dashboard', '/api/activities'],
+      ),
     update: (
       id: string,
       payload: {
@@ -282,13 +317,27 @@ export const api = {
         reason?: string
         items: Array<{ item_id: string; qty: number }>
       },
-    ) => mutate<{ recipe: RecipeRecord }>(`/api/recipes/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+    ) =>
+      mutate<{ recipe: RecipeRecord }>(
+        `/api/recipes/${id}`,
+        { method: 'PUT', body: JSON.stringify(payload) },
+        ['/api/recipes', '/api/dashboard', '/api/activities'],
+      ),
     cancel: (id: string, reason?: string) =>
-      mutate<{ recipe: RecipeRecord }>(`/api/recipes/${id}/cancel`, {
-        method: 'POST',
-        body: JSON.stringify({ reason: reason || '' }),
-      }),
-    delete: (id: string) => mutate<{ ok: boolean }>(`/api/recipes/${id}`, { method: 'DELETE' }),
+      mutate<{ recipe: RecipeRecord }>(
+        `/api/recipes/${id}/cancel`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ reason: reason || '' }),
+        },
+        ['/api/recipes', '/api/dashboard', '/api/activities'],
+      ),
+    delete: (id: string) =>
+      mutate<{ ok: boolean }>(
+        `/api/recipes/${id}`,
+        { method: 'DELETE' },
+        ['/api/recipes', '/api/dashboard', '/api/activities'],
+      ),
   },
 
   stockIn: {
@@ -301,16 +350,29 @@ export const api = {
       foto?: string
       items?: Array<{ item_id: string; jumlah: number }>
     }) =>
-      mutate<{ records: StockInRecord[]; batch_code: string }>('/api/stock-in', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }),
+      mutate<{ records: StockInRecord[]; batch_code: string }>(
+        '/api/stock-in',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+        ['/api/stock-in', '/api/items', '/api/recipes', '/api/dashboard', '/api/activities'],
+      ),
     update: (id: string, payload: { tanggal?: string; jumlah?: number; catatan?: string }) =>
-      mutate<{ record: StockInRecord }>(`/api/stock-in/${id}`, {
-        method: 'PUT',
-        body: JSON.stringify(payload),
-      }),
-    delete: (id: string) => mutate<{ ok: boolean }>(`/api/stock-in/${id}`, { method: 'DELETE' }),
+      mutate<{ record: StockInRecord }>(
+        `/api/stock-in/${id}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        },
+        ['/api/stock-in', '/api/items', '/api/dashboard', '/api/activities'],
+      ),
+    delete: (id: string) =>
+      mutate<{ ok: boolean }>(
+        `/api/stock-in/${id}`,
+        { method: 'DELETE' },
+        ['/api/stock-in', '/api/items', '/api/dashboard', '/api/activities'],
+      ),
   },
 
   stockOut: {
@@ -322,16 +384,29 @@ export const api = {
       catatan?: string
       items?: Array<{ item_id: string; jumlah: number }>
     }) =>
-      mutate<{ records: StockOutRecord[]; batch_code: string }>('/api/stock-out', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }),
+      mutate<{ records: StockOutRecord[]; batch_code: string }>(
+        '/api/stock-out',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+        ['/api/stock-out', '/api/items', '/api/recipes', '/api/dashboard', '/api/activities'],
+      ),
     update: (id: string, payload: { tanggal?: string; jumlah?: number; catatan?: string }) =>
-      mutate<{ record: StockOutRecord }>(`/api/stock-out/${id}`, {
-        method: 'PUT',
-        body: JSON.stringify(payload),
-      }),
-    delete: (id: string) => mutate<{ ok: boolean }>(`/api/stock-out/${id}`, { method: 'DELETE' }),
+      mutate<{ record: StockOutRecord }>(
+        `/api/stock-out/${id}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        },
+        ['/api/stock-out', '/api/items', '/api/dashboard', '/api/activities'],
+      ),
+    delete: (id: string) =>
+      mutate<{ ok: boolean }>(
+        `/api/stock-out/${id}`,
+        { method: 'DELETE' },
+        ['/api/stock-out', '/api/items', '/api/dashboard', '/api/activities'],
+      ),
   },
 
   pos: {
@@ -348,7 +423,12 @@ export const api = {
       initial_payment_amount?: number
       initial_payment_date?: string
       initial_payment_notes?: string
-    }) => mutate<{ po: PurchaseOrderDetail }>('/api/pos', { method: 'POST', body: JSON.stringify(payload) }),
+    }) =>
+      mutate<{ po: PurchaseOrderDetail }>(
+        '/api/pos',
+        { method: 'POST', body: JSON.stringify(payload) },
+        ['/api/pos', '/api/items', '/api/stock-out', '/api/dashboard', '/api/activities'],
+      ),
     update: (
       poId: string,
       payload: {
@@ -357,8 +437,18 @@ export const api = {
         notes?: string
         items?: Array<{ id: string; qty: number; unit_price: number }>
       },
-    ) => mutate<{ po: PurchaseOrderDetail }>(`/api/pos/${poId}`, { method: 'PUT', body: JSON.stringify(payload) }),
-    delete: (poId: string) => mutate<{ ok: boolean }>(`/api/pos/${poId}`, { method: 'DELETE' }),
+    ) =>
+      mutate<{ po: PurchaseOrderDetail }>(
+        `/api/pos/${poId}`,
+        { method: 'PUT', body: JSON.stringify(payload) },
+        ['/api/pos', '/api/items', '/api/stock-out', '/api/dashboard', '/api/activities'],
+      ),
+    delete: (poId: string) =>
+      mutate<{ ok: boolean }>(
+        `/api/pos/${poId}`,
+        { method: 'DELETE' },
+        ['/api/pos', '/api/items', '/api/stock-out', '/api/dashboard', '/api/activities'],
+      ),
     addItems: (
       poId: string,
       payload: {
@@ -366,7 +456,12 @@ export const api = {
         invoice_id: string | 'new'
         items: Array<{ item_id: string; qty: number; unit_price?: number }>
       },
-    ) => mutate<{ po: PurchaseOrderDetail }>(`/api/pos/${poId}/items`, { method: 'POST', body: JSON.stringify(payload) }),
+    ) =>
+      mutate<{ po: PurchaseOrderDetail }>(
+        `/api/pos/${poId}/items`,
+        { method: 'POST', body: JSON.stringify(payload) },
+        ['/api/pos', '/api/items', '/api/stock-out', '/api/dashboard', '/api/activities'],
+      ),
     recordPayment: (
       poId: string,
       payload: {
@@ -376,10 +471,14 @@ export const api = {
         notes?: string
       },
     ) =>
-      mutate<{ po: PurchaseOrderDetail; payment: POPaymentRecord }>(`/api/pos/${poId}/payments`, {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }),
+      mutate<{ po: PurchaseOrderDetail; payment: POPaymentRecord }>(
+        `/api/pos/${poId}/payments`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+        ['/api/pos', '/api/dashboard', '/api/activities'],
+      ),
     updatePayment: (
       poId: string,
       paymentId: string,
@@ -389,10 +488,14 @@ export const api = {
         notes?: string
       },
     ) =>
-      mutate<{ po: PurchaseOrderDetail; payment: POPaymentRecord }>(`/api/pos/${poId}/payments/${paymentId}`, {
-        method: 'PUT',
-        body: JSON.stringify(payload),
-      }),
+      mutate<{ po: PurchaseOrderDetail; payment: POPaymentRecord }>(
+        `/api/pos/${poId}/payments/${paymentId}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        },
+        ['/api/pos', '/api/dashboard', '/api/activities'],
+      ),
   },
 
   stockOpnames: {
@@ -401,16 +504,29 @@ export const api = {
       tanggal: string
       items: Array<{ item_id: string; stok_fisik: number; catatan?: string }>
     }) =>
-      mutate<{ records: StockOpnameRecord[]; batch_code: string }>('/api/stock-opnames', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }),
+      mutate<{ records: StockOpnameRecord[]; batch_code: string }>(
+        '/api/stock-opnames',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+        ['/api/stock-opnames', '/api/items', '/api/dashboard', '/api/activities'],
+      ),
     update: (id: string, payload: { tanggal?: string; stok_fisik?: number; catatan?: string }) =>
-      mutate<{ record: StockOpnameRecord }>(`/api/stock-opnames/${id}`, {
-        method: 'PUT',
-        body: JSON.stringify(payload),
-      }),
-    delete: (id: string) => mutate<{ ok: boolean }>(`/api/stock-opnames/${id}`, { method: 'DELETE' }),
+      mutate<{ record: StockOpnameRecord }>(
+        `/api/stock-opnames/${id}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        },
+        ['/api/stock-opnames', '/api/items', '/api/dashboard', '/api/activities'],
+      ),
+    delete: (id: string) =>
+      mutate<{ ok: boolean }>(
+        `/api/stock-opnames/${id}`,
+        { method: 'DELETE' },
+        ['/api/stock-opnames', '/api/items', '/api/dashboard', '/api/activities'],
+      ),
   },
 
   activities: {
@@ -450,7 +566,12 @@ export const api = {
       unit_options?: string[]
       item_name_options?: string[]
       item_name_photos?: Record<string, string>
-    }) => mutate<{ settings: AppSettings }>('/api/settings', { method: 'PUT', body: JSON.stringify(payload) }),
+    }) =>
+      mutate<{ settings: AppSettings }>(
+        '/api/settings',
+        { method: 'PUT', body: JSON.stringify(payload) },
+        ['/api/settings', '/api/public/branding', '/api/dashboard', '/api/activities'],
+      ),
   },
 
   media: {

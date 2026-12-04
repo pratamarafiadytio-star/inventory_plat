@@ -14,10 +14,14 @@ const SERVER_READ_CACHE_TTL_MS = 20_000
 
 const authUserCache = new Map<string, { user: UserProfile; expiresAt: number }>()
 const serverReadCache = new Map<string, { payload: unknown; expiresAt: number }>()
+const serverInflightRead = new Map<string, Promise<unknown>>()
+let serverCacheEpoch = 0
 let defaultAccountsEnsured = false
 
 function clearServerReadCache() {
+  serverCacheEpoch += 1
   serverReadCache.clear()
+  serverInflightRead.clear()
 }
 
 async function cachedServerRead<T>(key: string, loader: () => Promise<T>): Promise<T> {
@@ -26,9 +30,25 @@ async function cachedServerRead<T>(key: string, loader: () => Promise<T>): Promi
   if (hit && hit.expiresAt > now) {
     return hit.payload as T
   }
-  const value = await loader()
-  serverReadCache.set(key, { payload: value, expiresAt: now + SERVER_READ_CACHE_TTL_MS })
-  return value
+  const inflight = serverInflightRead.get(key) as Promise<T> | undefined
+  if (inflight) {
+    return inflight
+  }
+  const requestEpoch = serverCacheEpoch
+  const promise = loader()
+    .then((value) => {
+      if (requestEpoch === serverCacheEpoch) {
+        serverReadCache.set(key, { payload: value, expiresAt: Date.now() + SERVER_READ_CACHE_TTL_MS })
+      }
+      return value
+    })
+    .finally(() => {
+      if (serverInflightRead.get(key) === promise) {
+        serverInflightRead.delete(key)
+      }
+    })
+  serverInflightRead.set(key, promise)
+  return promise
 }
 
 function invalidateAuthUserCache(userId?: string) {
@@ -296,13 +316,16 @@ function getEdgeCache(): Cache | null {
 }
 
 app.use('/api/*', async (c, next) => {
-  await next()
   const method = c.req.method
-  if (
+  const isMutation =
     (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') &&
     c.req.path !== '/api/media/upload' &&
     c.req.path !== '/api/auth/login'
-  ) {
+  if (isMutation) {
+    clearServerReadCache()
+  }
+  await next()
+  if (isMutation) {
     clearServerReadCache()
   }
   if (!c.req.path.startsWith('/api/media/') && !c.res.headers.has('Cache-Control')) {
@@ -455,7 +478,7 @@ app.get('/api/media/:key', async (c) => {
 
 app.get('/api/public/branding', async (c) => {
   const store = createStore(c.env)
-  const s = await store.getSettings()
+  const s = await cachedServerRead(`settings:${store.mode}`, () => store.getSettings())
   return c.json({
     store_name: s.store_name || 'Stokruang',
     store_logo: s.store_logo || '',
@@ -476,7 +499,7 @@ app.use('/api/users*', requireAuth)
 
 app.get('/api/users', requireMaster, async (c) => {
   const store = createStore(c.env)
-  const users = await store.listUsers()
+  const users = await cachedServerRead(`users:${store.mode}`, () => store.listUsers())
   return c.json({ users })
 })
 
@@ -788,7 +811,7 @@ app.get('/api/activities', async (c) => {
 
 app.get('/api/settings', async (c) => {
   const store = createStore(c.env)
-  const settings = await store.getSettings()
+  const settings = await cachedServerRead(`settings:${store.mode}`, () => store.getSettings())
   return c.json({ settings })
 })
 

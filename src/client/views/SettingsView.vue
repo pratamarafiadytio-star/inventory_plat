@@ -157,6 +157,16 @@ const paginatedUsers = computed(() => {
   return users.value.slice(start, start + usersPageSize.value)
 })
 
+watch(
+  isMaster,
+  (master) => {
+    if (!master && (activeTab.value === 'users' || activeTab.value === 'branding')) {
+      activeTab.value = 'master-data'
+    }
+  },
+  { immediate: true },
+)
+
 watch(itemSearch, () => {
   itemsPage.value = 1
 })
@@ -301,6 +311,7 @@ async function saveStoreAndMasterSettings(message = 'Pengaturan berhasil disimpa
       store_logo: res.settings.store_logo || '',
       store_tagline: res.settings.store_tagline || 'Inventori & Pesanan',
     })
+    markSynced()
     toast.success(message)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.')
@@ -338,6 +349,7 @@ async function saveItemPricePhoto(item: Item) {
     })
     const idx = items.value.findIndex((x) => x.id === item.id)
     if (idx !== -1) items.value[idx] = res.item
+    markSynced()
     toast.success(`Harga & foto "${item.nama} (${item.ukuran})" diperbarui.`)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal menyimpan perubahan barang.')
@@ -357,16 +369,16 @@ function openCreateUser() {
 async function submitCreateUser() {
   userSaving.value = true
   try {
-    await api.users.create({
+    const res = await api.users.create({
       name: userForm.name,
       email: userForm.email,
       password: userForm.password,
       role: userForm.role,
     })
+    users.value = [res.user, ...users.value.filter((u) => u.id !== res.user.id)]
     userModalOpen.value = false
+    markSynced()
     toast.success(`Akun ${userForm.role === 'master' ? 'Master' : 'Administrator'} "${userForm.name}" berhasil dibuat!`)
-    const uRes = await api.users.list()
-    users.value = uRes.users
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal membuat akun baru.')
   } finally {
@@ -376,13 +388,14 @@ async function submitCreateUser() {
 
 async function confirmDeleteUser() {
   if (!deleteUserTarget.value) return
+  const target = deleteUserTarget.value
   deletingUser.value = true
   try {
-    await api.users.delete(deleteUserTarget.value.id)
-    toast.success(`Akun "${deleteUserTarget.value.name}" berhasil dihapus.`)
+    await api.users.delete(target.id)
+    users.value = users.value.filter((u) => u.id !== target.id)
     deleteUserTarget.value = null
-    const uRes = await api.users.list()
-    users.value = uRes.users
+    markSynced()
+    toast.success(`Akun "${target.name}" berhasil dihapus.`)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal menghapus akun.')
   } finally {
@@ -392,18 +405,19 @@ async function confirmDeleteUser() {
 
 async function confirmToggleUserStatus() {
   if (!toggleUserTarget.value) return
+  const target = toggleUserTarget.value
   togglingUser.value = true
   try {
-    const nextActive = toggleUserTarget.value.is_active === false
-    await api.users.update(toggleUserTarget.value.id, { is_active: nextActive })
+    const nextActive = target.is_active === false
+    const res = await api.users.update(target.id, { is_active: nextActive })
+    users.value = users.value.map((u) => (u.id === res.user.id ? res.user : u))
+    toggleUserTarget.value = null
+    markSynced()
     toast.success(
       nextActive
-        ? `Akun "${toggleUserTarget.value.name}" diaktifkan kembali.`
-        : `Akun "${toggleUserTarget.value.name}" dinonaktifkan dan tidak bisa login.`,
+        ? `Akun "${target.name}" diaktifkan kembali.`
+        : `Akun "${target.name}" dinonaktifkan dan tidak bisa login.`,
     )
-    toggleUserTarget.value = null
-    const uRes = await api.users.list()
-    users.value = uRes.users
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal mengubah status akun.')
   } finally {
@@ -411,7 +425,7 @@ async function confirmToggleUserStatus() {
   }
 }
 
-useSyncOnActivate(() => loadAll(true))
+const { markSynced } = useSyncOnActivate(() => loadAll(true))
 onMounted(() => loadAll(false))
 </script>
 
@@ -442,10 +456,16 @@ onMounted(() => loadAll(false))
         Profil &amp; Logo Web
         <span class="nav-pill-tag" style="margin-left: 2px">Master</span>
       </button>
-      <button type="button" class="tab-btn" :class="{ active: activeTab === 'users' }" @click="activeTab = 'users'">
+      <button
+        v-if="isMaster"
+        type="button"
+        class="tab-btn"
+        :class="{ active: activeTab === 'users' }"
+        @click="activeTab = 'users'"
+      >
         <Users :size="15" />
         Manajemen Akun
-        <span v-if="isMaster" class="nav-pill-tag" style="margin-left: 2px">Master</span>
+        <span class="nav-pill-tag" style="margin-left: 2px">Master</span>
       </button>
     </div>
 
@@ -887,7 +907,7 @@ onMounted(() => loadAll(false))
       />
     </section>
 
-    <section v-else-if="activeTab === 'users'" class="card table-scroll-card">
+    <section v-else-if="isMaster && activeTab === 'users'" class="card table-scroll-card">
       <div class="card-header">
         <div>
           <h2 class="card-title" style="display: flex; align-items: center; gap: 8px">
@@ -899,28 +919,18 @@ onMounted(() => loadAll(false))
           </p>
         </div>
         <div class="toolbar-group">
-          <template v-if="isMaster && users.length > 0">
+          <template v-if="users.length > 0">
             <span class="badge badge-success">{{ activeUsersCount }} Aktif</span>
             <span v-if="inactiveUsersCount > 0" class="badge badge-danger">{{ inactiveUsersCount }} Nonaktif</span>
           </template>
-          <button v-if="isMaster" type="button" class="btn btn-primary" @click="openCreateUser">
+          <button type="button" class="btn btn-primary" @click="openCreateUser">
             <UserPlus :size="16" />
             Buat Akun Baru
           </button>
         </div>
       </div>
 
-      <div v-if="!isMaster" class="card-body">
-        <div class="alert alert-warning" style="margin-bottom: 0">
-          <UserCog :size="18" style="flex-shrink: 0" />
-          <div>
-            Anda sedang login sebagai <strong>Administrator</strong>. Hanya akun <strong>Master (Atasan)</strong> yang
-            dapat menambah, menonaktifkan, atau menghapus akun pengguna.
-          </div>
-        </div>
-      </div>
-
-      <div v-else class="table-wrap">
+      <div class="table-wrap">
         <table v-if="users.length > 0" class="table">
           <thead>
             <tr>

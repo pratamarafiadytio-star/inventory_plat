@@ -114,13 +114,15 @@ async function submitEditRecord() {
       catatan: editForm.catatan,
     })
     const shouldReopen = returnToDetail.value
+    records.value = records.value.map((r) => (r.id === res.record.id ? res.record : r))
     editTarget.value = null
     returnToDetail.value = false
-    toast.success(`Catatan Stock Opname ${res.record.nama_barang} diperbarui & stok otomatis disesuaikan.`)
-    await loadData()
     if (shouldReopen) {
-      detailRecord.value = records.value.find((r) => r.id === res.record.id) || res.record
+      detailRecord.value = res.record
     }
+    toast.success(`Catatan Stock Opname ${res.record.nama_barang} diperbarui & stok otomatis disesuaikan.`)
+    await loadData(true)
+    markSynced()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal memperbarui catatan stock opname.')
   } finally {
@@ -135,12 +137,14 @@ async function confirmDeleteRecord() {
     const targetId = deleteTarget.value.id
     const targetName = deleteTarget.value.nama_barang
     await api.stockOpnames.delete(targetId)
+    records.value = records.value.filter((r) => r.id !== targetId)
     toast.success(`Riwayat Stock Opname "${targetName}" dihapus & penyesuaian stok dikembalikan.`)
     deleteTarget.value = null
     if (detailRecord.value?.id === targetId) {
       detailRecord.value = null
     }
-    await loadData()
+    await loadData(true)
+    markSynced()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal menghapus catatan stock opname.')
   } finally {
@@ -314,7 +318,7 @@ async function loadData(silent = false) {
   }
 }
 
-useSyncOnActivate(() => loadData(true))
+const { markSynced } = useSyncOnActivate(() => loadData(true))
 
 async function submitBatchOpname() {
   if (items.value.length === 0) return
@@ -330,10 +334,12 @@ async function submitBatchOpname() {
       items: payloadItems,
     })
     confirmOpen.value = false
+    records.value = [...res.records, ...records.value]
     toast.success(
       `Stock Opname ${res.batch_code} tersimpan untuk ${res.records.length} barang! Stok sistem otomatis disesuaikan.`,
     )
-    await loadData()
+    await loadData(true)
+    markSynced()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal menyimpan stock opname.')
   } finally {

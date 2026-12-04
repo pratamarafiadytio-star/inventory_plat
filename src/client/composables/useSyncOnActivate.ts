@@ -49,10 +49,11 @@ export function useSyncOnActivate(refreshFn: () => Promise<unknown> | void) {
       if (isActive && apiMutationVersion.value !== seenVersion) {
         triggerSync()
       }
-    }, 90)
+    }, 25)
   })
 
   function markSynced() {
+    clearTimer()
     seenVersion = apiMutationVersion.value
   }
 

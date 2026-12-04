@@ -318,7 +318,7 @@ async function loadAll(silent = false) {
   }
 }
 
-useSyncOnActivate(() => loadAll(true))
+const { markSynced } = useSyncOnActivate(() => loadAll(true))
 
 function openCreateModal() {
   const first = items.value[0]
@@ -359,11 +359,12 @@ async function submitCreatePO() {
       initial_payment_notes: createForm.initial_payment_notes,
     })
     createModalOpen.value = false
-    toast.success(`PO ${res.po.po_number} berhasil dibuat (${res.po.invoices[0]?.invoice_number}).`)
-    await loadAll()
     activePo.value = res.po
     detailSectionFilter.value = 'all'
     detailModalOpen.value = true
+    toast.success(`PO ${res.po.po_number} berhasil dibuat (${res.po.invoices[0]?.invoice_number}).`)
+    await loadAll(true)
+    markSynced()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal membuat PO.')
   } finally {
@@ -438,12 +439,13 @@ async function submitEditPO() {
     const shouldReopen = returnToDetailAfterSub.value
     editModalOpen.value = false
     returnToDetailAfterSub.value = false
-    toast.success(`PO ${res.po.po_number} berhasil diperbarui & stok otomatis disesuaikan.`)
-    await loadAll()
     if (shouldReopen || activePo.value?.id === res.po.id) {
       activePo.value = res.po
       if (shouldReopen) detailModalOpen.value = true
     }
+    toast.success(`PO ${res.po.po_number} berhasil diperbarui & stok otomatis disesuaikan.`)
+    await loadAll(true)
+    markSynced()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal menyimpan perubahan PO.')
   } finally {
@@ -458,13 +460,15 @@ async function confirmDeletePO() {
     const targetId = deletePoTarget.value.id
     const targetNo = deletePoTarget.value.po_number
     await api.pos.delete(targetId)
+    pos.value = pos.value.filter((p) => p.id !== targetId)
     toast.success(`PO ${targetNo} berhasil dihapus & stok barang dikembalikan.`)
     deletePoTarget.value = null
     if (activePo.value?.id === targetId) {
       detailModalOpen.value = false
       activePo.value = null
     }
-    await loadAll()
+    await loadAll(true)
+    markSynced()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal menghapus PO.')
   } finally {
@@ -527,12 +531,13 @@ async function submitAddOrder() {
     const shouldReopen = returnToDetailAfterSub.value
     addModalOpen.value = false
     returnToDetailAfterSub.value = false
-    toast.success(`Tambahan pesanan berhasil disimpan ke ${res.po.po_number}.`)
-    await loadAll()
     if (activePo.value?.id === res.po.id || shouldReopen) {
       activePo.value = res.po
       if (shouldReopen) detailModalOpen.value = true
     }
+    toast.success(`Tambahan pesanan berhasil disimpan ke ${res.po.po_number}.`)
+    await loadAll(true)
+    markSynced()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal menambah pesanan.')
   } finally {
@@ -567,6 +572,7 @@ async function submitPayment() {
     paymentModalOpen.value = false
     toast.success(`Pembayaran dicatat — Kwitansi ${res.payment.receipt_number} siap diunduh.`)
     await loadAll(true)
+    markSynced()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal mencatat pembayaran.')
   } finally {
@@ -601,6 +607,7 @@ async function submitEditPayment() {
     editPaymentTarget.value = null
     toast.success(`Pembayaran ${res.payment.receipt_number} berhasil diperbarui.`)
     await loadAll(true)
+    markSynced()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal memperbarui pembayaran.')
   } finally {

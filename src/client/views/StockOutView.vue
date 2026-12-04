@@ -261,8 +261,22 @@ async function loadData(silent = false) {
   }
 }
 
-useSyncOnActivate(() => loadData(true))
+const { markSynced } = useSyncOnActivate(() => loadData(true))
 onActivated(checkRecipeRouteQuery)
+
+function getAvailableEditRecipeOptions(rowIdx: number) {
+  const takenIds = new Set<string>()
+  for (let i = 0; i < editRecipeForm.lines.length; i += 1) {
+    if (i === rowIdx) continue
+    const id = editRecipeForm.lines[i]?.item_id
+    if (id) takenIds.add(id)
+  }
+  return itemSelectOptions.value.filter((opt) => !takenIds.has(String(opt.value)))
+}
+
+const canAddEditRecipeLine = computed(
+  () => items.value.length > 0 && editRecipeForm.lines.length < items.value.length,
+)
 
 function openModal(mode: 'manual' | 'recipe' = 'manual', recipeId = '') {
   entryMode.value = mode
@@ -305,8 +319,13 @@ async function handleSubmit() {
             catatan: recipeForm.catatan,
           })
     modalOpen.value = false
+    records.value = [...res.records, ...records.value]
+    if (entryMode.value === 'recipe' && recipeForm.recipe_id) {
+      pendingRecipes.value = pendingRecipes.value.filter((r) => r.id !== recipeForm.recipe_id)
+    }
     toast.success(`Barang keluar ${res.batch_code} (${res.records.length} baris) berhasil diproses & memotong stok!`)
-    await loadData()
+    await loadData(true)
+    markSynced()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal mencatat barang keluar.')
   } finally {
@@ -337,7 +356,10 @@ function closeEditRecipeModal() {
 }
 
 function addEditLine() {
-  editRecipeForm.lines.push({ item_id: items.value[0]?.id || '', qty: 1 })
+  if (!canAddEditRecipeLine.value) return
+  const takenIds = new Set(editRecipeForm.lines.map((l) => l.item_id).filter(Boolean))
+  const nextId = items.value.find((it) => !takenIds.has(it.id))?.id || ''
+  editRecipeForm.lines.push({ item_id: nextId, qty: 1 })
 }
 
 function removeEditLine(idx: number) {
@@ -347,6 +369,11 @@ function removeEditLine(idx: number) {
 
 async function submitEditRecipe() {
   if (!editRecipeTarget.value) return
+  const selectedIds = editRecipeForm.lines.map((l) => l.item_id).filter(Boolean)
+  if (new Set(selectedIds).size !== selectedIds.length) {
+    toast.error('Barang yang sama tidak boleh diinput lebih dari satu baris dalam satu resep.')
+    return
+  }
   editRecipeSaving.value = true
   try {
     const res = await api.recipes.update(editRecipeTarget.value.id, {
@@ -356,10 +383,11 @@ async function submitEditRecipe() {
       items: editRecipeForm.lines.map((l) => ({ item_id: l.item_id, qty: Number(l.qty) })),
     })
     const shouldReopen = returnToCatatModal.value
+    pendingRecipes.value = pendingRecipes.value.map((r) => (r.id === res.recipe.id ? res.recipe : r))
     editRecipeModalOpen.value = false
     returnToCatatModal.value = false
+    markSynced()
     toast.success(`Resep ${res.recipe.recipe_code} diubah & ter-tracking di Atasan. Silakan ACC untuk memotong stok.`)
-    await loadData()
     if (shouldReopen) {
       recipeForm.recipe_id = res.recipe.id
       entryMode.value = 'recipe'
@@ -390,14 +418,16 @@ function closeRejectModal() {
 
 async function submitRejectRecipe() {
   if (!rejectTarget.value) return
+  const target = rejectTarget.value
   rejectSaving.value = true
   try {
-    await api.recipes.cancel(rejectTarget.value.id, rejectReason.value)
-    toast.success(`Resep ${rejectTarget.value.recipe_code} ditolak (tidak di-ACC). Stok tetap aman tidak terpotong.`)
+    await api.recipes.cancel(target.id, rejectReason.value)
+    pendingRecipes.value = pendingRecipes.value.filter((r) => r.id !== target.id)
+    toast.success(`Resep ${target.recipe_code} ditolak (tidak di-ACC). Stok tetap aman tidak terpotong.`)
     rejectModalOpen.value = false
     returnToCatatModal.value = false
     rejectTarget.value = null
-    await loadData()
+    markSynced()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal menolak resep.')
   } finally {
@@ -438,11 +468,13 @@ async function submitEditRecord() {
       catatan: editRecordForm.catatan,
     })
     const shouldReturn = returnToDetailRecord.value
+    records.value = records.value.map((r) => (r.id === res.record.id ? res.record : r))
     editRecordTarget.value = null
     returnToDetailRecord.value = false
     toast.success('Catatan barang keluar berhasil diperbarui dan stok disesuaikan.')
-    await loadData()
     if (shouldReturn) detailRecord.value = res.record
+    await loadData(true)
+    markSynced()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal memperbarui catatan barang keluar.')
   } finally {
@@ -460,12 +492,16 @@ function requestDeleteRecord(rec: StockOutRecord) {
 
 async function confirmDeleteRecord() {
   if (!deleteRecordTarget.value) return
+  const targetId = deleteRecordTarget.value.id
   deletingRecord.value = true
   try {
-    await api.stockOut.delete(deleteRecordTarget.value.id)
+    await api.stockOut.delete(targetId)
+    records.value = records.value.filter((r) => r.id !== targetId)
+    if (detailRecord.value?.id === targetId) detailRecord.value = null
     toast.success('Catatan barang keluar dihapus & stok barang dikembalikan.')
     deleteRecordTarget.value = null
-    await loadData()
+    await loadData(true)
+    markSynced()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal menghapus catatan barang keluar.')
   } finally {
@@ -1123,7 +1159,7 @@ onMounted(loadData)
                 </div>
                 <SearchableSelect
                   v-model="line.item_id"
-                  :options="itemSelectOptions"
+                  :options="getAvailableEditRecipeOptions(idx)"
                   size="sm"
                   placeholder="-- Pilih barang --"
                   search-placeholder="Cari kode, nama, atau ukuran..."
@@ -1151,9 +1187,14 @@ onMounted(loadData)
           </div>
 
           <div class="add-line-footer-wrap">
-            <button type="button" class="add-line-footer-btn" @click="addEditLine">
+            <button
+              type="button"
+              class="add-line-footer-btn"
+              :disabled="!canAddEditRecipeLine"
+              @click="addEditLine"
+            >
               <Plus :size="15" />
-              Tambah Baris
+              {{ canAddEditRecipeLine ? 'Tambah Baris' : 'Semua barang sudah dipilih' }}
             </button>
           </div>
         </div>

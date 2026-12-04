@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
+  AlertTriangle,
   Calendar,
+  CheckCircle2,
   Eye,
   FileDown,
   FileSpreadsheet,
@@ -19,6 +21,7 @@ import {
 } from 'lucide-vue-next'
 import type { AppSettings, Item, StockInRecord, StockOutRecord } from '@shared/types'
 import { api } from '@/lib/api'
+import { normalizeCodeKey, suggestNextCode } from '@/lib/codeSuggest'
 import { resolveMediaUrl } from '@/lib/media'
 import { formatDateTimeID, formatQtySummary, formatRupiah, todayISO } from '@/lib/format'
 import { downloadStockMovementReportPdf } from '@/lib/pdf'
@@ -188,6 +191,26 @@ const estimatedStockValue = computed(
   () => Math.max(0, Number(form.harga) || 0) * Math.max(0, Number(form.stok_awal) || 0),
 )
 
+const existingItemCodes = computed(() =>
+  items.value.filter((it) => it.id !== editingId.value).map((it) => it.kode),
+)
+
+const duplicateCodeItem = computed<Item | null>(() => {
+  const key = normalizeCodeKey(form.kode)
+  if (!key) return null
+  return (
+    items.value.find((it) => it.id !== editingId.value && normalizeCodeKey(it.kode) === key) || null
+  )
+})
+
+const recommendedItemCode = computed(() =>
+  suggestNextCode(existingItemCodes.value, duplicateCodeItem.value ? form.kode : form.kode, 'BRG-', 3),
+)
+
+function applyRecommendedItemCode() {
+  form.kode = recommendedItemCode.value
+}
+
 watch(
   () => form.nama,
   (newName) => {
@@ -241,7 +264,7 @@ async function loadData(silent = false) {
   }
 }
 
-useSyncOnActivate(() => loadData(true))
+const { markSynced } = useSyncOnActivate(() => loadData(true))
 
 function openCreate() {
   editingId.value = null
@@ -371,6 +394,16 @@ async function handleSave() {
     toast.error('Nama barang wajib diisi.')
     return
   }
+  if (!form.kode.trim()) {
+    toast.error('Kode barang wajib diisi.')
+    return
+  }
+  if (duplicateCodeItem.value) {
+    toast.error(
+      `Kode barang "${form.kode.trim()}" sudah dipakai oleh ${duplicateCodeItem.value.nama}. Gunakan rekomendasi "${recommendedItemCode.value}".`,
+    )
+    return
+  }
   if (!form.ukuran.trim()) {
     toast.error('Ukuran wajib dipilih.')
     return
@@ -405,27 +438,35 @@ async function handleSave() {
     }
 
     const cleanName = form.nama.trim()
+    const currentSettings = settings.value
+    modalOpen.value = false
+    markSynced()
+
     if (
-      settings.value &&
+      currentSettings &&
       cleanName &&
-      !(settings.value.item_name_options || []).some((n) => n.toLowerCase() === cleanName.toLowerCase())
+      !(currentSettings.item_name_options || []).some((n) => n.toLowerCase() === cleanName.toLowerCase())
     ) {
-      await api.settings
+      const nextNames = [...(currentSettings.item_name_options || []), cleanName]
+      settings.value = { ...currentSettings, item_name_options: nextNames }
+      void api.settings
         .update({
-          store_name: settings.value.store_name,
-          store_address: settings.value.store_address,
-          store_phone: settings.value.store_phone,
-          low_stock_threshold: settings.value.low_stock_threshold,
-          latitude: settings.value.latitude,
-          longitude: settings.value.longitude,
-          size_options: settings.value.size_options || [],
-          unit_options: settings.value.unit_options || [],
-          item_name_options: [...(settings.value.item_name_options || []), cleanName],
+          store_name: currentSettings.store_name,
+          store_address: currentSettings.store_address,
+          store_phone: currentSettings.store_phone,
+          low_stock_threshold: currentSettings.low_stock_threshold,
+          latitude: currentSettings.latitude,
+          longitude: currentSettings.longitude,
+          size_options: currentSettings.size_options || [],
+          unit_options: currentSettings.unit_options || [],
+          item_name_options: nextNames,
+        })
+        .then((sRes) => {
+          settings.value = sRes.settings
+          markSynced()
         })
         .catch(() => {})
     }
-    modalOpen.value = false
-    await loadData()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal menyimpan data barang.')
   } finally {
@@ -435,12 +476,15 @@ async function handleSave() {
 
 async function confirmDelete() {
   if (!deleteTarget.value) return
+  const target = deleteTarget.value
   deleting.value = true
   try {
-    await api.items.delete(deleteTarget.value.id)
-    toast.success(`Barang "${deleteTarget.value.nama}" berhasil dihapus.`)
+    await api.items.delete(target.id)
+    items.value = items.value.filter((x) => x.id !== target.id)
+    if (detailItem.value?.id === target.id) detailItem.value = null
+    toast.success(`Barang "${target.nama}" berhasil dihapus.`)
     deleteTarget.value = null
-    await loadData()
+    markSynced()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal menghapus barang.')
   } finally {
@@ -853,7 +897,36 @@ onMounted(loadData)
         <div class="form-grid" style="margin-bottom: 8px">
           <div class="form-group">
             <label class="form-label">Kode Barang <span class="req">*</span></label>
-            <input v-model="form.kode" type="text" class="input" placeholder="Mis. PLT-001" required />
+            <input
+              v-model="form.kode"
+              type="text"
+              class="input"
+              :class="{ 'input-code-conflict': Boolean(duplicateCodeItem) }"
+              :placeholder="`Mis. ${recommendedItemCode}`"
+              required
+            />
+            <div v-if="duplicateCodeItem" class="code-feedback-box danger">
+              <div class="code-feedback-head">
+                <AlertTriangle :size="14" style="flex-shrink: 0; margin-top: 1px" />
+                <span>
+                  Kode <strong>{{ form.kode.trim() }}</strong> sudah digunakan oleh
+                  <strong>{{ duplicateCodeItem.nama }} ({{ duplicateCodeItem.ukuran }})</strong>.
+                </span>
+              </div>
+              <div class="code-suggest-row">
+                <span>Rekomendasi kode tersedia:</span>
+                <button type="button" class="code-suggest-btn" @click="applyRecommendedItemCode">
+                  <CheckCircle2 :size="13" />
+                  Pakai {{ recommendedItemCode }}
+                </button>
+              </div>
+            </div>
+            <div v-else-if="!editingId || !form.kode.trim()" class="code-feedback-box suggest">
+              <span>Rekomendasi kode: <strong>{{ recommendedItemCode }}</strong></span>
+              <button type="button" class="code-suggest-btn" @click="applyRecommendedItemCode">
+                Pakai {{ recommendedItemCode }}
+              </button>
+            </div>
           </div>
           <div class="form-group">
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px">
@@ -984,7 +1057,12 @@ onMounted(loadData)
 
       <template #footer>
         <button type="button" class="btn btn-secondary" @click="closeItemModal">Batal</button>
-        <button type="submit" form="item-form" class="btn btn-primary" :disabled="saving || uploadingPhoto">
+        <button
+          type="submit"
+          form="item-form"
+          class="btn btn-primary"
+          :disabled="saving || uploadingPhoto || Boolean(duplicateCodeItem)"
+        >
           {{ saving ? 'Menyimpan...' : 'Simpan Barang' }}
         </button>
       </template>

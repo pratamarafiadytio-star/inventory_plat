@@ -19,6 +19,7 @@ import {
 } from 'lucide-vue-next'
 import type { Item, RecipeRecord, RecipeType } from '@shared/types'
 import { api } from '@/lib/api'
+import { normalizeCodeKey, suggestNextCode } from '@/lib/codeSuggest'
 import { formatDateID, formatDateTimeID, formatQtySummary, roleLabel, todayISO } from '@/lib/format'
 import { useAuth } from '@/composables/useAuth'
 import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
@@ -76,6 +77,62 @@ const itemSelectOptions = computed(() =>
     sublabel: `Satuan: ${it.satuan}`,
     badge: `Stok ${it.stok} ${it.satuan}`,
   })),
+)
+
+function getAvailableRecipeLineOptions(lines: RecipeLineDraft[], rowIdx: number) {
+  const takenIds = new Set<string>()
+  for (let i = 0; i < lines.length; i += 1) {
+    if (i === rowIdx) continue
+    const id = lines[i]?.item_id
+    if (id) takenIds.add(id)
+  }
+  return itemSelectOptions.value.filter((opt) => !takenIds.has(String(opt.value)))
+}
+
+function getNextUnusedItemId(lines: RecipeLineDraft[]): string {
+  const takenIds = new Set(lines.map((l) => l.item_id).filter(Boolean))
+  return items.value.find((it) => !takenIds.has(it.id))?.id || ''
+}
+
+const canAddCreateLine = computed(
+  () => items.value.length > 0 && createForm.lines.length < items.value.length,
+)
+
+const canAddEditLine = computed(
+  () => items.value.length > 0 && editForm.lines.length < items.value.length,
+)
+
+const createCodeConflict = computed<RecipeRecord | null>(() => {
+  const key = normalizeCodeKey(createForm.recipe_code)
+  if (!key) return null
+  return recipes.value.find((r) => normalizeCodeKey(r.recipe_code) === key) || null
+})
+
+const createRecommendedCode = computed(() =>
+  suggestNextCode(
+    recipes.value.map((r) => r.recipe_code),
+    createForm.recipe_code,
+    createForm.recipe_type === 'out' ? 'RSP-OUT-' : 'RSP-IN-',
+    3,
+  ),
+)
+
+const editCodeConflict = computed<RecipeRecord | null>(() => {
+  const key = normalizeCodeKey(editForm.recipe_code)
+  if (!key) return null
+  return (
+    recipes.value.find((r) => r.id !== editTarget.value?.id && normalizeCodeKey(r.recipe_code) === key) ||
+    null
+  )
+})
+
+const editRecommendedCode = computed(() =>
+  suggestNextCode(
+    recipes.value.filter((r) => r.id !== editTarget.value?.id).map((r) => r.recipe_code),
+    editForm.recipe_code,
+    editForm.recipe_type === 'out' ? 'RSP-OUT-' : 'RSP-IN-',
+    3,
+  ),
 )
 
 const createModalOpen = ref(false)
@@ -197,7 +254,7 @@ async function loadAll(silent = false) {
   }
 }
 
-useSyncOnActivate(() => loadAll(true))
+const { markSynced } = useSyncOnActivate(() => loadAll(true))
 
 function openCreateModal(dir: RecipeType = 'in') {
   createForm.recipe_type = dir
@@ -209,7 +266,9 @@ function openCreateModal(dir: RecipeType = 'in') {
 }
 
 function addCreateLine() {
-  createForm.lines.push({ item_id: items.value[0]?.id || '', qty: 1 })
+  if (!canAddCreateLine.value) return
+  const nextId = getNextUnusedItemId(createForm.lines)
+  createForm.lines.push({ item_id: nextId, qty: 1 })
 }
 
 function removeCreateLine(idx: number) {
@@ -218,6 +277,17 @@ function removeCreateLine(idx: number) {
 }
 
 async function submitCreateRecipe() {
+  if (createCodeConflict.value) {
+    toast.error(
+      `Kode resep "${createForm.recipe_code.trim()}" sudah dipakai. Gunakan rekomendasi "${createRecommendedCode.value}".`,
+    )
+    return
+  }
+  const selectedIds = createForm.lines.map((l) => l.item_id).filter(Boolean)
+  if (new Set(selectedIds).size !== selectedIds.length) {
+    toast.error('Barang yang sama tidak boleh diinput lebih dari satu baris dalam satu resep.')
+    return
+  }
   createSaving.value = true
   try {
     const res = await api.recipes.create({
@@ -227,9 +297,10 @@ async function submitCreateRecipe() {
       notes: createForm.notes,
       items: createForm.lines.map((l) => ({ item_id: l.item_id, qty: Number(l.qty) })),
     })
+    recipes.value = [res.recipe, ...recipes.value.filter((r) => r.id !== res.recipe.id)]
     createModalOpen.value = false
+    markSynced()
     toast.success(`Resep ${res.recipe.recipe_code} berhasil dibuat.`)
-    await loadAll()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal membuat resep.')
   } finally {
@@ -269,7 +340,9 @@ function closeEditModal() {
 }
 
 function addEditLine() {
-  editForm.lines.push({ item_id: items.value[0]?.id || '', qty: 1 })
+  if (!canAddEditLine.value) return
+  const nextId = getNextUnusedItemId(editForm.lines)
+  editForm.lines.push({ item_id: nextId, qty: 1 })
 }
 
 function removeEditLine(idx: number) {
@@ -279,6 +352,17 @@ function removeEditLine(idx: number) {
 
 async function submitEditRecipe() {
   if (!editTarget.value) return
+  if (isMaster.value && editCodeConflict.value) {
+    toast.error(
+      `Kode resep "${editForm.recipe_code.trim()}" sudah dipakai. Gunakan rekomendasi "${editRecommendedCode.value}".`,
+    )
+    return
+  }
+  const selectedIds = editForm.lines.map((l) => l.item_id).filter(Boolean)
+  if (new Set(selectedIds).size !== selectedIds.length) {
+    toast.error('Barang yang sama tidak boleh diinput lebih dari satu baris dalam satu resep.')
+    return
+  }
   editSaving.value = true
   try {
     const res = await api.recipes.update(editTarget.value.id, {
@@ -289,11 +373,12 @@ async function submitEditRecipe() {
       reason: editForm.reason,
       items: editForm.lines.map((l) => ({ item_id: l.item_id, qty: Number(l.qty) })),
     })
+    recipes.value = recipes.value.map((r) => (r.id === res.recipe.id ? res.recipe : r))
     editModalOpen.value = false
-    toast.success(`Resep ${res.recipe.recipe_code} berhasil diperbarui dan tercatat di riwayat perubahan.`)
-    await loadAll()
     activeRecipe.value = res.recipe
     detailModalOpen.value = true
+    markSynced()
+    toast.success(`Resep ${res.recipe.recipe_code} berhasil diperbarui dan tercatat di riwayat perubahan.`)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal menyimpan perubahan resep.')
   } finally {
@@ -330,7 +415,8 @@ async function handleProcessRecipe() {
       toast.success(`Resep ${activeRecipe.value.recipe_code} diproses dan mengurangi stok.`)
     }
     detailModalOpen.value = false
-    await loadAll()
+    await loadAll(true)
+    markSynced()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal memproses resep.')
   } finally {
@@ -340,17 +426,22 @@ async function handleProcessRecipe() {
 
 async function runConfirmAction() {
   if (!confirmAction.value) return
+  const target = confirmAction.value
   actionLoading.value = true
   try {
-    if (confirmAction.value.type === 'cancel') {
-      await api.recipes.cancel(confirmAction.value.recipe.id)
-      toast.success(`Resep ${confirmAction.value.recipe.recipe_code} dibatalkan.`)
+    if (target.type === 'cancel') {
+      const res = await api.recipes.cancel(target.recipe.id)
+      recipes.value = recipes.value.map((r) => (r.id === res.recipe.id ? res.recipe : r))
+      if (activeRecipe.value?.id === res.recipe.id) activeRecipe.value = res.recipe
+      toast.success(`Resep ${target.recipe.recipe_code} dibatalkan.`)
     } else {
-      await api.recipes.delete(confirmAction.value.recipe.id)
-      toast.success(`Resep ${confirmAction.value.recipe.recipe_code} dihapus.`)
+      await api.recipes.delete(target.recipe.id)
+      recipes.value = recipes.value.filter((r) => r.id !== target.recipe.id)
+      if (activeRecipe.value?.id === target.recipe.id) activeRecipe.value = null
+      toast.success(`Resep ${target.recipe.recipe_code} dihapus.`)
     }
     confirmAction.value = null
-    await loadAll()
+    markSynced()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : 'Gagal memproses aksi resep.')
   } finally {
@@ -598,8 +689,40 @@ onMounted(loadAll)
               v-model="createForm.recipe_code"
               type="text"
               class="input"
-              placeholder="Kosongkan untuk otomatis (RSP-IN / RSP-OUT)"
+              :class="{ 'input-code-conflict': Boolean(createCodeConflict) }"
+              :placeholder="`Kosongkan untuk otomatis (${createRecommendedCode})`"
             />
+            <div v-if="createCodeConflict" class="code-feedback-box danger">
+              <div class="code-feedback-head">
+                <AlertCircle :size="14" style="flex-shrink: 0; margin-top: 1px" />
+                <span>
+                  Kode resep <strong>{{ createForm.recipe_code.trim() }}</strong> sudah ada ({{
+                    createCodeConflict.recipe_type === 'in' ? 'Barang Masuk' : 'Barang Keluar'
+                  }}, {{ formatDateID(createCodeConflict.order_date) }}).
+                </span>
+              </div>
+              <div class="code-suggest-row">
+                <span>Rekomendasi kode tersedia:</span>
+                <button
+                  type="button"
+                  class="code-suggest-btn"
+                  @click="createForm.recipe_code = createRecommendedCode"
+                >
+                  <CheckCircle2 :size="13" />
+                  Pakai {{ createRecommendedCode }}
+                </button>
+              </div>
+            </div>
+            <div v-else class="code-feedback-box suggest">
+              <span>Rekomendasi kode: <strong>{{ createRecommendedCode }}</strong></span>
+              <button
+                type="button"
+                class="code-suggest-btn"
+                @click="createForm.recipe_code = createRecommendedCode"
+              >
+                Pakai {{ createRecommendedCode }}
+              </button>
+            </div>
           </div>
           <div class="form-group">
             <label class="form-label">Catatan Atasan</label>
@@ -632,7 +755,7 @@ onMounted(loadAll)
                 </div>
                 <SearchableSelect
                   v-model="line.item_id"
-                  :options="itemSelectOptions"
+                  :options="getAvailableRecipeLineOptions(createForm.lines, idx)"
                   size="sm"
                   placeholder="-- Pilih barang --"
                   search-placeholder="Cari kode, nama, atau ukuran..."
@@ -660,9 +783,14 @@ onMounted(loadAll)
           </div>
 
           <div class="add-line-footer-wrap">
-            <button type="button" class="add-line-footer-btn" @click="addCreateLine">
+            <button
+              type="button"
+              class="add-line-footer-btn"
+              :disabled="!canAddCreateLine"
+              @click="addCreateLine"
+            >
               <Plus :size="15" />
-              Tambah Baris
+              {{ canAddCreateLine ? 'Tambah Baris' : 'Semua barang sudah dipilih' }}
             </button>
           </div>
 
@@ -674,7 +802,12 @@ onMounted(loadAll)
       </form>
       <template #footer>
         <button type="button" class="btn btn-secondary" @click="createModalOpen = false">Batal</button>
-        <button type="submit" form="recipe-create-form" class="btn btn-primary" :disabled="createSaving">
+        <button
+          type="submit"
+          form="recipe-create-form"
+          class="btn btn-primary"
+          :disabled="createSaving || Boolean(createCodeConflict)"
+        >
           {{ createSaving ? 'Menyimpan...' : 'Simpan Kode Resep' }}
         </button>
       </template>
@@ -701,7 +834,32 @@ onMounted(loadAll)
         <div class="form-grid" style="margin-bottom: 14px">
           <div v-if="isMaster" class="form-group">
             <label class="form-label">Kode Resep <span class="req">*</span></label>
-            <input v-model="editForm.recipe_code" type="text" class="input" required />
+            <input
+              v-model="editForm.recipe_code"
+              type="text"
+              class="input"
+              :class="{ 'input-code-conflict': Boolean(editCodeConflict) }"
+              required
+            />
+            <div v-if="editCodeConflict" class="code-feedback-box danger">
+              <div class="code-feedback-head">
+                <AlertCircle :size="14" style="flex-shrink: 0; margin-top: 1px" />
+                <span>
+                  Kode resep <strong>{{ editForm.recipe_code.trim() }}</strong> sudah dipakai resep lain.
+                </span>
+              </div>
+              <div class="code-suggest-row">
+                <span>Rekomendasi kode tersedia:</span>
+                <button
+                  type="button"
+                  class="code-suggest-btn"
+                  @click="editForm.recipe_code = editRecommendedCode"
+                >
+                  <CheckCircle2 :size="13" />
+                  Pakai {{ editRecommendedCode }}
+                </button>
+              </div>
+            </div>
           </div>
           <div v-if="isMaster" class="form-group">
             <label class="form-label">Tipe Resep <span class="req">*</span></label>
@@ -750,7 +908,7 @@ onMounted(loadAll)
                 </div>
                 <SearchableSelect
                   v-model="line.item_id"
-                  :options="itemSelectOptions"
+                  :options="getAvailableRecipeLineOptions(editForm.lines, idx)"
                   size="sm"
                   placeholder="-- Pilih barang --"
                   search-placeholder="Cari kode, nama, atau ukuran..."
@@ -778,9 +936,14 @@ onMounted(loadAll)
           </div>
 
           <div class="add-line-footer-wrap">
-            <button type="button" class="add-line-footer-btn" @click="addEditLine">
+            <button
+              type="button"
+              class="add-line-footer-btn"
+              :disabled="!canAddEditLine"
+              @click="addEditLine"
+            >
               <Plus :size="15" />
-              Tambah Baris
+              {{ canAddEditLine ? 'Tambah Baris' : 'Semua barang sudah dipilih' }}
             </button>
           </div>
 
@@ -793,7 +956,12 @@ onMounted(loadAll)
 
       <template #footer>
         <button type="button" class="btn btn-secondary" @click="closeEditModal">Batal</button>
-        <button type="submit" form="recipe-edit-form" class="btn btn-amber" :disabled="editSaving">
+        <button
+          type="submit"
+          form="recipe-edit-form"
+          class="btn btn-amber"
+          :disabled="editSaving || (isMaster && Boolean(editCodeConflict))"
+        >
           <Pencil :size="15" />
           {{ editSaving ? 'Menyimpan Perubahan...' : 'Simpan Perubahan Resep' }}
         </button>
