@@ -75,7 +75,7 @@ export function formatQtySummary(lines: Array<{ qty: number; satuan?: string | n
     map.set(u, (map.get(u) ?? 0) + q)
   }
   if (map.size === 0) return '0'
-  return [...map.entries()].map(([u, total]) => `${total.toLocaleString('id-ID')} ${u}`).join(', ')
+  return [...map.entries()].map(([u, total]) => `${total} ${u}`).join(', ')
 }
 
 export function todayISO(): string {

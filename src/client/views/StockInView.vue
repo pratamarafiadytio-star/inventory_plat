@@ -2,6 +2,8 @@
 import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  ArrowDown,
+  ArrowUp,
   Ban,
   CheckCircle2,
   ClipboardList,
@@ -34,7 +36,7 @@ import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
 
 interface StockInLineDraft {
   item_id: string
-  jumlah: number
+  jumlah: number | ''
 }
 
 const route = useRoute()
@@ -48,6 +50,10 @@ const settings = ref<AppSettings | null>(null)
 const loading = ref(true)
 const search = ref('')
 const activeTab = ref<'manual' | 'atasan'>('manual')
+const dateSortDir = ref<'desc' | 'asc'>('desc')
+function toggleDateSort() {
+  dateSortDir.value = dateSortDir.value === 'desc' ? 'asc' : 'desc'
+}
 
 const modalOpen = ref(false)
 const entryMode = ref<'manual' | 'recipe'>('manual')
@@ -56,7 +62,7 @@ const saving = ref(false)
 const manualForm = reactive({
   tanggal: todayISO(),
   catatan: '',
-  lines: [{ item_id: '', jumlah: 1 }] as StockInLineDraft[],
+  lines: [{ item_id: '', jumlah: '' }] as StockInLineDraft[],
 })
 
 const recipeForm = reactive({
@@ -100,7 +106,7 @@ const selectedRecipe = computed(() => pendingRecipes.value.find((r) => r.id === 
 const itemSelectOptions = computed(() =>
   items.value.map((it) => ({
     value: it.id,
-    label: `${it.kode} — ${it.nama} (${it.ukuran})`,
+    label: `${it.nama} (${it.ukuran})${it.code_jr_care ? ' • JR: ' + it.code_jr_care : ''} — ${it.kode}`,
     sublabel: `Satuan: ${it.satuan}`,
     badge: `Stok ${it.stok} ${it.satuan}`,
   })),
@@ -153,24 +159,37 @@ function matchesSearch(r: StockInRecord, q: string): boolean {
 
 const filteredManualRecords = computed(() => {
   const q = search.value.trim().toLowerCase()
-  return manualRecords.value.filter((r) => matchesSearch(r, q))
+  const list = manualRecords.value.filter((r) => matchesSearch(r, q))
+  return [...list].sort((a, b) => {
+    const cmp = (a.tanggal || '').localeCompare(b.tanggal || '') || (a.created_at || '').localeCompare(b.created_at || '')
+    return dateSortDir.value === 'asc' ? cmp : -cmp
+  })
 })
 
 const filteredAtasanRecords = computed(() => {
   const q = search.value.trim().toLowerCase()
-  return atasanRecords.value.filter((r) => matchesSearch(r, q))
+  const list = atasanRecords.value.filter((r) => matchesSearch(r, q))
+  return [...list].sort((a, b) => {
+    const cmp = (a.tanggal || '').localeCompare(b.tanggal || '') || (a.created_at || '').localeCompare(b.created_at || '')
+    return dateSortDir.value === 'asc' ? cmp : -cmp
+  })
 })
 
 const filteredPendingRecipes = computed(() => {
   const q = search.value.trim().toLowerCase()
-  if (!q) return pendingRecipes.value
-  return pendingRecipes.value.filter(
-    (r) =>
-      r.recipe_code.toLowerCase().includes(q) ||
-      (r.notes || '').toLowerCase().includes(q) ||
-      (r.created_by_name || '').toLowerCase().includes(q) ||
-      r.items.some((it) => it.nama_barang.toLowerCase().includes(q) || it.kode_barang.toLowerCase().includes(q)),
-  )
+  const list = !q
+    ? pendingRecipes.value
+    : pendingRecipes.value.filter(
+        (r) =>
+          r.recipe_code.toLowerCase().includes(q) ||
+          (r.notes || '').toLowerCase().includes(q) ||
+          (r.created_by_name || '').toLowerCase().includes(q) ||
+          r.items.some((it) => it.nama_barang.toLowerCase().includes(q) || it.kode_barang.toLowerCase().includes(q)),
+      )
+  return [...list].sort((a, b) => {
+    const cmp = (a.order_date || '').localeCompare(b.order_date || '') || (a.created_at || '').localeCompare(b.created_at || '')
+    return dateSortDir.value === 'asc' ? cmp : -cmp
+  })
 })
 
 const currentTabRecords = computed(() =>
@@ -192,7 +211,7 @@ const paginatedAtasanRecords = computed(() => {
   return filteredAtasanRecords.value.slice(start, start + atasanPageSize.value)
 })
 
-watch(search, () => {
+watch([search, dateSortDir], () => {
   manualPage.value = 1
   atasanPage.value = 1
 })
@@ -248,14 +267,14 @@ function openModal(mode: 'manual' | 'recipe' = 'manual', recipeId = '') {
   entryMode.value = mode
   manualForm.tanggal = todayISO()
   manualForm.catatan = ''
-  manualForm.lines = [{ item_id: items.value[0]?.id || '', jumlah: 1 }]
+  manualForm.lines = [{ item_id: items.value[0]?.id || '', jumlah: '' }]
   recipeForm.catatan = ''
   recipeForm.recipe_id = recipeId || pendingRecipes.value[0]?.id || ''
   modalOpen.value = true
 }
 
 function addManualLine() {
-  manualForm.lines.push({ item_id: items.value[0]?.id || '', jumlah: 1 })
+  manualForm.lines.push({ item_id: items.value[0]?.id || '', jumlah: '' })
 }
 
 function removeManualLine(idx: number) {
@@ -267,6 +286,13 @@ async function handleSubmit() {
   if (entryMode.value === 'recipe' && !recipeForm.recipe_id) {
     toast.error('Pilih Kode Resep Atasan terlebih dahulu.')
     return
+  }
+  if (entryMode.value === 'manual') {
+    const invalidLine = manualForm.lines.find((l) => !l.item_id || !Number(l.jumlah) || Number(l.jumlah) < 1)
+    if (invalidLine) {
+      toast.error('Isi barang dan jumlah masuk minimal 1 pada setiap baris.')
+      return
+    }
   }
   saving.value = true
   try {
@@ -528,8 +554,19 @@ onMounted(loadData)
           <thead>
             <tr>
               <th class="text-center">Kode</th>
-              <th class="text-center">Tanggal</th>
+              <th
+                class="text-center sortable-th"
+                :title="dateSortDir === 'asc' ? 'Urutkan tanggal terbaru' : 'Urutkan tanggal terlama (ASC)'"
+                @click="toggleDateSort"
+              >
+                <span class="sortable-th-inner">
+                  Tanggal
+                  <ArrowUp v-if="dateSortDir === 'asc'" :size="13" />
+                  <ArrowDown v-else :size="13" />
+                </span>
+              </th>
               <th class="text-left" style="min-width: 210px">Barang &amp; Ukuran</th>
+              <th class="text-center">No. JR Care</th>
               <th class="text-center">Jumlah Masuk</th>
               <th class="text-center">Catatan</th>
               <th class="text-center">PIC &amp; Jam</th>
@@ -561,6 +598,16 @@ onMounted(loadData)
                     <div class="text-xs text-muted">{{ rec.kode_barang }}</div>
                   </div>
                 </div>
+              </td>
+              <td class="text-center col-nowrap">
+                <code
+                  v-if="itemMap.get(rec.item_id)?.code_jr_care"
+                  class="code-chip"
+                  style="background: #eef6ff; color: #1d4ed8"
+                >
+                  {{ itemMap.get(rec.item_id)?.code_jr_care }}
+                </code>
+                <span v-else class="text-xs text-muted">-</span>
               </td>
               <td class="text-center num col-nowrap">
                 <span class="badge badge-success">+{{ rec.jumlah }} {{ rec.satuan }}</span>
@@ -631,7 +678,17 @@ onMounted(loadData)
             <thead>
               <tr>
                 <th class="text-center">Kode Resep</th>
-                <th class="text-center">Tanggal Pesan</th>
+                <th
+                  class="text-center sortable-th"
+                  :title="dateSortDir === 'asc' ? 'Urutkan tanggal terbaru' : 'Urutkan tanggal terlama (ASC)'"
+                  @click="toggleDateSort"
+                >
+                  <span class="sortable-th-inner">
+                    Tanggal Pesan
+                    <ArrowUp v-if="dateSortDir === 'asc'" :size="13" />
+                    <ArrowDown v-else :size="13" />
+                  </span>
+                </th>
                 <th class="text-left">Rincian Barang</th>
                 <th class="text-center">Diajukan Oleh</th>
                 <th class="text-center">Aksi Admin</th>
@@ -713,7 +770,17 @@ onMounted(loadData)
             <thead>
               <tr>
                 <th class="text-center">Kode Resep</th>
-                <th class="text-center">Tanggal ACC</th>
+                <th
+                  class="text-center sortable-th"
+                  :title="dateSortDir === 'asc' ? 'Urutkan tanggal terbaru' : 'Urutkan tanggal terlama (ASC)'"
+                  @click="toggleDateSort"
+                >
+                  <span class="sortable-th-inner">
+                    Tanggal ACC
+                    <ArrowUp v-if="dateSortDir === 'asc'" :size="13" />
+                    <ArrowDown v-else :size="13" />
+                  </span>
+                </th>
                 <th class="text-left" style="min-width: 210px">Barang &amp; Ukuran</th>
                 <th class="text-center">Jumlah Masuk</th>
                 <th class="text-center">Catatan</th>
@@ -867,7 +934,15 @@ onMounted(loadData)
               <div class="form-group">
                 <label v-if="idx === 0" class="form-label">Jumlah Masuk *</label>
                 <div class="input-addon-group">
-                  <FormattedNumberInput v-model="line.jumlah" :min="1" class="input input-sm num" required />
+                  <FormattedNumberInput
+                    v-model="line.jumlah"
+                    :min="1"
+                    allow-empty
+                    plain
+                    placeholder="0"
+                    class="input input-sm num"
+                    required
+                  />
                   <span class="input-addon-suffix">
                     {{ itemMap.get(line.item_id)?.satuan || settings?.unit_options?.[0] || 'pcs' }}
                   </span>
@@ -1073,7 +1148,7 @@ onMounted(loadData)
             <div class="form-group">
               <label v-if="idx === 0" class="form-label">Jumlah *</label>
               <div class="input-addon-group">
-                <FormattedNumberInput v-model="line.qty" :min="1" class="input input-sm num" required />
+                <FormattedNumberInput v-model="line.qty" :min="1" plain class="input input-sm num" required />
                 <span class="input-addon-suffix">{{ itemMap.get(line.item_id)?.satuan || 'pcs' }}</span>
               </div>
             </div>
@@ -1231,7 +1306,7 @@ onMounted(loadData)
         <div class="form-group">
           <label class="form-label">Jumlah Masuk <span class="req">*</span></label>
           <div class="input-addon-group">
-            <FormattedNumberInput v-model="editRecordForm.jumlah" :min="1" class="input num" required />
+            <FormattedNumberInput v-model="editRecordForm.jumlah" :min="1" plain class="input num" required />
             <span class="input-addon-suffix">{{ editRecordTarget.satuan }}</span>
           </div>
         </div>

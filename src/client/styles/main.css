@@ -2959,7 +2959,7 @@ code {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  z-index: 200;
+  z-index: 3000;
   max-width: 380px;
 }
 
@@ -6415,4 +6415,40 @@ code,
   .sync-status-label {
     display: none;
   }
+}
+
+.sortable-th {
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.sortable-th:hover {
+  background-color: #ebf6f0 !important;
+  color: var(--brand-deep) !important;
+}
+
+.sortable-th-inner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  vertical-align: middle;
+}
+
+.table-scroll-card,
+.card {
+  contain: style;
+}
+
+.nav-link,
+.tab-btn,
+.btn {
+  transition-duration: 0.12s;
+}
+
+.page-scroll {
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
 }

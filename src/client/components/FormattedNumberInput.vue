@@ -10,12 +10,14 @@ const props = withDefaults(
     required?: boolean
     disabled?: boolean
     allowEmpty?: boolean
+    plain?: boolean
   }>(),
   {
     placeholder: '',
     required: false,
     disabled: false,
     allowEmpty: false,
+    plain: false,
   },
 )
 
@@ -32,6 +34,7 @@ function formatNumberDots(val: number | '' | null | undefined): string {
   if (val === '' || val === null || val === undefined) return ''
   const num = Math.floor(Number(val))
   if (!Number.isFinite(num)) return ''
+  if (props.plain) return String(num)
   if (num < 0) return `-${Math.abs(num).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')}`
   return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')
 }
@@ -80,8 +83,11 @@ function applyFormattedInput(raw: string, caretPos: number) {
   }
 
   userCleared.value = false
-  const formatted = formatDigitsString(digits)
-  const numericVal = Number(digits.replace(/^0+(?=\d)/, ''))
+  let numericVal = Number(digits.replace(/^0+(?=\d)/, ''))
+  if (props.max !== undefined && Number.isFinite(props.max) && numericVal > props.max) {
+    numericVal = Math.floor(props.max)
+  }
+  const formatted = formatNumberDots(numericVal)
   displayValue.value = formatted
   emit('update:modelValue', numericVal as T)
 

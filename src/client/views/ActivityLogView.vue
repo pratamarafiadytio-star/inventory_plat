@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { History, RefreshCw, Search, ShieldCheck, UserCog } from 'lucide-vue-next'
+import { ArrowDown, ArrowUp, History, RefreshCw, Search, ShieldCheck, UserCog } from 'lucide-vue-next'
 import type { ActivityLogRecord } from '@shared/types'
 import { api, invalidateApiCache } from '@/lib/api'
 import { formatDateTimeID, roleLabel } from '@/lib/format'
@@ -16,6 +16,10 @@ const loading = ref(true)
 const search = ref('')
 const moduleFilter = ref('all')
 const roleFilter = ref<'all' | 'master' | 'administrator'>('all')
+const dateSortDir = ref<'desc' | 'asc'>('desc')
+function toggleDateSort() {
+  dateSortDir.value = dateSortDir.value === 'desc' ? 'asc' : 'desc'
+}
 
 const modules = computed(() => {
   const set = new Set<string>()
@@ -36,7 +40,7 @@ const roleFilterOptions = [
 
 const filteredLogs = computed(() => {
   const q = search.value.trim().toLowerCase()
-  return logs.value.filter((l) => {
+  const list = logs.value.filter((l) => {
     if (moduleFilter.value !== 'all' && l.module !== moduleFilter.value) return false
     if (roleFilter.value !== 'all' && l.actor_role !== roleFilter.value) return false
     if (!q) return true
@@ -48,6 +52,10 @@ const filteredLogs = computed(() => {
       l.module.toLowerCase().includes(q)
     )
   })
+  return [...list].sort((a, b) => {
+    const cmp = (a.created_at || '').localeCompare(b.created_at || '')
+    return dateSortDir.value === 'asc' ? cmp : -cmp
+  })
 })
 
 const currentPage = ref(1)
@@ -56,7 +64,7 @@ const paginatedLogs = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
   return filteredLogs.value.slice(start, start + pageSize.value)
 })
-watch([search, moduleFilter, roleFilter], () => {
+watch([search, moduleFilter, roleFilter, dateSortDir], () => {
   currentPage.value = 1
 })
 
@@ -144,7 +152,17 @@ onMounted(loadLogs)
         <table v-if="!loading && filteredLogs.length > 0" class="table">
           <thead>
             <tr>
-              <th class="text-center">Waktu (Tanggal &amp; Jam)</th>
+              <th
+                class="text-center sortable-th"
+                :title="dateSortDir === 'asc' ? 'Urutkan waktu terbaru' : 'Urutkan waktu terlama (ASC)'"
+                @click="toggleDateSort"
+              >
+                <span class="sortable-th-inner">
+                  Waktu (Tanggal &amp; Jam)
+                  <ArrowUp v-if="dateSortDir === 'asc'" :size="13" />
+                  <ArrowDown v-else :size="13" />
+                </span>
+              </th>
               <th class="text-center">PIC (Akun)</th>
               <th class="text-center">Modul</th>
               <th class="text-center">Referensi</th>

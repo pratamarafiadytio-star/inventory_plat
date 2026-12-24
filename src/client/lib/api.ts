@@ -2,7 +2,13 @@ import { reactive, ref } from 'vue'
 import type {
   ActivityLogRecord,
   AppSettings,
+  CustomerLedgerSummary,
+  CustomerPaymentRecord,
+  CustomerRecord,
   DashboardSummary,
+  DeliveryNoteRecord,
+  DeliveryNoteStatus,
+  GoodsReturnRecord,
   Item,
   POPaymentRecord,
   PurchaseOrderDetail,
@@ -10,10 +16,13 @@ import type {
   RealtimeConfig,
   RecipeRecord,
   RecipeType,
+  SalesInvoiceRecord,
   SizeCategoryGroup,
   StockInRecord,
+  StockMovementRecord,
   StockOpnameRecord,
   StockOutRecord,
+  StockOutTransactionType,
   SyncModule,
   SyncVersionsMap,
   UserProfile,
@@ -32,9 +41,14 @@ export class ApiError extends Error {
 export const ALL_SYNC_MODULES: SyncModule[] = [
   'dashboard',
   'items',
+  'customers',
   'stock-in',
   'stock-out',
   'pos',
+  'delivery-notes',
+  'sales-invoices',
+  'customer-payments',
+  'returns',
   'recipes',
   'stock-opnames',
   'activities',
@@ -62,9 +76,14 @@ export const apiMutationVersion = ref(0)
 export const moduleSyncVersions = reactive<Record<SyncModule, number>>({
   dashboard: 0,
   items: 0,
+  customers: 0,
   'stock-in': 0,
   'stock-out': 0,
   pos: 0,
+  'delivery-notes': 0,
+  'sales-invoices': 0,
+  'customer-payments': 0,
+  returns: 0,
   recipes: 0,
   'stock-opnames': 0,
   activities: 0,
@@ -74,10 +93,15 @@ export const moduleSyncVersions = reactive<Record<SyncModule, number>>({
 
 function urlToSyncModule(url: string): SyncModule {
   if (url.startsWith('/api/dashboard')) return 'dashboard'
+  if (url.startsWith('/api/returns')) return 'returns'
   if (url.startsWith('/api/items')) return 'items'
+  if (url.startsWith('/api/customers')) return 'customers'
   if (url.startsWith('/api/stock-in')) return 'stock-in'
   if (url.startsWith('/api/stock-out')) return 'stock-out'
   if (url.startsWith('/api/pos')) return 'pos'
+  if (url.startsWith('/api/delivery-notes')) return 'delivery-notes'
+  if (url.startsWith('/api/sales-invoices')) return 'sales-invoices'
+  if (url.startsWith('/api/customer-payments')) return 'customer-payments'
   if (url.startsWith('/api/recipes')) return 'recipes'
   if (url.startsWith('/api/stock-opnames')) return 'stock-opnames'
   if (url.startsWith('/api/activities')) return 'activities'
@@ -233,6 +257,58 @@ export function invalidateApiCache(prefixes?: string[]) {
 export function hasCachedResponse(url: string): boolean {
   const hit = responseCache.get(url)
   return Boolean(hit && !hit.stale)
+}
+
+export function prefetchRouteData(path: string) {
+  const warm = (fn: () => Promise<unknown>, url: string) => {
+    if (hasCachedResponse(url) || inflightGet.has(url)) return
+    void fn().catch(() => {})
+  }
+  switch (path) {
+    case '/':
+      warm(() => api.dashboard.get(), '/api/dashboard')
+      break
+    case '/pencarian-cepat':
+    case '/barang':
+      warm(() => api.items.list(), '/api/items')
+      break
+    case '/pesanan':
+      warm(() => api.pos.list(), '/api/pos')
+      break
+    case '/delivery-note':
+      warm(() => api.deliveryNotes.list(), '/api/delivery-notes')
+      break
+    case '/faktur-penjualan':
+      warm(() => api.salesInvoices.list(), '/api/sales-invoices')
+      break
+    case '/retur-barang':
+      warm(() => api.returns.list(), '/api/returns')
+      break
+    case '/pembayaran':
+      warm(() => api.customerPayments.list(), '/api/customer-payments')
+      break
+    case '/barang-masuk':
+      warm(() => api.stockIn.list(), '/api/stock-in')
+      break
+    case '/barang-keluar':
+      warm(() => api.stockOut.list(), '/api/stock-out')
+      break
+    case '/resep-atasan':
+      warm(() => api.recipes.list(), '/api/recipes')
+      break
+    case '/stock-opname':
+      warm(() => api.stockOpnames.list(), '/api/stock-opnames')
+      break
+    case '/riwayat-aktivitas':
+      warm(() => api.activities.list(250), '/api/activities?limit=250')
+      break
+    case '/pengaturan':
+      warm(() => api.settings.get(), '/api/settings')
+      warm(() => api.customers.list(), '/api/customers')
+      break
+    default:
+      break
+  }
 }
 
 async function rawFetch<T>(
@@ -432,7 +508,14 @@ export const api = {
   },
 
   dashboard: {
-    get: () => cachedGet<DashboardSummary>('/api/dashboard', 'dashboard'),
+    get: (params?: { date_from?: string; date_to?: string; customer_id?: string }) => {
+      const qs = new URLSearchParams()
+      if (params?.date_from) qs.set('date_from', params.date_from)
+      if (params?.date_to) qs.set('date_to', params.date_to)
+      if (params?.customer_id) qs.set('customer_id', params.customer_id)
+      const q = qs.toString()
+      return cachedGet<DashboardSummary>(q ? `/api/dashboard?${q}` : '/api/dashboard', 'dashboard')
+    },
   },
 
   items: {
@@ -442,7 +525,9 @@ export const api = {
       }),
     create: (payload: {
       kode: string
+      code_jr_care?: string
       nama: string
+      spesifikasi?: string
       ukuran: string
       satuan: string
       harga: number
@@ -458,16 +543,25 @@ export const api = {
       id: string,
       payload: {
         kode?: string
+        code_jr_care?: string
         nama?: string
+        spesifikasi?: string
         ukuran?: string
         satuan?: string
         harga?: number
         foto?: string
+        is_active?: boolean
       },
     ) =>
       mutate<{ item: Item }>(
         `/api/items/${id}`,
         { method: 'PUT', body: JSON.stringify(payload) },
+        ['items', 'dashboard', 'activities'],
+      ),
+    toggleStatus: (id: string, is_active: boolean) =>
+      mutate<{ item: Item }>(
+        `/api/items/${id}/status`,
+        { method: 'PATCH', body: JSON.stringify({ is_active }) },
         ['items', 'dashboard', 'activities'],
       ),
     quickUpdate: (id: string, payload: { harga: number; foto: string }) =>
@@ -480,12 +574,54 @@ export const api = {
       mutate<{ ok: boolean }>(`/api/items/${id}`, { method: 'DELETE' }, ['items', 'dashboard', 'activities']),
   },
 
+  customers: {
+    list: () => cachedGet<{ customers: CustomerRecord[] }>('/api/customers', 'customers'),
+    create: (payload: {
+      name: string
+      address?: string
+      phone?: string
+      email?: string
+      nib?: string
+      npwp?: string
+      notes?: string
+    }) =>
+      mutate<{ customer: CustomerRecord }>(
+        '/api/customers',
+        { method: 'POST', body: JSON.stringify(payload) },
+        ['customers', 'dashboard', 'activities'],
+      ),
+    update: (
+      id: string,
+      payload: {
+        name?: string
+        address?: string
+        phone?: string
+        email?: string
+        nib?: string
+        npwp?: string
+        notes?: string
+        is_active?: boolean
+      },
+    ) =>
+      mutate<{ customer: CustomerRecord }>(
+        `/api/customers/${id}`,
+        { method: 'PUT', body: JSON.stringify(payload) },
+        ['customers', 'dashboard', 'activities'],
+      ),
+    delete: (id: string) =>
+      mutate<{ ok: boolean }>(`/api/customers/${id}`, { method: 'DELETE' }, ['customers', 'dashboard', 'activities']),
+  },
+
   recipes: {
     list: (type?: RecipeType) =>
       cachedGet<{ recipes: RecipeRecord[] }>(
         type ? `/api/recipes?type=${encodeURIComponent(type)}` : '/api/recipes',
         'recipes',
       ),
+    nextOutCode: async () => {
+      const { data } = await rawFetch<{ next_code: string }>('/api/recipes/next-out-code')
+      return data
+    },
     create: (payload: {
       recipe_type: RecipeType
       recipe_code?: string
@@ -538,20 +674,20 @@ export const api = {
         '/api/stock-in',
         { method: 'POST', body: JSON.stringify(payload) },
         payload.source === 'recipe'
-          ? ['stock-in', 'items', 'recipes', 'dashboard', 'activities']
-          : ['stock-in', 'items', 'dashboard', 'activities'],
+          ? ['stock-in', 'items', 'pos', 'recipes', 'dashboard', 'activities']
+          : ['stock-in', 'items', 'pos', 'dashboard', 'activities'],
       ),
     update: (id: string, payload: { tanggal?: string; jumlah?: number; catatan?: string }) =>
       mutate<{ record: StockInRecord }>(
         `/api/stock-in/${id}`,
         { method: 'PUT', body: JSON.stringify(payload) },
-        ['stock-in', 'items', 'dashboard', 'activities'],
+        ['stock-in', 'items', 'pos', 'dashboard', 'activities'],
       ),
     delete: (id: string) =>
       mutate<{ ok: boolean }>(
         `/api/stock-in/${id}`,
         { method: 'DELETE' },
-        ['stock-in', 'items', 'recipes', 'dashboard', 'activities'],
+        ['stock-in', 'items', 'pos', 'recipes', 'dashboard', 'activities'],
       ),
   },
 
@@ -561,15 +697,27 @@ export const api = {
       tanggal: string
       source: 'manual' | 'recipe'
       recipe_id?: string
+      transaction_type?: StockOutTransactionType
+      customer_id?: string | null
+      customer_name?: string
+      patient_name?: string
+      delivery_date?: string | null
+      stock_deducted?: boolean
       catatan?: string
-      items?: Array<{ item_id: string; jumlah: number }>
+      items?: Array<{ item_id: string; jumlah: number; unit_price?: number }>
     }) =>
       mutate<{ records: StockOutRecord[]; batch_code: string }>(
         '/api/stock-out',
         { method: 'POST', body: JSON.stringify(payload) },
         payload.source === 'recipe'
           ? ['stock-out', 'items', 'recipes', 'dashboard', 'activities']
-          : ['stock-out', 'items', 'dashboard', 'activities'],
+          : ['stock-out', 'items', 'delivery-notes', 'dashboard', 'activities'],
+      ),
+    confirmDeduct: (id: string) =>
+      mutate<{ record: StockOutRecord }>(
+        `/api/stock-out/${id}/confirm-deduct`,
+        { method: 'POST', body: JSON.stringify({}) },
+        ['stock-out', 'items', 'dashboard', 'activities'],
       ),
     update: (id: string, payload: { tanggal?: string; jumlah?: number; catatan?: string }) =>
       mutate<{ record: StockOutRecord }>(
@@ -589,12 +737,15 @@ export const api = {
     list: () => cachedGet<{ pos: PurchaseOrderSummary[] }>('/api/pos', 'pos'),
     get: (id: string) => cachedGet<{ po: PurchaseOrderDetail }>(`/api/pos/${id}`, 'pos'),
     create: (payload: {
+      customer_id?: string | null
       customer_name: string
+      patient_name?: string
       order_date: string
+      delivery_date?: string | null
       notes?: string
       delivery_address?: string
-      delivery_lat?: number | null
-      delivery_lng?: number | null
+      pph_percent?: number
+      stock_deducted?: boolean
       items: Array<{ item_id: string; qty: number; unit_price?: number }>
       initial_payment_amount?: number
       initial_payment_date?: string
@@ -608,9 +759,13 @@ export const api = {
     update: (
       poId: string,
       payload: {
+        customer_id?: string | null
         customer_name?: string
+        patient_name?: string
         order_date?: string
+        delivery_date?: string | null
         notes?: string
+        pph_percent?: number
         items?: Array<{ id: string; qty: number; unit_price: number }>
       },
     ) =>
@@ -618,6 +773,18 @@ export const api = {
         `/api/pos/${poId}`,
         { method: 'PUT', body: JSON.stringify(payload) },
         ['pos', 'items', 'stock-out', 'dashboard', 'activities'],
+      ),
+    confirmDispatch: (poId: string) =>
+      mutate<{ po: PurchaseOrderDetail }>(
+        `/api/pos/${poId}/confirm-dispatch`,
+        { method: 'POST', body: JSON.stringify({}) },
+        ['pos', 'items', 'stock-out', 'dashboard', 'activities'],
+      ),
+    cancel: (poId: string) =>
+      mutate<{ po: PurchaseOrderDetail }>(
+        `/api/pos/${poId}/cancel`,
+        { method: 'POST', body: JSON.stringify({}) },
+        ['pos', 'items', 'dashboard', 'activities'],
       ),
     delete: (poId: string) =>
       mutate<{ ok: boolean }>(
@@ -650,7 +817,7 @@ export const api = {
       mutate<{ po: PurchaseOrderDetail; payment: POPaymentRecord }>(
         `/api/pos/${poId}/payments`,
         { method: 'POST', body: JSON.stringify(payload) },
-        ['pos', 'dashboard', 'activities'],
+        ['pos', 'customer-payments', 'dashboard', 'activities'],
       ),
     updatePayment: (
       poId: string,
@@ -664,8 +831,137 @@ export const api = {
       mutate<{ po: PurchaseOrderDetail; payment: POPaymentRecord }>(
         `/api/pos/${poId}/payments/${paymentId}`,
         { method: 'PUT', body: JSON.stringify(payload) },
-        ['pos', 'dashboard', 'activities'],
+        ['pos', 'customer-payments', 'dashboard', 'activities'],
       ),
+  },
+
+  deliveryNotes: {
+    list: () => cachedGet<{ delivery_notes: DeliveryNoteRecord[] }>('/api/delivery-notes', 'delivery-notes'),
+    create: (payload: {
+      source_type: 'po' | 'stock_out'
+      po_id?: string
+      stock_out_batch_code?: string
+      delivery_date: string
+      ppn_percent?: number
+      received_by?: string
+      prepared_by?: string
+      approved_by?: string
+      notes?: string
+      deduct_stock?: boolean
+      items?: Array<{ po_item_id?: string; stock_out_id?: string; qty: number }>
+    }) =>
+      mutate<{ delivery_note: DeliveryNoteRecord }>(
+        '/api/delivery-notes',
+        { method: 'POST', body: JSON.stringify(payload) },
+        ['delivery-notes', 'pos', 'items', 'stock-out', 'sales-invoices', 'customer-payments', 'dashboard', 'activities'],
+      ),
+    update: (
+      id: string,
+      payload: {
+        delivery_date?: string
+        received_by?: string
+        prepared_by?: string
+        approved_by?: string
+        notes?: string
+        status?: DeliveryNoteStatus
+      },
+    ) =>
+      mutate<{ delivery_note: DeliveryNoteRecord }>(
+        `/api/delivery-notes/${id}`,
+        { method: 'PUT', body: JSON.stringify(payload) },
+        ['delivery-notes', 'pos', 'sales-invoices', 'customer-payments', 'dashboard', 'activities'],
+      ),
+  },
+
+  salesInvoices: {
+    list: () => cachedGet<{ invoices: SalesInvoiceRecord[] }>('/api/sales-invoices', 'sales-invoices'),
+    create: (payload: {
+      delivery_note_id: string
+      invoice_date?: string
+      ppn_percent?: number
+      pph_percent?: number
+      notes?: string
+      items?: Array<{ delivery_note_item_id: string; qty: number }>
+    }) =>
+      mutate<{ invoice: SalesInvoiceRecord }>(
+        '/api/sales-invoices',
+        { method: 'POST', body: JSON.stringify(payload) },
+        ['sales-invoices', 'delivery-notes', 'customer-payments', 'pos', 'dashboard', 'activities'],
+      ),
+    cancel: (id: string) =>
+      mutate<{ invoice: SalesInvoiceRecord }>(
+        `/api/sales-invoices/${id}/cancel`,
+        { method: 'POST', body: JSON.stringify({}) },
+        ['sales-invoices', 'delivery-notes', 'customer-payments', 'pos', 'dashboard', 'activities'],
+      ),
+  },
+
+  customerPayments: {
+    list: () =>
+      cachedGet<{ payments: CustomerPaymentRecord[]; ledgers: CustomerLedgerSummary[] }>(
+        '/api/customer-payments',
+        'customer-payments',
+      ),
+    create: (payload: {
+      customer_id?: string | null
+      customer_name?: string
+      payment_date: string
+      amount: number
+      payment_method?: string
+      proof_url?: string
+      proof_name?: string
+      notes?: string
+      allocations?: Array<{
+        doc_type: 'sales_invoice' | 'delivery_note'
+        doc_id: string
+        amount: number
+      }>
+    }) =>
+      mutate<{ payment: CustomerPaymentRecord }>(
+        '/api/customer-payments',
+        { method: 'POST', body: JSON.stringify(payload) },
+        ['customer-payments', 'sales-invoices', 'delivery-notes', 'pos', 'dashboard', 'activities'],
+      ),
+    cancel: (id: string) =>
+      mutate<{ payment: CustomerPaymentRecord }>(
+        `/api/customer-payments/${id}/cancel`,
+        { method: 'POST', body: JSON.stringify({}) },
+        ['customer-payments', 'sales-invoices', 'delivery-notes', 'pos', 'dashboard', 'activities'],
+      ),
+  },
+
+  returns: {
+    list: () => cachedGet<{ returns: GoodsReturnRecord[] }>('/api/returns', 'returns'),
+    create: (payload: {
+      delivery_note_id: string
+      invoice_id?: string | null
+      invoice_number?: string
+      return_date?: string
+      terms?: string
+      notes?: string
+      items: Array<{ delivery_note_item_id: string; qty: number; reason?: string }>
+    }) =>
+      mutate<{ record: GoodsReturnRecord }>(
+        '/api/returns',
+        { method: 'POST', body: JSON.stringify(payload) },
+        ['returns', 'delivery-notes', 'sales-invoices', 'items', 'stock-in', 'pos', 'dashboard', 'activities'],
+      ),
+    cancel: (id: string) =>
+      mutate<{ record: GoodsReturnRecord }>(
+        `/api/returns/${id}/cancel`,
+        { method: 'POST', body: JSON.stringify({}) },
+        ['returns', 'delivery-notes', 'sales-invoices', 'items', 'stock-in', 'pos', 'dashboard', 'activities'],
+      ),
+  },
+
+  stockMovements: {
+    list: async (itemId?: string, limit = 150) => {
+      const qs = new URLSearchParams()
+      if (itemId) qs.set('item_id', itemId)
+      qs.set('limit', String(limit))
+      const { data } = await rawFetch<{ movements: StockMovementRecord[] }>(`/api/stock-movements?${qs.toString()}`)
+      return data
+    },
   },
 
   stockOpnames: {
@@ -677,19 +973,19 @@ export const api = {
       mutate<{ records: StockOpnameRecord[]; batch_code: string }>(
         '/api/stock-opnames',
         { method: 'POST', body: JSON.stringify(payload) },
-        ['stock-opnames', 'items', 'dashboard', 'activities'],
+        ['stock-opnames', 'items', 'pos', 'dashboard', 'activities'],
       ),
     update: (id: string, payload: { tanggal?: string; stok_fisik?: number; catatan?: string }) =>
       mutate<{ record: StockOpnameRecord }>(
         `/api/stock-opnames/${id}`,
         { method: 'PUT', body: JSON.stringify(payload) },
-        ['stock-opnames', 'items', 'dashboard', 'activities'],
+        ['stock-opnames', 'items', 'pos', 'dashboard', 'activities'],
       ),
     delete: (id: string) =>
       mutate<{ ok: boolean }>(
         `/api/stock-opnames/${id}`,
         { method: 'DELETE' },
-        ['stock-opnames', 'items', 'dashboard', 'activities'],
+        ['stock-opnames', 'items', 'pos', 'dashboard', 'activities'],
       ),
   },
 
@@ -713,15 +1009,33 @@ export const api = {
       cachedGet<{ settings: AppSettings }>('/api/settings', 'settings', (res) => {
         preloadMediaUrls([
           res.settings.store_logo,
+          res.settings.company_stamp,
           ...Object.values(res.settings.item_name_photos || {}),
         ])
       }),
-    update: (payload: {
+    update: (payload: Partial<{
       store_name: string
       store_logo?: string
       store_tagline?: string
+      language?: 'id' | 'en'
       store_address: string
       store_phone: string
+      company_email?: string
+      company_fax?: string
+      company_siup?: string
+      company_npwp?: string
+      company_ipak?: string
+      company_website?: string
+      company_stamp?: string
+      bank_name?: string
+      bank_account_number?: string
+      bank_account_holder?: string
+      dn_prefix?: string
+      dn_next_seq?: number
+      invoice_prefix?: string
+      invoice_next_seq?: number
+      default_ppn_percent?: number
+      default_pph_percent?: number
       low_stock_threshold: number
       latitude: number | null
       longitude: number | null
@@ -730,7 +1044,7 @@ export const api = {
       unit_options?: string[]
       item_name_options?: string[]
       item_name_photos?: Record<string, string>
-    }) =>
+    }>) =>
       mutate<{ settings: AppSettings }>(
         '/api/settings',
         { method: 'PUT', body: JSON.stringify(payload) },
@@ -740,14 +1054,15 @@ export const api = {
 
   media: {
     upload: async (file: File) => {
-      const optimized = await compressImageForUpload(file)
+      const isPdf = file.type === 'application/pdf'
+      const prepared = isPdf ? file : await compressImageForUpload(file)
       const fd = new FormData()
-      fd.append('file', optimized)
+      fd.append('file', prepared)
       const { data } = await rawFetch<{ url: string; key: string; storage: string }>('/api/media/upload', {
         method: 'POST',
         body: fd,
       })
-      registerInstantMediaPreview(data.url, optimized)
+      if (!isPdf) registerInstantMediaPreview(data.url, prepared)
       return data
     },
   },

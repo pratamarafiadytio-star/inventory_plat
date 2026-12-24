@@ -3,10 +3,14 @@ import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Ban,
   CheckCircle2,
+  ClipboardCheck,
   ClipboardList,
   Eye,
+  FileCheck2,
   FileDown,
   History,
   Image as ImageIcon,
@@ -19,11 +23,19 @@ import {
   Truck,
   UserCog,
 } from 'lucide-vue-next'
-import type { AppSettings, Item, RecipeRecord, StockOutRecord } from '@shared/types'
+import type {
+  AppSettings,
+  CustomerRecord,
+  Item,
+  RecipeRecord,
+  StockOutRecord,
+  StockOutTransactionType,
+} from '@shared/types'
 import { api } from '@/lib/api'
-import { formatDateID, formatDateTimeID, formatQtySummary, todayISO } from '@/lib/format'
+import { formatDateID, formatDateTimeID, formatQtySummary, formatRupiah, todayISO } from '@/lib/format'
 import { downloadStockOutReportPdf } from '@/lib/pdf'
 import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
+import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
@@ -34,21 +46,31 @@ import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
 
 interface StockOutLineDraft {
   item_id: string
-  jumlah: number
+  jumlah: number | ''
+  unit_price: number
 }
 
 const route = useRoute()
 const router = useRouter()
+const { dict, isEn } = useI18n()
 const toast = useToast()
 
 const items = ref<Item[]>([])
+const customers = ref<CustomerRecord[]>([])
 const records = ref<StockOutRecord[]>([])
 const pendingRecipes = ref<RecipeRecord[]>([])
+const duplicateAlert = ref('')
+const highlightedLineIdx = ref<number | null>(null)
+const confirmingDeductId = ref<string | null>(null)
 const settings = ref<AppSettings | null>(null)
 const loading = ref(true)
 const search = ref('')
 const activeTab = ref<'manual' | 'atasan'>('manual')
 const manualSubFilter = ref<'all' | 'manual' | 'po'>('all')
+const dateSortDir = ref<'desc' | 'asc'>('desc')
+function toggleDateSort() {
+  dateSortDir.value = dateSortDir.value === 'desc' ? 'asc' : 'desc'
+}
 
 const modalOpen = ref(false)
 const entryMode = ref<'manual' | 'recipe'>('manual')
@@ -61,13 +83,31 @@ const manualSubFilterOptions = [
 ]
 
 const itemSelectOptions = computed(() =>
-  items.value.map((it) => ({
-    value: it.id,
-    label: `${it.kode} — ${it.nama} (${it.ukuran})`,
-    sublabel: `Satuan: ${it.satuan}`,
-    badge: `Stok ${it.stok} ${it.satuan}`,
-  })),
+  items.value
+    .filter((it) => it.is_active !== false)
+    .map((it) => ({
+      value: it.id,
+      label: `${it.kode}${it.code_jr_care ? ' / ' + it.code_jr_care : ''} — ${it.nama} (${it.ukuran})`,
+      sublabel: `${formatRupiah(it.harga)}/${it.satuan}`,
+      badge: `${isEn.value ? 'Avail' : 'Tersedia'} ${it.available_stock ?? it.stok} ${it.satuan}`,
+    })),
 )
+
+const customerSelectOptions = computed(() =>
+  customers.value
+    .filter((c) => c.is_active !== false)
+    .map((c) => ({
+      value: c.id,
+      label: c.name,
+      sublabel: c.address || c.phone || (isEn.value ? 'Registered customer' : 'Pelanggan terdaftar'),
+    })),
+)
+
+const txTypeOptions = computed(() => [
+  { value: 'sale', label: dict.value.stockOut.saleNonPo },
+  { value: 'internal', label: dict.value.stockOut.internalUse },
+  { value: 'non_sale', label: dict.value.stockOut.nonSale },
+])
 
 const pendingRecipeOptions = computed(() =>
   pendingRecipes.value.map((r) => ({
@@ -80,8 +120,14 @@ const pendingRecipeOptions = computed(() =>
 
 const manualForm = reactive({
   tanggal: todayISO(),
+  delivery_date: todayISO(),
+  transaction_type: 'sale' as StockOutTransactionType,
+  customer_id: '',
+  customer_name: '',
+  patient_name: '',
   catatan: '',
-  lines: [{ item_id: '', jumlah: 1 }] as StockOutLineDraft[],
+  stock_deducted: true,
+  lines: [{ item_id: '', jumlah: '', unit_price: 0 }] as StockOutLineDraft[],
 })
 
 const recipeForm = reactive({
@@ -143,6 +189,7 @@ const totalManualSummary = computed(() =>
 )
 
 const hasInsufficientManual = computed(() => {
+  if (!manualForm.stock_deducted) return false
   const agg = new Map<string, number>()
   for (const l of manualForm.lines) {
     if (!l.item_id) continue
@@ -150,10 +197,38 @@ const hasInsufficientManual = computed(() => {
   }
   for (const [id, qty] of agg.entries()) {
     const it = itemMap.value.get(id)
-    if (it && qty > it.stok) return true
+    if (it && qty > (it.available_stock ?? it.stok)) return true
   }
   return false
 })
+
+function itemComboKey(it: Item): string {
+  return `${it.nama.trim().toLowerCase()}::${(it.spesifikasi || '').trim().toLowerCase()}::${it.ukuran.trim().toLowerCase()}`
+}
+
+function handleManualLineItemChange(idx: number, nextId: string | number) {
+  const newId = String(nextId || '')
+  duplicateAlert.value = ''
+  highlightedLineIdx.value = null
+  if (!newId) return
+  const picked = itemMap.value.get(newId)
+  if (!picked) return
+  const key = itemComboKey(picked)
+  const existingIdx = manualForm.lines.findIndex((l, i) => {
+    if (i === idx || !l.item_id) return false
+    if (l.item_id === newId) return true
+    const other = itemMap.value.get(l.item_id)
+    return Boolean(other && itemComboKey(other) === key)
+  })
+  if (existingIdx !== -1) {
+    manualForm.lines[idx].item_id = ''
+    manualForm.lines[idx].unit_price = 0
+    highlightedLineIdx.value = existingIdx
+    duplicateAlert.value = `Barang ${picked.nama} ukuran ${picked.ukuran} sudah ditambahkan pada urutan ke-${existingIdx + 1}. Silakan ubah jumlah pada item tersebut.`
+    return
+  }
+  manualForm.lines[idx].unit_price = picked.harga
+}
 
 const hasInsufficientRecipe = computed(() => {
   if (!selectedRecipe.value) return false
@@ -184,15 +259,23 @@ function matchesSearch(r: StockOutRecord, q: string): boolean {
 
 const filteredManualRecords = computed(() => {
   const q = search.value.trim().toLowerCase()
-  return manualAndPoRecords.value.filter((r) => {
+  const list = manualAndPoRecords.value.filter((r) => {
     if (manualSubFilter.value !== 'all' && r.source !== manualSubFilter.value) return false
     return matchesSearch(r, q)
+  })
+  return [...list].sort((a, b) => {
+    const cmp = (a.tanggal || '').localeCompare(b.tanggal || '') || (a.created_at || '').localeCompare(b.created_at || '')
+    return dateSortDir.value === 'asc' ? cmp : -cmp
   })
 })
 
 const filteredAtasanRecords = computed(() => {
   const q = search.value.trim().toLowerCase()
-  return atasanRecords.value.filter((r) => matchesSearch(r, q))
+  const list = atasanRecords.value.filter((r) => matchesSearch(r, q))
+  return [...list].sort((a, b) => {
+    const cmp = (a.tanggal || '').localeCompare(b.tanggal || '') || (a.created_at || '').localeCompare(b.created_at || '')
+    return dateSortDir.value === 'asc' ? cmp : -cmp
+  })
 })
 
 const manualPage = ref(1)
@@ -210,21 +293,26 @@ const paginatedAtasanRecords = computed(() => {
   return filteredAtasanRecords.value.slice(start, start + atasanPageSize.value)
 })
 
-watch([search, manualSubFilter], () => {
+watch([search, manualSubFilter, dateSortDir], () => {
   manualPage.value = 1
   atasanPage.value = 1
 })
 
 const filteredPendingRecipes = computed(() => {
   const q = search.value.trim().toLowerCase()
-  if (!q) return pendingRecipes.value
-  return pendingRecipes.value.filter(
-    (r) =>
-      r.recipe_code.toLowerCase().includes(q) ||
-      (r.notes || '').toLowerCase().includes(q) ||
-      (r.created_by_name || '').toLowerCase().includes(q) ||
-      r.items.some((it) => it.nama_barang.toLowerCase().includes(q) || it.kode_barang.toLowerCase().includes(q)),
-  )
+  const list = !q
+    ? pendingRecipes.value
+    : pendingRecipes.value.filter(
+        (r) =>
+          r.recipe_code.toLowerCase().includes(q) ||
+          (r.notes || '').toLowerCase().includes(q) ||
+          (r.created_by_name || '').toLowerCase().includes(q) ||
+          r.items.some((it) => it.nama_barang.toLowerCase().includes(q) || it.kode_barang.toLowerCase().includes(q)),
+      )
+  return [...list].sort((a, b) => {
+    const cmp = (a.order_date || '').localeCompare(b.order_date || '') || (a.created_at || '').localeCompare(b.created_at || '')
+    return dateSortDir.value === 'asc' ? cmp : -cmp
+  })
 })
 
 const currentTabRecords = computed(() =>
@@ -243,13 +331,15 @@ function checkRecipeRouteQuery() {
 async function loadData(silent = false) {
   if (!silent && records.value.length === 0 && items.value.length === 0) loading.value = true
   try {
-    const [itemsRes, recRes, setRes, recipeRes] = await Promise.all([
+    const [itemsRes, recRes, setRes, recipeRes, custRes] = await Promise.all([
       api.items.list(),
       api.stockOut.list(),
       api.settings.get(),
       api.recipes.list('out').catch(() => ({ recipes: [] as RecipeRecord[] })),
+      api.customers.list().catch(() => ({ customers: [] as CustomerRecord[] })),
     ])
     items.value = itemsRes.items
+    customers.value = custRes.customers
     records.value = recRes.records
     settings.value = setRes.settings
     pendingRecipes.value = recipeRes.recipes.filter((r) => r.status === 'pending')
@@ -280,16 +370,43 @@ const canAddEditRecipeLine = computed(
 
 function openModal(mode: 'manual' | 'recipe' = 'manual', recipeId = '') {
   entryMode.value = mode
+  duplicateAlert.value = ''
+  highlightedLineIdx.value = null
   manualForm.tanggal = todayISO()
+  manualForm.delivery_date = todayISO()
+  manualForm.transaction_type = 'sale'
+  manualForm.customer_id = customers.value.find((c) => c.is_active !== false)?.id || ''
+  manualForm.customer_name = ''
+  manualForm.patient_name = ''
   manualForm.catatan = ''
-  manualForm.lines = [{ item_id: items.value[0]?.id || '', jumlah: 1 }]
+  manualForm.stock_deducted = true
+  manualForm.lines = [{ item_id: '', jumlah: '', unit_price: 0 }]
   recipeForm.catatan = ''
   recipeForm.recipe_id = recipeId || pendingRecipes.value[0]?.id || ''
   modalOpen.value = true
 }
 
 function addManualLine() {
-  manualForm.lines.push({ item_id: items.value[0]?.id || '', jumlah: 1 })
+  duplicateAlert.value = ''
+  manualForm.lines.push({ item_id: '', jumlah: '', unit_price: 0 })
+}
+
+async function handleConfirmDeduct(rec: StockOutRecord) {
+  confirmingDeductId.value = rec.id
+  try {
+    await api.stockOut.confirmDeduct(rec.id)
+    toast.success(`Stok fisik untuk ${rec.nama_barang} (-${rec.jumlah} ${rec.satuan}) telah dipotong.`)
+    await loadData(true)
+    markSynced()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal memotong stok.')
+  } finally {
+    confirmingDeductId.value = null
+  }
+}
+
+function goCreateDeliveryNote(batchCode: string) {
+  router.push({ path: '/delivery-note', query: { batch: batchCode } })
 }
 
 function removeManualLine(idx: number) {
@@ -302,6 +419,18 @@ async function handleSubmit() {
     toast.error('Pilih Nomor Resep Atasan terlebih dahulu.')
     return
   }
+  if (entryMode.value === 'manual') {
+    const picked = manualForm.lines.filter((l) => Boolean(l.item_id))
+    if (picked.length === 0) {
+      toast.error('Minimal pilih 1 barang.')
+      return
+    }
+    const invalidQty = picked.find((l) => !Number(l.jumlah) || Number(l.jumlah) < 1)
+    if (invalidQty) {
+      toast.error('Isi jumlah barang keluar minimal 1 pada setiap baris.')
+      return
+    }
+  }
   saving.value = true
   try {
     const res =
@@ -309,8 +438,23 @@ async function handleSubmit() {
         ? await api.stockOut.createBatch({
             tanggal: manualForm.tanggal,
             source: 'manual',
+            transaction_type: manualForm.transaction_type,
+            customer_id: manualForm.transaction_type === 'sale' ? manualForm.customer_id || null : null,
+            customer_name:
+              manualForm.transaction_type === 'sale'
+                ? customers.value.find((c) => c.id === manualForm.customer_id)?.name || ''
+                : manualForm.customer_name,
+            patient_name: manualForm.patient_name,
+            delivery_date: manualForm.delivery_date || null,
+            stock_deducted: manualForm.stock_deducted,
             catatan: manualForm.catatan,
-            items: manualForm.lines.map((l) => ({ item_id: l.item_id, jumlah: Number(l.jumlah) })),
+            items: manualForm.lines
+              .filter((l) => Boolean(l.item_id))
+              .map((l) => ({
+                item_id: l.item_id,
+                jumlah: Number(l.jumlah),
+                unit_price: manualForm.transaction_type === 'sale' ? Math.max(0, Number(l.unit_price) || 0) : 0,
+              })),
           })
         : await api.stockOut.createBatch({
             tanggal: todayISO(),
@@ -585,9 +729,20 @@ onMounted(loadData)
           <thead>
             <tr>
               <th class="text-center">Kode / Ref</th>
-              <th class="text-center">Tanggal</th>
+              <th
+                class="text-center sortable-th"
+                :title="dateSortDir === 'asc' ? 'Urutkan tanggal terbaru' : 'Urutkan tanggal terlama (ASC)'"
+                @click="toggleDateSort"
+              >
+                <span class="sortable-th-inner">
+                  Tanggal
+                  <ArrowUp v-if="dateSortDir === 'asc'" :size="13" />
+                  <ArrowDown v-else :size="13" />
+                </span>
+              </th>
               <th class="text-center">Sumber</th>
               <th class="text-left" style="min-width: 200px">Barang &amp; Ukuran</th>
+              <th class="text-center">{{ dict.common.jrCareCode }}</th>
               <th class="text-center">Jumlah Keluar</th>
               <th class="text-center">Keterangan / Referensi</th>
               <th class="text-center">PIC &amp; Jam</th>
@@ -599,10 +754,21 @@ onMounted(loadData)
               <td class="text-center col-nowrap"><code class="code-chip">{{ rec.batch_code || rec.po_number || '-' }}</code></td>
               <td class="text-center text-sm col-nowrap">{{ formatDateID(rec.tanggal) }}</td>
               <td class="text-center col-nowrap">
-                <span class="badge" :class="rec.source === 'po' ? 'badge-info' : 'badge-neutral'">
+                <span class="badge" :class="rec.source === 'po' ? 'badge-info' : rec.transaction_type === 'sale' ? 'badge-success' : 'badge-neutral'">
                   <Truck v-if="rec.source === 'po'" :size="11" />
-                  {{ rec.source === 'po' ? 'Otomatis PO' : 'Manual (Non-PO)' }}
+                  {{
+                    rec.source === 'po'
+                      ? 'Dari PO'
+                      : rec.transaction_type === 'sale'
+                        ? 'Penjualan Non-PO'
+                        : rec.transaction_type === 'internal'
+                          ? 'Pemakaian Internal'
+                          : 'Non-Penjualan'
+                  }}
                 </span>
+                <div v-if="rec.stock_deducted === false" class="text-xs" style="color: #b45309; font-weight: 700; margin-top: 2px">
+                  {{ dict.stockOut.notDeducted }}
+                </div>
               </td>
               <td class="text-left">
                 <div class="item-cell">
@@ -624,15 +790,34 @@ onMounted(loadData)
                   </div>
                 </div>
               </td>
+              <td class="text-center col-nowrap">
+                <code
+                  v-if="rec.code_jr_care || itemMap.get(rec.item_id)?.code_jr_care"
+                  class="code-chip"
+                  style="background: #eef6ff; color: #1d4ed8"
+                >
+                  {{ rec.code_jr_care || itemMap.get(rec.item_id)?.code_jr_care }}
+                </code>
+                <span v-else class="text-xs text-muted">-</span>
+              </td>
               <td class="text-center num col-nowrap">
-                <span class="badge badge-danger">-{{ rec.jumlah }} {{ rec.satuan }}</span>
+                <span class="badge" :class="rec.stock_deducted === false ? 'badge-warning' : 'badge-danger'">
+                  -{{ rec.jumlah }} {{ rec.satuan }}
+                </span>
+                <div v-if="(rec.subtotal || 0) > 0" class="text-xs text-muted" style="margin-top: 2px">
+                  {{ formatRupiah(rec.subtotal || 0) }}
+                </div>
               </td>
               <td class="text-center text-sm">
                 <template v-if="rec.source === 'po'">
-                  <div class="font-semibold">{{ rec.po_number }} &bull; {{ rec.invoice_number }}</div>
-                  <div class="text-xs text-muted">Pemesan: {{ rec.customer_name }}</div>
+                  <div class="font-semibold">{{ rec.po_number }}</div>
+                  <div class="text-xs text-muted">{{ rec.customer_name }}</div>
                 </template>
-                <span v-else class="text-muted">{{ rec.catatan || '-' }}</span>
+                <template v-else>
+                  <div v-if="rec.customer_name" class="font-semibold">{{ rec.customer_name }}</div>
+                  <div v-if="rec.patient_name" class="text-xs text-muted">Pasien: {{ rec.patient_name }}</div>
+                  <div class="text-xs text-muted">{{ rec.catatan || '-' }}</div>
+                </template>
               </td>
               <td class="text-center">
                 <div class="pic-cell">
@@ -642,6 +827,27 @@ onMounted(loadData)
               </td>
               <td class="text-center col-nowrap">
                 <div class="precision-actions">
+                  <button
+                    v-if="rec.source === 'manual' && rec.stock_deducted === false"
+                    type="button"
+                    class="btn btn-amber btn-sm"
+                    :title="dict.po.confirmDispatchBtn"
+                    :disabled="confirmingDeductId === rec.id"
+                    @click="handleConfirmDeduct(rec)"
+                  >
+                    <ClipboardCheck :size="13" />
+                    {{ dict.stockOut.deductBtn }}
+                  </button>
+                  <button
+                    v-if="rec.source === 'manual' && rec.transaction_type === 'sale' && !rec.delivery_note_id"
+                    type="button"
+                    class="btn btn-primary btn-sm"
+                    :title="dict.po.createDnBtn"
+                    @click="goCreateDeliveryNote(rec.batch_code)"
+                  >
+                    <FileCheck2 :size="13" />
+                    {{ dict.stockOut.dnShortBtn }}
+                  </button>
                   <button
                     type="button"
                     class="btn btn-secondary btn-sm btn-icon"
@@ -697,7 +903,17 @@ onMounted(loadData)
             <thead>
               <tr>
                 <th>Kode Resep</th>
-                <th>Tanggal Pesan</th>
+                <th
+                  class="sortable-th"
+                  :title="dateSortDir === 'asc' ? 'Urutkan tanggal terbaru' : 'Urutkan tanggal terlama (ASC)'"
+                  @click="toggleDateSort"
+                >
+                  <span class="sortable-th-inner">
+                    Tanggal Pesan
+                    <ArrowUp v-if="dateSortDir === 'asc'" :size="13" />
+                    <ArrowDown v-else :size="13" />
+                  </span>
+                </th>
                 <th>Rincian Barang</th>
                 <th>Diajukan Oleh</th>
                 <th class="text-right">Aksi Admin</th>
@@ -779,7 +995,17 @@ onMounted(loadData)
             <thead>
               <tr>
                 <th>Kode Resep</th>
-                <th>Tanggal ACC</th>
+                <th
+                  class="sortable-th"
+                  :title="dateSortDir === 'asc' ? 'Urutkan tanggal terbaru' : 'Urutkan tanggal terlama (ASC)'"
+                  @click="toggleDateSort"
+                >
+                  <span class="sortable-th-inner">
+                    Tanggal ACC
+                    <ArrowUp v-if="dateSortDir === 'asc'" :size="13" />
+                    <ArrowDown v-else :size="13" />
+                  </span>
+                </th>
                 <th>Barang &amp; Ukuran</th>
                 <th class="text-right">Jumlah Keluar</th>
                 <th>Catatan</th>
@@ -887,29 +1113,78 @@ onMounted(loadData)
         </div>
 
         <template v-if="entryMode === 'manual'">
+          <div v-if="duplicateAlert" class="alert alert-danger" style="margin-bottom: 12px">
+            <AlertTriangle :size="16" style="flex-shrink: 0; margin-top: 1px" />
+            <span><strong>Duplikasi Barang Ditolak:</strong> {{ duplicateAlert }}</span>
+          </div>
+
           <div class="form-grid" style="margin-bottom: 14px">
             <div class="form-group">
-              <label class="form-label">Tanggal Keluar <span class="req">*</span></label>
+              <label class="form-label">{{ dict.stockOut.txTypeLabel }} <span class="req">*</span></label>
+              <SearchableSelect v-model="manualForm.transaction_type" :options="txTypeOptions" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">
+                {{
+                  manualForm.transaction_type === 'sale'
+                    ? dict.common.customer
+                    : isEn
+                      ? 'Destination / Internal Unit'
+                      : 'Tujuan / Unit Internal'
+                }}
+              </label>
+              <SearchableSelect
+                v-if="manualForm.transaction_type === 'sale'"
+                v-model="manualForm.customer_id"
+                :options="customerSelectOptions"
+                :placeholder="isEn ? '-- Select customer --' : '-- Pilih pelanggan --'"
+                :search-placeholder="isEn ? 'Search hospital / customer...' : 'Cari rumah sakit / pelanggan...'"
+                required
+              />
+              <input
+                v-else
+                v-model="manualForm.customer_name"
+                type="text"
+                class="input"
+                placeholder="Mis. Divisi Gudang / Sample Marketing"
+              />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Tanggal Transaksi <span class="req">*</span></label>
               <input v-model="manualForm.tanggal" type="date" class="input" required />
             </div>
             <div class="form-group">
-              <label class="form-label">Catatan Pengeluaran (opsional)</label>
+              <label class="form-label">Tanggal Kirim</label>
+              <input v-model="manualForm.delivery_date" type="date" class="input" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Nama Pasien (opsional)</label>
+              <input v-model="manualForm.patient_name" type="text" class="input" placeholder="Mis. Tn. Parjito" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Keterangan</label>
               <input
                 v-model="manualForm.catatan"
                 type="text"
                 class="input"
-                placeholder="Mis. Sample display / pemakaian proyek / barang rusak"
+                placeholder="Catatan pengiriman / pemakaian"
               />
             </div>
           </div>
 
           <div class="line-items-box">
             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px">
-              <span class="font-bold text-sm">Barang Keluar (Multi-Barang)</span>
+              <span class="font-bold text-sm">Barang Keluar Non-PO (Multi-Barang)</span>
               <span class="text-xs text-muted">{{ manualForm.lines.length }} baris barang</span>
             </div>
 
-            <div v-for="(line, idx) in manualForm.lines" :key="idx" class="line-item-row no-price">
+            <div
+              v-for="(line, idx) in manualForm.lines"
+              :key="idx"
+              class="line-item-row"
+              :class="{ 'no-price': manualForm.transaction_type !== 'sale' }"
+              :style="highlightedLineIdx === idx ? 'background: #fffbeb; border-radius: 9px; padding: 6px' : ''"
+            >
               <div class="form-group">
                 <label v-if="idx === 0" class="form-label">Barang &amp; Ukuran *</label>
                 <div class="item-select-wrap">
@@ -926,18 +1201,21 @@ onMounted(loadData)
                     :options="itemSelectOptions"
                     size="sm"
                     placeholder="-- Pilih barang --"
-                    search-placeholder="Cari kode, nama, atau ukuran..."
+                    search-placeholder="Cari kode, JR Care, nama, ukuran..."
                     required
+                    @change="(val) => handleManualLineItemChange(idx, val)"
                   />
                 </div>
               </div>
               <div class="form-group">
-                <label v-if="idx === 0" class="form-label">Jumlah Keluar *</label>
+                <label v-if="idx === 0" class="form-label">Jumlah *</label>
                 <div class="input-addon-group">
                   <FormattedNumberInput
                     v-model="line.jumlah"
                     :min="1"
-                    :max="itemMap.get(line.item_id)?.stok ?? undefined"
+                    allow-empty
+                    plain
+                    placeholder="0"
                     class="input input-sm num"
                     required
                   />
@@ -945,6 +1223,10 @@ onMounted(loadData)
                     {{ itemMap.get(line.item_id)?.satuan || settings?.unit_options?.[0] || 'pcs' }}
                   </span>
                 </div>
+              </div>
+              <div v-if="manualForm.transaction_type === 'sale'" class="form-group">
+                <label v-if="idx === 0" class="form-label">Harga (Rp.)</label>
+                <FormattedNumberInput v-model="line.unit_price" :min="0" class="input input-sm num" />
               </div>
               <div>
                 <button
@@ -965,9 +1247,19 @@ onMounted(loadData)
               </button>
             </div>
 
+            <label class="alert alert-info" style="cursor: pointer; margin-top: 12px; margin-bottom: 0; align-items: flex-start">
+              <input v-model="manualForm.stock_deducted" type="checkbox" style="margin-top: 3px; width: 16px; height: 16px" />
+              <div>
+                <strong>Checklist Pemotongan Stok Fisik:</strong> Centang jika barang sudah benar-benar dikeluarkan dari gudang sekarang.
+                <div class="text-xs" style="margin-top: 2px">
+                  Jika belum dicentang, stok fisik belum berkurang sampai Anda klik tombol <strong>Potong</strong> atau menerbitkan Delivery Note.
+                </div>
+              </div>
+            </label>
+
             <div v-if="hasInsufficientManual" class="alert alert-danger" style="margin-top: 10px; margin-bottom: 0">
               <AlertTriangle :size="16" style="flex-shrink: 0" />
-              <span>Salah satu barang melebihi stok tersedia. Kurangi jumlah sebelum menyimpan.</span>
+              <span>Salah satu barang melebihi Available Stock. Kurangi jumlah atau hapus centang pemotongan stok dulu.</span>
             </div>
           </div>
 
@@ -1170,7 +1462,7 @@ onMounted(loadData)
             <div class="form-group">
               <label v-if="idx === 0" class="form-label">Jumlah *</label>
               <div class="input-addon-group">
-                <FormattedNumberInput v-model="line.qty" :min="1" class="input input-sm num" required />
+                <FormattedNumberInput v-model="line.qty" :min="1" plain class="input input-sm num" required />
                 <span class="input-addon-suffix">{{ itemMap.get(line.item_id)?.satuan || 'pcs' }}</span>
               </div>
             </div>
@@ -1342,7 +1634,7 @@ onMounted(loadData)
         <div class="form-group">
           <label class="form-label">Jumlah Keluar <span class="req">*</span></label>
           <div class="input-addon-group">
-            <FormattedNumberInput v-model="editRecordForm.jumlah" :min="1" class="input num" required />
+            <FormattedNumberInput v-model="editRecordForm.jumlah" :min="1" plain class="input num" required />
             <span class="input-addon-suffix">{{ editRecordTarget.satuan }}</span>
           </div>
         </div>

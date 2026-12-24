@@ -2,6 +2,8 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
   Ban,
   CheckCircle2,
   ClipboardList,
@@ -33,7 +35,7 @@ import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
 
 interface RecipeLineDraft {
   item_id: string
-  qty: number
+  qty: number | ''
 }
 
 const toast = useToast()
@@ -46,6 +48,10 @@ const search = ref('')
 const typeFilter = ref<'all' | RecipeType>('all')
 const statusFilter = ref<'all' | 'pending' | 'processed' | 'cancelled'>('all')
 const onlyEdited = ref(false)
+const dateSortDir = ref<'desc' | 'asc'>('desc')
+function toggleDateSort() {
+  dateSortDir.value = dateSortDir.value === 'desc' ? 'asc' : 'desc'
+}
 
 const typeFilterOptions = [
   { value: 'all', label: 'Semua Tipe' },
@@ -137,12 +143,13 @@ const editRecommendedCode = computed(() =>
 
 const createModalOpen = ref(false)
 const createSaving = ref(false)
+const nextAutoOutCode = ref('RSP-OUT-001')
 const createForm = reactive({
   recipe_type: 'in' as RecipeType,
   recipe_code: '',
   order_date: todayISO(),
   notes: '',
-  lines: [{ item_id: '', qty: 1 }] as RecipeLineDraft[],
+  lines: [{ item_id: '', qty: '' }] as RecipeLineDraft[],
 })
 
 const editModalOpen = ref(false)
@@ -213,7 +220,7 @@ const editTotalSummary = computed(() =>
 
 const filteredRecipes = computed(() => {
   const q = search.value.trim().toLowerCase()
-  return recipes.value.filter((r) => {
+  const list = recipes.value.filter((r) => {
     if (typeFilter.value !== 'all' && r.recipe_type !== typeFilter.value) return false
     if (statusFilter.value !== 'all' && r.status !== statusFilter.value) return false
     if (onlyEdited.value && !r.is_edited) return false
@@ -226,6 +233,10 @@ const filteredRecipes = computed(() => {
       r.items.some((it) => it.nama_barang.toLowerCase().includes(q) || it.kode_barang.toLowerCase().includes(q))
     )
   })
+  return [...list].sort((a, b) => {
+    const cmp = (a.order_date || '').localeCompare(b.order_date || '') || (a.created_at || '').localeCompare(b.created_at || '')
+    return dateSortDir.value === 'asc' ? cmp : -cmp
+  })
 })
 
 const currentPage = ref(1)
@@ -234,7 +245,7 @@ const paginatedRecipes = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
   return filteredRecipes.value.slice(start, start + pageSize.value)
 })
-watch([search, typeFilter, statusFilter, onlyEdited], () => {
+watch([search, typeFilter, statusFilter, onlyEdited, dateSortDir], () => {
   currentPage.value = 1
 })
 
@@ -256,19 +267,34 @@ async function loadAll(silent = false) {
 
 const { markSynced } = useSyncOnActivate(() => loadAll(true), ['recipes', 'items'])
 
-function openCreateModal(dir: RecipeType = 'in') {
+async function openCreateModal(dir: RecipeType = 'in') {
   createForm.recipe_type = dir
   createForm.recipe_code = ''
   createForm.order_date = todayISO()
   createForm.notes = ''
-  createForm.lines = [{ item_id: items.value[0]?.id || '', qty: 1 }]
+  createForm.lines = [{ item_id: items.value[0]?.id || '', qty: '' }]
   createModalOpen.value = true
+  if (dir === 'out') {
+    const res = await api.recipes.nextOutCode().catch(() => ({ next_code: 'RSP-OUT-001' }))
+    nextAutoOutCode.value = res.next_code
+  }
 }
+
+watch(
+  () => createForm.recipe_type,
+  async (val) => {
+    if (val === 'out') {
+      createForm.recipe_code = ''
+      const res = await api.recipes.nextOutCode().catch(() => ({ next_code: 'RSP-OUT-001' }))
+      nextAutoOutCode.value = res.next_code
+    }
+  },
+)
 
 function addCreateLine() {
   if (!canAddCreateLine.value) return
   const nextId = getNextUnusedItemId(createForm.lines)
-  createForm.lines.push({ item_id: nextId, qty: 1 })
+  createForm.lines.push({ item_id: nextId, qty: '' })
 }
 
 function removeCreateLine(idx: number) {
@@ -286,6 +312,11 @@ async function submitCreateRecipe() {
   const selectedIds = createForm.lines.map((l) => l.item_id).filter(Boolean)
   if (new Set(selectedIds).size !== selectedIds.length) {
     toast.error('Barang yang sama tidak boleh diinput lebih dari satu baris dalam satu resep.')
+    return
+  }
+  const invalidQty = createForm.lines.find((l) => !l.item_id || !Number(l.qty) || Number(l.qty) < 1)
+  if (invalidQty) {
+    toast.error('Isi jumlah minimal 1 pada setiap baris barang.')
     return
   }
   createSaving.value = true
@@ -553,7 +584,17 @@ onMounted(loadAll)
             <tr>
               <th class="text-center">Kode Resep</th>
               <th class="text-center">Tipe</th>
-              <th class="text-center">Tanggal Pesan</th>
+              <th
+                class="text-center sortable-th"
+                :title="dateSortDir === 'asc' ? 'Urutkan tanggal terbaru' : 'Urutkan tanggal terlama (ASC)'"
+                @click="toggleDateSort"
+              >
+                <span class="sortable-th-inner">
+                  Tanggal Pesan
+                  <ArrowUp v-if="dateSortDir === 'asc'" :size="13" />
+                  <ArrowDown v-else :size="13" />
+                </span>
+              </th>
               <th class="text-left">Rincian Barang</th>
               <th class="text-center">Status &amp; Tracking</th>
               <th class="text-center">Pembuat / PIC</th>
@@ -684,45 +725,81 @@ onMounted(loadAll)
             <input v-model="createForm.order_date" type="date" class="input" required />
           </div>
           <div class="form-group">
-            <label class="form-label">Kode Resep (opsional)</label>
-            <input
-              v-model="createForm.recipe_code"
-              type="text"
-              class="input"
-              :class="{ 'input-code-conflict': Boolean(createCodeConflict) }"
-              :placeholder="`Kosongkan untuk otomatis (${createRecommendedCode})`"
-            />
-            <div v-if="createCodeConflict" class="code-feedback-box danger">
-              <div class="code-feedback-head">
-                <AlertCircle :size="14" style="flex-shrink: 0; margin-top: 1px" />
-                <span>
-                  Kode resep <strong>{{ createForm.recipe_code.trim() }}</strong> sudah ada ({{
-                    createCodeConflict.recipe_type === 'in' ? 'Barang Masuk' : 'Barang Keluar'
-                  }}, {{ formatDateID(createCodeConflict.order_date) }}).
-                </span>
+            <label class="form-label">
+              {{ createForm.recipe_type === 'out' ? 'Kode Resep Keluar (Otomatis)' : 'Kode Resep (opsional)' }}
+            </label>
+            <template v-if="createForm.recipe_type === 'out'">
+              <div
+                class="input"
+                style="
+                  display: flex;
+                  align-items: center;
+                  justify-content: space-between;
+                  background: #f0faf5;
+                  border-color: #b7e4cf;
+                  color: #065f46;
+                  font-weight: 700;
+                "
+              >
+                <code>{{ nextAutoOutCode }}</code>
+                <span class="badge badge-success" style="font-size: 10.5px">Otomatis Sistem</span>
               </div>
-              <div class="code-suggest-row">
-                <span>Rekomendasi kode tersedia:</span>
+              <div class="text-xs text-muted" style="margin-top: 5px">
+                Nomor bertambah otomatis, unik, dan tidak pernah digunakan ulang.
+              </div>
+            </template>
+            <template v-else>
+              <input
+                v-model="createForm.recipe_code"
+                type="text"
+                class="input"
+                :class="{ 'input-code-conflict': Boolean(createCodeConflict) }"
+                :placeholder="`Kosongkan untuk otomatis (${createRecommendedCode})`"
+              />
+              <div v-if="createCodeConflict" class="code-feedback-box danger">
+                <div class="code-feedback-head">
+                  <AlertCircle :size="14" style="flex-shrink: 0; margin-top: 1px" />
+                  <span>
+                    Kode resep <strong>{{ createForm.recipe_code.trim() }}</strong> sudah ada ({{
+                      createCodeConflict.recipe_type === 'in' ? 'Barang Masuk' : 'Barang Keluar'
+                    }}, {{ formatDateID(createCodeConflict.order_date) }}).
+                  </span>
+                </div>
+                <div class="code-suggest-row">
+                  <span>Rekomendasi kode tersedia:</span>
+                  <button
+                    type="button"
+                    class="code-suggest-btn"
+                    @click="createForm.recipe_code = createRecommendedCode"
+                  >
+                    <CheckCircle2 :size="13" />
+                    Pakai {{ createRecommendedCode }}
+                  </button>
+                </div>
+              </div>
+              <div v-else class="code-feedback-box suggest">
+                <span>Rekomendasi kode: <strong>{{ createRecommendedCode }}</strong></span>
+                <span
+                  v-if="
+                    Boolean(createForm.recipe_code.trim()) &&
+                    normalizeCodeKey(createForm.recipe_code) === normalizeCodeKey(createRecommendedCode)
+                  "
+                  class="badge badge-success"
+                  style="display: inline-flex; align-items: center; gap: 4px; font-size: 11px"
+                >
+                  <CheckCircle2 :size="12" />
+                  Dipakai
+                </span>
                 <button
+                  v-else
                   type="button"
                   class="code-suggest-btn"
                   @click="createForm.recipe_code = createRecommendedCode"
                 >
-                  <CheckCircle2 :size="13" />
                   Pakai {{ createRecommendedCode }}
                 </button>
               </div>
-            </div>
-            <div v-else class="code-feedback-box suggest">
-              <span>Rekomendasi kode: <strong>{{ createRecommendedCode }}</strong></span>
-              <button
-                type="button"
-                class="code-suggest-btn"
-                @click="createForm.recipe_code = createRecommendedCode"
-              >
-                Pakai {{ createRecommendedCode }}
-              </button>
-            </div>
+            </template>
           </div>
           <div class="form-group">
             <label class="form-label">Catatan Atasan</label>
@@ -766,7 +843,15 @@ onMounted(loadAll)
             <div class="form-group">
               <label v-if="idx === 0" class="form-label">Jumlah *</label>
               <div class="input-addon-group">
-                <FormattedNumberInput v-model="line.qty" :min="1" class="input input-sm num" required />
+                <FormattedNumberInput
+                  v-model="line.qty"
+                  :min="1"
+                  allow-empty
+                  plain
+                  placeholder="0"
+                  class="input input-sm num"
+                  required
+                />
                 <span class="input-addon-suffix">{{ itemMap.get(line.item_id)?.satuan || 'pcs' }}</span>
               </div>
             </div>
@@ -919,7 +1004,15 @@ onMounted(loadAll)
             <div class="form-group">
               <label v-if="idx === 0" class="form-label">Jumlah *</label>
               <div class="input-addon-group">
-                <FormattedNumberInput v-model="line.qty" :min="1" class="input input-sm num" required />
+                <FormattedNumberInput
+                  v-model="line.qty"
+                  :min="1"
+                  allow-empty
+                  plain
+                  placeholder="0"
+                  class="input input-sm num"
+                  required
+                />
                 <span class="input-addon-suffix">{{ itemMap.get(line.item_id)?.satuan || 'pcs' }}</span>
               </div>
             </div>

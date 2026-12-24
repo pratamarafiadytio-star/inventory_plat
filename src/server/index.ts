@@ -11,6 +11,7 @@ import {
   type Bindings,
 } from './env'
 import { actorFromAuth, AppError, createStore } from './store'
+import { invalidateJRCareCache, JRCareService } from './jrcare-store'
 
 const AUTH_COOKIE_NAME = 'stokruang_session'
 const TAB_SESSION_HEADER = 'X-Session-Tab'
@@ -32,9 +33,14 @@ let serverCacheEpoch = 0
 const serverLocalVersions: Record<SyncModule, number> = {
   dashboard: 1,
   items: 1,
+  customers: 1,
   'stock-in': 1,
   'stock-out': 1,
   pos: 1,
+  'delivery-notes': 1,
+  'sales-invoices': 1,
+  'customer-payments': 1,
+  returns: 1,
   recipes: 1,
   'stock-opnames': 1,
   activities: 1,
@@ -62,10 +68,12 @@ function clearServerReadCache() {
   serverCacheEpoch += 1
   serverReadCache.clear()
   serverInflightRead.clear()
+  invalidateJRCareCache()
 }
 
 function invalidateServerModules(modules: SyncModule[]) {
   serverCacheEpoch += 1
+  invalidateJRCareCache()
   const set = new Set(modules)
   for (const mod of set) {
     serverLocalVersions[mod] = (serverLocalVersions[mod] || 1) + 1
@@ -80,15 +88,36 @@ function invalidateServerModules(modules: SyncModule[]) {
 
 function resolveMutationModules(path: string): SyncModule[] {
   if (path.startsWith('/api/users')) return ['users', 'activities']
+  if (path.startsWith('/api/customers')) return ['customers', 'dashboard', 'activities']
   if (path.startsWith('/api/items')) return ['items', 'dashboard', 'activities']
   if (path.startsWith('/api/recipes')) return ['recipes', 'dashboard', 'activities']
-  if (path.startsWith('/api/stock-in')) return ['stock-in', 'items', 'recipes', 'dashboard', 'activities']
-  if (path.startsWith('/api/stock-out')) return ['stock-out', 'items', 'recipes', 'dashboard', 'activities']
-  if (/^\/api\/pos\/[^/]+\/payments/.test(path)) return ['pos', 'dashboard', 'activities']
-  if (path.startsWith('/api/pos')) return ['pos', 'items', 'stock-out', 'dashboard', 'activities']
-  if (path.startsWith('/api/stock-opnames')) return ['stock-opnames', 'items', 'dashboard', 'activities']
+  if (path.startsWith('/api/stock-in')) return ['stock-in', 'items', 'pos', 'recipes', 'dashboard', 'activities']
+  if (path.startsWith('/api/stock-out')) return ['stock-out', 'items', 'delivery-notes', 'recipes', 'dashboard', 'activities']
+  if (path.startsWith('/api/delivery-notes')) return ['delivery-notes', 'pos', 'items', 'stock-out', 'sales-invoices', 'customer-payments', 'dashboard', 'activities']
+  if (path.startsWith('/api/sales-invoices')) return ['sales-invoices', 'delivery-notes', 'customer-payments', 'pos', 'dashboard', 'activities']
+  if (path.startsWith('/api/customer-payments')) return ['customer-payments', 'sales-invoices', 'delivery-notes', 'pos', 'dashboard', 'activities']
+  if (path.startsWith('/api/returns')) return ['returns', 'delivery-notes', 'sales-invoices', 'items', 'stock-in', 'pos', 'dashboard', 'activities']
+  if (/^\/api\/pos\/[^/]+\/payments/.test(path)) return ['pos', 'customer-payments', 'dashboard', 'activities']
+  if (path.startsWith('/api/pos')) return ['pos', 'items', 'stock-out', 'delivery-notes', 'dashboard', 'activities']
+  if (path.startsWith('/api/stock-opnames')) return ['stock-opnames', 'items', 'pos', 'dashboard', 'activities']
   if (path.startsWith('/api/settings')) return ['settings', 'dashboard', 'activities']
-  return ['dashboard', 'items', 'stock-in', 'stock-out', 'pos', 'recipes', 'stock-opnames', 'activities', 'settings', 'users']
+  return [
+    'dashboard',
+    'items',
+    'customers',
+    'stock-in',
+    'stock-out',
+    'pos',
+    'delivery-notes',
+    'sales-invoices',
+    'customer-payments',
+    'returns',
+    'recipes',
+    'stock-opnames',
+    'activities',
+    'settings',
+    'users',
+  ]
 }
 
 async function cachedJsonResponse<T>(
@@ -378,8 +407,9 @@ const ALLOWED_IMAGE_MIME: Record<string, string> = {
   'image/png': 'png',
   'image/webp': 'webp',
   'image/gif': 'gif',
+  'application/pdf': 'pdf',
 }
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 const SAFE_MEDIA_KEY = /^[a-zA-Z0-9._-]+$/
 const MAX_HOT_MEDIA_CACHE_BYTES = 24 * 1024 * 1024
 const MAX_HOT_SINGLE_MEDIA_BYTES = 2 * 1024 * 1024
@@ -459,10 +489,10 @@ app.post('/api/media/upload', requireAuth, async (c) => {
 
   const ext = ALLOWED_IMAGE_MIME[file.type]
   if (!ext) {
-    throw new AppError('Format gambar harus JPG, PNG, WebP, atau GIF.', 400)
+    throw new AppError('Format file harus JPG, PNG, WebP, GIF, atau PDF.', 400)
   }
   if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
-    throw new AppError('Ukuran gambar maksimal 5 MB.', 400)
+    throw new AppError('Ukuran file maksimal 8 MB.', 400)
   }
 
   const key = `item-${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${ext}`
@@ -604,10 +634,16 @@ app.get('/api/public/branding', async (c) => {
 app.use('/api/sync*', requireAuth)
 app.use('/api/dashboard*', requireAuth)
 app.use('/api/items*', requireAuth)
+app.use('/api/customers*', requireAuth)
 app.use('/api/recipes*', requireAuth)
 app.use('/api/stock-in*', requireAuth)
 app.use('/api/stock-out*', requireAuth)
 app.use('/api/pos*', requireAuth)
+app.use('/api/delivery-notes*', requireAuth)
+app.use('/api/sales-invoices*', requireAuth)
+app.use('/api/customer-payments*', requireAuth)
+app.use('/api/returns*', requireAuth)
+app.use('/api/stock-movements*', requireAuth)
 app.use('/api/stock-opnames*', requireAuth)
 app.use('/api/activities*', requireAuth)
 app.use('/api/settings*', requireAuth)
@@ -694,40 +730,61 @@ app.put('/api/users/:id', requireMaster, async (c) => {
 
 app.get('/api/dashboard', async (c) => {
   const store = createStore(c.env)
-  return cachedJsonResponse(c, 'dashboard', `dashboard:${store.mode}`, () => store.getDashboard())
+  const jrc = new JRCareService(c.env, store)
+  const dateFrom = (c.req.query('date_from') || '').trim()
+  const dateTo = (c.req.query('date_to') || '').trim()
+  const customerId = (c.req.query('customer_id') || '').trim()
+  const cacheKey = `dashboard:${store.mode}:${dateFrom}:${dateTo}:${customerId}`
+  return cachedJsonResponse(c, 'dashboard', cacheKey, () =>
+    jrc.getEnrichedDashboard({ dateFrom, dateTo, customerId }),
+  )
 })
 
 app.get('/api/items', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   return cachedJsonResponse(c, 'items', `items:${store.mode}`, async () => {
-    const items = await store.listItems()
+    const items = await jrc.listEnrichedItems(true)
     return { items }
   })
 })
 
 app.post('/api/items', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
-  const item = await store.createItem(body, actor)
+  const item = await jrc.createEnrichedItem(body, actor)
   return c.json({ item }, 201)
 })
 
 app.put('/api/items/:id', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
   const id = c.req.param('id')
   const body = await c.req.json()
-  const item = await store.updateItem(id, body, actor)
+  const item = await jrc.updateEnrichedItem(id, body, actor)
+  return c.json({ item })
+})
+
+app.patch('/api/items/:id/status', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  const id = c.req.param('id')
+  const body = await c.req.json<{ is_active?: boolean }>()
+  const item = await jrc.toggleItemStatus(id, Boolean(body.is_active), actor)
   return c.json({ item })
 })
 
 app.patch('/api/items/:id/quick', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
   const id = c.req.param('id')
   const body = await c.req.json<{ harga?: number; foto?: string }>()
-  const item = await store.updateItem(
+  const item = await jrc.updateEnrichedItem(
     id,
     {
       harga: body.harga,
@@ -746,6 +803,48 @@ app.delete('/api/items/:id', async (c) => {
   return c.json({ ok: true })
 })
 
+app.get('/api/customers', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  return cachedJsonResponse(c, 'customers', `customers:${store.mode}`, async () => {
+    const customers = await jrc.listCustomers(true)
+    return { customers }
+  })
+})
+
+app.post('/api/customers', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  const body = await c.req.json()
+  const customer = await jrc.createCustomer(body, actor)
+  return c.json({ customer }, 201)
+})
+
+app.put('/api/customers/:id', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  const body = await c.req.json()
+  const customer = await jrc.updateCustomer(c.req.param('id'), body, actor)
+  return c.json({ customer })
+})
+
+app.delete('/api/customers/:id', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  await jrc.deleteCustomer(c.req.param('id'), actor)
+  return c.json({ ok: true })
+})
+
+app.get('/api/recipes/next-out-code', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const next_code = await jrc.peekNextRecipeOutCode()
+  return c.json({ next_code })
+})
+
 app.get('/api/recipes', async (c) => {
   const store = createStore(c.env)
   const rawType = c.req.query('type')
@@ -758,8 +857,12 @@ app.get('/api/recipes', async (c) => {
 
 app.post('/api/recipes', requireMaster, async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
+  if (body && body.recipe_type === 'out') {
+    body.recipe_code = await jrc.generateMonotonicRecipeOutCode()
+  }
   const recipe = await store.createRecipe(body, actor)
   return c.json({ recipe }, 201)
 })
@@ -797,41 +900,57 @@ app.get('/api/stock-in', async (c) => {
 
 app.post('/api/stock-in', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
   const result = await store.createStockInBatch(body, actor)
+  await jrc.reallocateActivePOs(actor).catch(() => {})
   return c.json(result, 201)
 })
 
 app.put('/api/stock-in/:id', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
   const record = await store.updateStockIn(c.req.param('id'), body, actor)
+  await jrc.reallocateActivePOs(actor).catch(() => {})
   return c.json({ record })
 })
 
 app.delete('/api/stock-in/:id', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
   await store.deleteStockIn(c.req.param('id'), actor)
+  await jrc.reallocateActivePOs(actor).catch(() => {})
   return c.json({ ok: true })
 })
 
 app.get('/api/stock-out', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   return cachedJsonResponse(c, 'stock-out', `stock-out:${store.mode}`, async () => {
-    const records = await store.listStockOut()
+    const records = await jrc.listEnrichedStockOut()
     return { records }
   })
 })
 
 app.post('/api/stock-out', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
-  const result = await store.createStockOutBatch(body, actor)
+  const result = await jrc.createNonPOStockOutBatch(body, actor)
   return c.json(result, 201)
+})
+
+app.post('/api/stock-out/:id/confirm-deduct', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  const record = await jrc.confirmStockOutDeduction(c.req.param('id'), actor)
+  return c.json({ record })
 })
 
 app.put('/api/stock-out/:id', async (c) => {
@@ -851,34 +970,54 @@ app.delete('/api/stock-out/:id', async (c) => {
 
 app.get('/api/pos', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   return cachedJsonResponse(c, 'pos', `pos:${store.mode}`, async () => {
-    const pos = await store.listPOs()
+    const pos = await jrc.listEnrichedPOs()
     return { pos }
   })
 })
 
 app.get('/api/pos/:id', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   const poId = c.req.param('id')
   return cachedJsonResponse(c, 'pos', `pos-detail:${store.mode}:${poId}`, async () => {
-    const po = await store.getPODetail(poId)
+    const po = await jrc.getEnrichedPODetail(poId)
     return { po }
   })
 })
 
 app.post('/api/pos', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
-  const po = await store.createPO(body, actor)
+  const po = await jrc.createJRCarePO(body, actor)
   return c.json({ po }, 201)
 })
 
 app.put('/api/pos/:id', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
-  const po = await store.updatePO(c.req.param('id'), body, actor)
+  const po = await jrc.updateJRCarePO(c.req.param('id'), body, actor)
+  return c.json({ po })
+})
+
+app.post('/api/pos/:id/confirm-dispatch', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  const po = await jrc.confirmPODispatch(c.req.param('id'), actor)
+  return c.json({ po })
+})
+
+app.post('/api/pos/:id/cancel', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  const po = await jrc.cancelPO(c.req.param('id'), actor)
   return c.json({ po })
 })
 
@@ -891,9 +1030,12 @@ app.delete('/api/pos/:id', async (c) => {
 
 app.post('/api/pos/:id/items', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
-  const po = await store.addPOItems(c.req.param('id'), body, actor)
+  await store.addPOItems(c.req.param('id'), body, actor)
+  await jrc.reallocateActivePOs(actor).catch(() => {})
+  const po = await jrc.getEnrichedPODetail(c.req.param('id'))
   return c.json({ po })
 })
 
@@ -913,6 +1055,119 @@ app.put('/api/pos/:id/payments/:paymentId', async (c) => {
   return c.json(result)
 })
 
+app.get('/api/delivery-notes', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  return cachedJsonResponse(c, 'delivery-notes', `delivery-notes:${store.mode}`, async () => {
+    const delivery_notes = await jrc.listDeliveryNotes()
+    return { delivery_notes }
+  })
+})
+
+app.post('/api/delivery-notes', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  const body = await c.req.json()
+  const delivery_note = await jrc.createDeliveryNote(body, actor)
+  return c.json({ delivery_note }, 201)
+})
+
+app.put('/api/delivery-notes/:id', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  const body = await c.req.json()
+  const delivery_note = await jrc.updateDeliveryNote(c.req.param('id'), body, actor)
+  return c.json({ delivery_note })
+})
+
+app.get('/api/sales-invoices', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  return cachedJsonResponse(c, 'sales-invoices', `sales-invoices:${store.mode}`, async () => {
+    const invoices = await jrc.listSalesInvoices()
+    return { invoices }
+  })
+})
+
+app.post('/api/sales-invoices', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  const body = await c.req.json()
+  const invoice = await jrc.createSalesInvoiceFromDN(body, actor)
+  return c.json({ invoice }, 201)
+})
+
+app.post('/api/sales-invoices/:id/cancel', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  const invoice = await jrc.cancelSalesInvoice(c.req.param('id'), actor)
+  return c.json({ invoice })
+})
+
+app.get('/api/customer-payments', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  return cachedJsonResponse(c, 'customer-payments', `customer-payments:${store.mode}`, () =>
+    jrc.listCustomerPaymentsAndLedgers(),
+  )
+})
+
+app.post('/api/customer-payments', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  const body = await c.req.json()
+  const payment = await jrc.recordCustomerPayment(body, actor)
+  return c.json({ payment }, 201)
+})
+
+app.post('/api/customer-payments/:id/cancel', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  const payment = await jrc.cancelCustomerPayment(c.req.param('id'), actor)
+  return c.json({ payment })
+})
+
+app.get('/api/returns', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  return cachedJsonResponse(c, 'returns', `returns:${store.mode}`, async () => {
+    const returns = await jrc.listGoodsReturns()
+    return { returns }
+  })
+})
+
+app.post('/api/returns', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  const body = await c.req.json()
+  const record = await jrc.createGoodsReturn(body, actor)
+  return c.json({ record }, 201)
+})
+
+app.post('/api/returns/:id/cancel', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  const record = await jrc.cancelGoodsReturn(c.req.param('id'), actor)
+  return c.json({ record })
+})
+
+app.get('/api/stock-movements', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const itemId = (c.req.query('item_id') || '').trim() || undefined
+  const limit = Number(c.req.query('limit') || 150)
+  const movements = await jrc.listStockMovements(itemId, Number.isFinite(limit) ? limit : 150)
+  return c.json({ movements })
+})
+
 app.get('/api/stock-opnames', async (c) => {
   const store = createStore(c.env)
   return cachedJsonResponse(c, 'stock-opnames', `stock-opnames:${store.mode}`, async () => {
@@ -923,24 +1178,30 @@ app.get('/api/stock-opnames', async (c) => {
 
 app.post('/api/stock-opnames', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
   const result = await store.createStockOpnameBatch(body, actor)
+  await jrc.reallocateActivePOs(actor).catch(() => {})
   return c.json(result, 201)
 })
 
 app.put('/api/stock-opnames/:id', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
   const record = await store.updateStockOpname(c.req.param('id'), body, actor)
+  await jrc.reallocateActivePOs(actor).catch(() => {})
   return c.json({ record })
 })
 
 app.delete('/api/stock-opnames/:id', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
   await store.deleteStockOpname(c.req.param('id'), actor)
+  await jrc.reallocateActivePOs(actor).catch(() => {})
   return c.json({ ok: true })
 })
 
@@ -956,17 +1217,19 @@ app.get('/api/activities', async (c) => {
 
 app.get('/api/settings', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   return cachedJsonResponse(c, 'settings', `settings:${store.mode}`, async () => {
-    const settings = await store.getSettings()
+    const settings = await jrc.getEnrichedSettings()
     return { settings }
   })
 })
 
 app.put('/api/settings', async (c) => {
   const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
   const body = await c.req.json()
-  const settings = await store.updateSettings(body, actor)
+  const settings = await jrc.updateEnrichedSettings(body, actor)
   return c.json({ settings })
 })
 

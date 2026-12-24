@@ -3,17 +3,21 @@ import autoTable, { type UserOptions } from 'jspdf-autotable'
 import type {
   ActivityLogRecord,
   AppSettings,
+  DeliveryNoteRecord,
+  GoodsReturnRecord,
   Item,
   POInvoiceSummary,
   POPaymentRecord,
   PurchaseOrderDetail,
   PurchaseOrderSummary,
   RecipeRecord,
+  SalesInvoiceRecord,
   StockInRecord,
   StockOpnameRecord,
   StockOutRecord,
 } from '@shared/types'
 import { formatDateID, formatDateTimeID, formatRupiah, roleLabel, terbilangRupiah } from './format'
+import { getActiveLocale, getDict } from '@/composables/useI18n'
 
 interface JsPDFWithAutoTable extends jsPDF {
   lastAutoTable?: { finalY: number }
@@ -1879,4 +1883,826 @@ export function downloadAllDataReportPdf(bundle: {
   addPageFooters(doc, storeName)
   const filePrefix = isAll ? 'laporan-lengkap-stokruang' : 'laporan-terpilih-stokruang'
   doc.save(`${filePrefix}-${new Date().toISOString().slice(0, 10)}.pdf`)
+}
+
+
+async function renderOfficialSalesDocumentPdf(params: {
+  title: string
+  headerMode: 'company_text' | 'stamp'
+  rightMetaPairs: Array<{ label: string; value: string; bold?: boolean }>
+  customerName: string
+  customerAddress: string
+  patientName: string
+  items: Array<{
+    kode_barang: string
+    code_jr_care: string
+    nama_barang: string
+    ukuran: string
+    satuan: string
+    qty: number
+    unit_price: number
+    subtotal: number
+  }>
+  subtotal: number
+  ppnPercent: number
+  ppnAmount: number
+  pphPercent?: number
+  pphAmount?: number
+  grandTotal: number
+  preparedBy?: string
+  approvedBy?: string
+  receivedBy?: string
+  settings: AppSettings | null
+  filename: string
+}): Promise<void> {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable
+  const s = params.settings
+  const p = getDict(getActiveLocale()).pdf
+  const BLACK: RGB = [0, 0, 0]
+  const WHITE: RGB = [255, 255, 255]
+
+  const leftX = 14
+  const rightEdge = 196
+  const topY = 14
+
+  let headerLeftBottomY = topY + 22
+
+  if (params.headerMode === 'stamp') {
+    const stampSrc = s?.company_stamp || '/gbw-stamp.png'
+    const stampData = await resolveLogoDataUrl(stampSrc)
+    if (stampData) {
+      try {
+        const fmt = stampData.includes('image/png') ? 'PNG' : 'JPEG'
+        const props = doc.getImageProperties(stampData)
+        const maxW = 66
+        const maxH = 22
+        const ratio = props.width && props.height ? props.width / props.height : 3
+        let drawW = maxW
+        let drawH = drawW / ratio
+        if (drawH > maxH) {
+          drawH = maxH
+          drawW = drawH * ratio
+        }
+        doc.addImage(stampData, fmt, leftX, topY, drawW, drawH, undefined, 'FAST')
+        headerLeftBottomY = topY + drawH + 3
+      } catch {
+      }
+    } else {
+      doc.setDrawColor(0, 0, 0)
+      doc.setLineWidth(0.35)
+      doc.rect(leftX, topY, 64, 18, 'S')
+      doc.setFont('helvetica', 'bold')
+      doc.setFontSize(9.5)
+      doc.setTextColor(0, 0, 0)
+      doc.text(pdfSafeText(s?.store_name || 'STEMPEL PERUSAHAAN'), leftX + 32, topY + 10.5, { align: 'center' })
+      headerLeftBottomY = topY + 21
+    }
+  } else {
+    const companyName = pdfSafeText((s?.store_name || 'PT. GLOBAL BAGJA WIRATAMA').toUpperCase())
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(12)
+    doc.setTextColor(0, 0, 0)
+    doc.text(companyName, leftX, topY + 4)
+    const nameWidth = Math.min(108, doc.getTextWidth(companyName))
+    doc.setDrawColor(0, 0, 0)
+    doc.setLineWidth(0.45)
+    doc.line(leftX, topY + 5.1, leftX + nameWidth, topY + 5.1)
+
+    let infoY = topY + 10
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(8.8)
+    doc.setTextColor(0, 0, 0)
+
+    if (s?.store_address) {
+      const addrLines = doc.splitTextToSize(pdfSafeText(s.store_address), 106)
+      doc.text(addrLines, leftX, infoY)
+      infoY += addrLines.length * 4.4
+    }
+
+    const phoneFax = [s?.store_phone, s?.company_fax].filter(Boolean).join(' / ')
+    if (phoneFax) {
+      doc.text(pdfSafeText(`Telp/fax : ${phoneFax}`), leftX, infoY)
+      infoY += 4.6
+    }
+
+    if (s?.company_email) {
+      doc.setFont('helvetica', 'bold')
+      doc.text(pdfSafeText(`e-mail  : ${s.company_email}`), leftX, infoY)
+      infoY += 4.6
+    }
+
+    headerLeftBottomY = Math.max(topY + 22, infoY + 2)
+  }
+
+  const legalLines: string[] = []
+  if (s?.company_siup) legalLines.push(`SIUP. No. ${s.company_siup}`)
+  if (s?.company_npwp) legalLines.push(`NPWP. No. ${s.company_npwp}`)
+  if (s?.company_ipak) legalLines.push(`IPAK. No. ${s.company_ipak}`)
+
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(8.5)
+  doc.setTextColor(0, 0, 0)
+  let legalY = topY + 4.5
+  for (const line of legalLines) {
+    doc.text(pdfSafeText(line), rightEdge, legalY, { align: 'right' })
+    legalY += 5.2
+  }
+
+  const metaY = Math.max(headerLeftBottomY + 5, legalY + 5, 42)
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(8.8)
+  doc.setTextColor(0, 0, 0)
+  doc.text(p.custLabel, leftX, metaY)
+  doc.text(':', leftX + 15, metaY)
+
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(11)
+  doc.setTextColor(0, 0, 0)
+  doc.text(pdfSafeText(params.customerName || '-'), leftX + 19, metaY, { maxWidth: 94 })
+
+  let custBottomY = metaY + 5
+  if (params.customerAddress) {
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(8.6)
+    doc.setTextColor(0, 0, 0)
+    const custAddrLines = doc.splitTextToSize(pdfSafeText(params.customerAddress), 94)
+    doc.text(custAddrLines, leftX + 19, metaY + 5.2)
+    custBottomY = metaY + 5.2 + custAddrLines.length * 4.2
+  }
+
+  const metaRightLabelX = 132
+  const metaRightColonX = 152
+  const metaRightValX = 155
+  let rY = metaY
+  for (const pair of params.rightMetaPairs) {
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(8.6)
+    doc.setTextColor(0, 0, 0)
+    doc.text(pdfSafeText(pair.label), metaRightLabelX, rY)
+    doc.text(':', metaRightColonX, rY)
+    doc.setFont('helvetica', pair.bold ? 'bold' : 'normal')
+    doc.setTextColor(0, 0, 0)
+    doc.text(pdfSafeText(pair.value), metaRightValX, rY, { maxWidth: 41 })
+    rY += 5.2
+  }
+
+  const titleY = Math.max(custBottomY + 5, rY + 4)
+  doc.setFont('helvetica', 'bolditalic')
+  doc.setFontSize(12)
+  doc.setTextColor(0, 0, 0)
+  doc.text(params.title, 105, titleY, { align: 'center' })
+
+  doc.setDrawColor(0, 0, 0)
+  doc.setLineWidth(0.55)
+  doc.line(leftX, titleY + 2.2, 78, titleY + 2.2)
+  doc.line(132, titleY + 2.2, rightEdge, titleY + 2.2)
+  doc.setLineWidth(0.25)
+  doc.line(leftX, titleY + 3.2, rightEdge, titleY + 3.2)
+
+  const tableRows: Array<Array<string | Record<string, unknown>>> = params.items.map((it, idx) => {
+    const namaFull = it.ukuran ? `${it.nama_barang} (${it.ukuran})` : it.nama_barang
+    return [
+      String(idx + 1),
+      it.kode_barang || '-',
+      it.code_jr_care || '-',
+      namaFull,
+      `${it.qty} ${it.satuan}`,
+      `${formatRupiah(it.unit_price)}/${it.satuan}`,
+      formatRupiah(it.subtotal),
+    ]
+  })
+
+  tableRows.push([
+    {
+      content: p.subtotal,
+      colSpan: 6,
+      styles: { halign: 'right', fontStyle: 'bold', fillColor: WHITE, textColor: BLACK },
+    },
+    {
+      content: formatRupiah(params.subtotal),
+      styles: { halign: 'right', fontStyle: 'bold', fillColor: WHITE, textColor: BLACK },
+    },
+  ])
+
+  tableRows.push([
+    {
+      content: `PPN ${params.ppnPercent}%`,
+      colSpan: 6,
+      styles: { halign: 'right', fontStyle: 'bold', fillColor: WHITE, textColor: BLACK },
+    },
+    {
+      content: formatRupiah(params.ppnAmount),
+      styles: { halign: 'right', fontStyle: 'bold', fillColor: WHITE, textColor: BLACK },
+    },
+  ])
+
+  if (params.pphPercent && params.pphPercent > 0) {
+    tableRows.push([
+      {
+        content: `PPh ${params.pphPercent}%`,
+        colSpan: 6,
+        styles: { halign: 'right', fontStyle: 'bold', fillColor: WHITE, textColor: BLACK },
+      },
+      {
+        content: formatRupiah(params.pphAmount || 0),
+        styles: { halign: 'right', fontStyle: 'bold', fillColor: WHITE, textColor: BLACK },
+      },
+    ])
+  }
+
+  tableRows.push([
+    {
+      content: p.grandTotal,
+      colSpan: 6,
+      styles: {
+        halign: 'right',
+        fontStyle: 'bold',
+        fillColor: WHITE,
+        textColor: BLACK,
+        fontSize: 9.2,
+      },
+    },
+    {
+      content: formatRupiah(params.grandTotal),
+      styles: {
+        halign: 'right',
+        fontStyle: 'bold',
+        fillColor: WHITE,
+        textColor: BLACK,
+        fontSize: 9.2,
+      },
+    },
+  ])
+
+  safeAutoTable(doc, {
+    startY: titleY + 6.5,
+    head: [[p.colNo, p.colCode, p.colJrCare, p.colName, p.colQty, p.colPrice, p.colTotal]],
+    body: tableRows,
+    theme: 'grid',
+    alternateRowStyles: {
+      fillColor: WHITE,
+    },
+    styles: {
+      textColor: BLACK,
+      lineColor: BLACK,
+      lineWidth: 0.3,
+    },
+    headStyles: {
+      fontSize: 8.3,
+      fontStyle: 'bold',
+      fillColor: WHITE,
+      textColor: BLACK,
+      lineColor: BLACK,
+      lineWidth: 0.35,
+      halign: 'center',
+    },
+    bodyStyles: {
+      fontSize: 8.2,
+      fillColor: WHITE,
+      textColor: BLACK,
+      lineColor: BLACK,
+      lineWidth: 0.28,
+    },
+    columnStyles: {
+      0: { cellWidth: 10, halign: 'center' },
+      1: { cellWidth: 24, halign: 'center' },
+      2: { cellWidth: 26, halign: 'center' },
+      3: { cellWidth: 52, halign: 'left' },
+      4: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+      5: { cellWidth: 26, halign: 'right' },
+      6: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
+    },
+  })
+
+  let y = (doc.lastAutoTable?.finalY ?? titleY + 60) + 8
+  if (y > 225) {
+    doc.addPage()
+    y = 22
+  }
+
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(9)
+  doc.setTextColor(0, 0, 0)
+  doc.text(p.patientLabel, leftX + 2, y)
+  doc.text(':', leftX + 28, y)
+  doc.setFont('helvetica', 'bold')
+  doc.text(pdfSafeText(params.patientName || '-'), leftX + 32, y)
+
+  doc.setFont('helvetica', 'italic')
+  doc.setFontSize(7.8)
+  doc.setTextColor(0, 0, 0)
+  doc.text(pdfSafeText(`${p.inWordsLabel}: ${terbilangRupiah(params.grandTotal)}`), leftX + 2, y + 6, { maxWidth: 176 })
+
+  const sigY = y + 18
+  const cols = [
+    { label: p.preparedBy, name: params.preparedBy || '', cx: 42 },
+    { label: p.approvedBy, name: params.approvedBy || '', cx: 105 },
+    { label: p.receivedBy, name: params.receivedBy || '', cx: 168 },
+  ]
+  for (const col of cols) {
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(8.5)
+    doc.setTextColor(0, 0, 0)
+    doc.text(col.label, col.cx, sigY, { align: 'center' })
+
+    doc.setDrawColor(0, 0, 0)
+    doc.setLineWidth(0.3)
+    doc.line(col.cx - 21, sigY + 19, col.cx + 21, sigY + 19)
+
+    if (col.name) {
+      doc.setFont('helvetica', 'bold')
+      doc.setFontSize(8.2)
+      doc.setTextColor(0, 0, 0)
+      doc.text(pdfSafeText(col.name), col.cx, sigY + 23.5, { align: 'center' })
+    }
+  }
+
+  const bankName = s?.bank_name || 'Bank BNI'
+  const bankNo = s?.bank_account_number || '231407343'
+  const bankHolder = s?.bank_account_holder || s?.store_name || 'PT Global Bagja Wiratama'
+  const bankY = Math.min(248, sigY + 30)
+
+  doc.setFillColor(255, 255, 255)
+  doc.setDrawColor(0, 0, 0)
+  doc.setLineWidth(0.35)
+  doc.rect(leftX, bankY, 82, 22, 'S')
+
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(8)
+  doc.setTextColor(0, 0, 0)
+  doc.text(p.bankTitle, leftX + 4, bankY + 5.8)
+
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(9.2)
+  doc.setTextColor(0, 0, 0)
+  doc.text(pdfSafeText(`${bankName} ${bankNo}`), leftX + 4, bankY + 12)
+
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(8.5)
+  doc.setTextColor(0, 0, 0)
+  doc.text(pdfSafeText(bankHolder), leftX + 4, bankY + 17.6)
+
+  drawCompanyContactFooterBW(doc, s)
+
+  doc.save(params.filename)
+}
+
+function drawCompanyContactFooterBW(doc: JsPDFWithAutoTable, s: AppSettings | null): void {
+  const address = pdfSafeText((s?.store_address || '').trim())
+  const phone = pdfSafeText((s?.store_phone || '').trim())
+  const email = pdfSafeText((s?.company_email || '').trim())
+  if (!address && !phone && !email) return
+
+  const pageCount = doc.getNumberOfPages()
+  for (let p = 1; p <= pageCount; p += 1) {
+    doc.setPage(p)
+    const barX = 14
+    const barY = 276
+    const barW = 182
+    const barH = 12
+
+    doc.setFillColor(255, 255, 255)
+    doc.setDrawColor(0, 0, 0)
+    doc.setLineWidth(0.45)
+    doc.roundedRect(barX, barY, barW, barH, 2.5, 2.5, 'FD')
+
+    const midY = barY + barH / 2
+    doc.setDrawColor(0, 0, 0)
+    doc.setTextColor(0, 0, 0)
+
+    const addrColX = barX + 4
+    const phoneColX = barX + 94
+    const emailColX = barX + 139
+
+    doc.setLineWidth(0.35)
+    doc.circle(addrColX + 2.5, midY, 2.5, 'S')
+    doc.circle(addrColX + 2.5, midY - 0.5, 0.8, 'F')
+    doc.line(addrColX + 2.5, midY + 0.3, addrColX + 2.5, midY + 1.8)
+
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(7.2)
+    if (address) {
+      const addrLines = doc.splitTextToSize(address, 80).slice(0, 2)
+      const textStartY = addrLines.length > 1 ? midY - 1.2 : midY + 1
+      doc.text(addrLines, addrColX + 7, textStartY)
+    } else {
+      doc.text('-', addrColX + 7, midY + 1)
+    }
+
+    doc.setLineWidth(0.25)
+    doc.line(phoneColX - 3, barY + 2.5, phoneColX - 3, barY + barH - 2.5)
+
+    doc.setLineWidth(0.35)
+    doc.circle(phoneColX + 2.5, midY, 2.5, 'S')
+    doc.setLineWidth(0.45)
+    doc.line(phoneColX + 1.7, midY - 0.9, phoneColX + 3.3, midY + 0.9)
+
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(7.2)
+    doc.text(phone ? `Telp : ${phone}` : 'Telp : -', phoneColX + 6.5, midY + 1, { maxWidth: 34 })
+
+    doc.setLineWidth(0.25)
+    doc.line(emailColX - 3, barY + 2.5, emailColX - 3, barY + barH - 2.5)
+
+    doc.setLineWidth(0.35)
+    doc.circle(emailColX + 2.5, midY, 2.5, 'S')
+    doc.rect(emailColX + 1.1, midY - 1, 2.8, 2, 'S')
+    doc.line(emailColX + 1.1, midY - 1, emailColX + 2.5, midY + 0.2)
+    doc.line(emailColX + 3.9, midY - 1, emailColX + 2.5, midY + 0.2)
+
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(7.2)
+    doc.text(email || '-', emailColX + 6.5, midY + 1, { maxWidth: 35 })
+  }
+}
+
+export async function downloadGoodsReturnPdf(
+  ret: GoodsReturnRecord,
+  settings: AppSettings | null,
+): Promise<void> {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable
+  const s = settings
+  const BLACK: RGB = [0, 0, 0]
+  const WHITE: RGB = [255, 255, 255]
+  const leftX = 14
+  const topY = 14
+
+  const stampSrc = s?.company_stamp || '/gbw-stamp.png'
+  const stampData = await resolveLogoDataUrl(stampSrc)
+  let stampBottomY = topY + 22
+  if (stampData) {
+    try {
+      const fmt = stampData.includes('image/png') ? 'PNG' : 'JPEG'
+      const props = doc.getImageProperties(stampData)
+      const maxW = 66
+      const maxH = 22
+      const ratio = props.width && props.height ? props.width / props.height : 3
+      let drawW = maxW
+      let drawH = drawW / ratio
+      if (drawH > maxH) {
+        drawH = maxH
+        drawW = drawH * ratio
+      }
+      doc.addImage(stampData, fmt, leftX, topY, drawW, drawH, undefined, 'FAST')
+      stampBottomY = topY + drawH + 4
+    } catch {
+    }
+  }
+
+  const titleY = Math.max(stampBottomY + 8, 48)
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(14)
+  doc.setTextColor(0, 0, 0)
+  doc.text('NOTA RETUR BARANG', 105, titleY, { align: 'center' })
+
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(8.5)
+  doc.text(
+    pdfSafeText(`No. Retur : ${ret.return_number}   |   Tanggal : ${formatDateID(ret.return_date)}`),
+    105,
+    titleY + 6,
+    { align: 'center' },
+  )
+
+  let y = titleY + 16
+  const drawPartyBlock = (
+    heading: string,
+    nama: string,
+    alamat: string,
+    kontak: string,
+  ) => {
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(9.5)
+    doc.setTextColor(0, 0, 0)
+    doc.text(heading, leftX, y)
+    y += 5.5
+
+    const rows: Array<[string, string]> = [
+      ['Nama', nama || '-'],
+      ['Alamat', alamat || '-'],
+      ['Kontak', kontak || ''],
+    ]
+    for (const [label, val] of rows) {
+      doc.setFont('helvetica', 'bold')
+      doc.setFontSize(9)
+      doc.text(label, leftX, y)
+      doc.text(':', leftX + 24, y)
+      doc.setFont('helvetica', 'normal')
+      const wrapped = doc.splitTextToSize(pdfSafeText(val), 150)
+      doc.text(wrapped, leftX + 28, y)
+      y += Math.max(5.2, wrapped.length * 4.6)
+    }
+    y += 4
+  }
+
+  drawPartyBlock(
+    'Penerima',
+    s?.store_name || 'PT. Global Bagja Wiratama',
+    s?.store_address || '',
+    s?.store_phone || '',
+  )
+  drawPartyBlock(
+    'Pengirim',
+    ret.customer_name || '-',
+    ret.customer_address || '',
+    ret.customer_phone || '',
+  )
+
+  safeAutoTable(doc, {
+    startY: y + 2,
+    head: [['No. Invoice', 'Nama Pasien', 'Deskripsi Barang', 'Jumlah', 'Alasan Retur']],
+    body: ret.items.map((it) => [
+      ret.invoice_number || ret.dn_number || '-',
+      ret.patient_name || '-',
+      `${it.nama_barang}${it.ukuran ? ` (${it.ukuran})` : ''}${it.code_jr_care ? ` [JR: ${it.code_jr_care}]` : ''}`,
+      `${it.qty} ${it.satuan}`,
+      it.reason || '-',
+    ]),
+    theme: 'grid',
+    alternateRowStyles: { fillColor: WHITE },
+    styles: {
+      textColor: BLACK,
+      lineColor: BLACK,
+      lineWidth: 0.35,
+      fontSize: 8.8,
+      cellPadding: { top: 3, right: 3, bottom: 3, left: 3 },
+    },
+    headStyles: {
+      fillColor: WHITE,
+      textColor: BLACK,
+      fontStyle: 'bold',
+      halign: 'center',
+      lineColor: BLACK,
+      lineWidth: 0.4,
+    },
+    bodyStyles: {
+      fillColor: WHITE,
+      textColor: BLACK,
+      lineColor: BLACK,
+      lineWidth: 0.35,
+    },
+    columnStyles: {
+      0: { cellWidth: 32, halign: 'left' },
+      1: { cellWidth: 38, halign: 'left' },
+      2: { cellWidth: 58, halign: 'left' },
+      3: { cellWidth: 20, halign: 'center', fontStyle: 'bold' },
+      4: { cellWidth: 34, halign: 'center' },
+    },
+  })
+
+  const afterY = (doc.lastAutoTable?.finalY ?? y + 36) + 9
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(9)
+  doc.setTextColor(0, 0, 0)
+  doc.text(
+    pdfSafeText(
+      `Ketentuan Retur : ${ret.terms || 'Barang yang di kembalikan masih dalam keadaan baik dan segel utuh'}`,
+    ),
+    leftX,
+    afterY,
+    { maxWidth: 182 },
+  )
+
+  const sigY = Math.min(238, afterY + 22)
+  const sigCols = [
+    { label: 'Pengirim :', cx: 52 },
+    { label: 'Penerima :', cx: 158 },
+  ]
+  for (const col of sigCols) {
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(8.8)
+    doc.text(col.label, col.cx, sigY, { align: 'center' })
+    doc.setDrawColor(0, 0, 0)
+    doc.setLineWidth(0.3)
+    doc.line(col.cx - 24, sigY + 18, col.cx + 24, sigY + 18)
+  }
+
+  drawCompanyContactFooterBW(doc, s)
+
+  const safeNo = ret.return_number.replace(/[^a-zA-Z0-9._-]+/g, '-')
+  doc.save(`Nota-Retur-${safeNo}.pdf`)
+}
+
+export function downloadDeliveryNoteReportPdf(
+  records: DeliveryNoteRecord[],
+  settings: AppSettings | null,
+): void {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable
+  const storeName = settings?.store_name || 'Stokruang'
+  const todayLabel = formatDateID(new Date().toISOString().slice(0, 10))
+  const active = records.filter((r) => r.status !== 'cancelled')
+  const totalGrand = active.reduce((s, r) => s + r.grand_total, 0)
+  const totalUnits = active.reduce((s, r) => s + r.items.reduce((a, b) => a + b.qty, 0), 0)
+
+  drawHeader(doc, settings, 'LAPORAN SURAT JALAN (DELIVERY NOTE)', todayLabel, 'PENGIRIMAN BARANG')
+  const y = drawReportMetaBanner(doc, todayLabel, `${records.length} dokumen surat jalan`, [
+    { label: 'Total Surat Jalan', value: String(records.length), accent: BRAND_TABLE_HEAD },
+    { label: 'Aktif / Terkirim', value: String(active.length), accent: BRAND_DEEP },
+    { label: 'Total Unit Dikirim', value: `${totalUnits} unit`, accent: BRAND_DEEP },
+    { label: 'Total Nilai Kirim', value: formatRupiah(totalGrand), accent: SEMANTIC_GREEN, valueColor: SEMANTIC_GREEN },
+  ])
+
+  safeAutoTable(doc, {
+    startY: y,
+    head: [['No', 'DN no.', 'Tanggal', 'Sumber / PO', 'Pelanggan & Pasien', 'Rincian Barang', 'Total', 'Status']],
+    body: records.map((r, i) => [
+      String(i + 1),
+      r.dn_number,
+      formatDateID(r.po_date || r.delivery_date),
+      r.source_type === 'po' ? r.po_number : 'Non-PO',
+      `${r.customer_name}${r.patient_name ? `\nPasien: ${r.patient_name}` : ''}`,
+      r.items.map((it) => `${it.nama_barang} (${it.qty} ${it.satuan})`).join(', '),
+      formatRupiah(r.grand_total),
+      r.status === 'cancelled' ? 'Dibatalkan' : r.status === 'delivered' ? 'Diterima' : 'Dikirim',
+    ]),
+    theme: 'grid',
+    headStyles: { fontSize: 7.6 },
+    bodyStyles: { fontSize: 7.4 },
+    columnStyles: {
+      0: { cellWidth: 8, halign: 'center' },
+      1: { cellWidth: 26, halign: 'center', fontStyle: 'bold' },
+      2: { cellWidth: 21, halign: 'center' },
+      3: { cellWidth: 19, halign: 'center' },
+      4: { cellWidth: 32, halign: 'left' },
+      5: { cellWidth: 36, halign: 'left' },
+      6: { cellWidth: 24, halign: 'right', fontStyle: 'bold' },
+      7: { cellWidth: 16, halign: 'center' },
+    },
+  })
+
+  addPageFooters(doc, storeName)
+  doc.save(`laporan-surat-jalan-${new Date().toISOString().slice(0, 10)}.pdf`)
+}
+
+export function downloadSalesInvoiceReportPdf(
+  records: SalesInvoiceRecord[],
+  settings: AppSettings | null,
+): void {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable
+  const storeName = settings?.store_name || 'Stokruang'
+  const todayLabel = formatDateID(new Date().toISOString().slice(0, 10))
+  const active = records.filter((r) => r.status !== 'cancelled')
+  const totalBilled = active.reduce((s, r) => s + r.grand_total, 0)
+  const totalPaid = active.reduce((s, r) => s + r.paid_amount, 0)
+  const totalRem = active.reduce((s, r) => s + r.remaining_amount, 0)
+
+  drawHeader(doc, settings, 'LAPORAN FAKTUR PENJUALAN', todayLabel, 'PENAGIHAN & PIUTANG')
+  const y = drawReportMetaBanner(doc, todayLabel, `${records.length} faktur penjualan`, [
+    { label: 'Total Faktur', value: String(records.length), accent: BRAND_TABLE_HEAD },
+    { label: 'Total Tagihan', value: formatRupiah(totalBilled), accent: BRAND_DEEP },
+    { label: 'Total Dibayar', value: formatRupiah(totalPaid), accent: SEMANTIC_GREEN, valueColor: SEMANTIC_GREEN },
+    { label: 'Sisa Piutang', value: formatRupiah(totalRem), accent: SEMANTIC_RED, valueColor: totalRem > 0 ? SEMANTIC_RED : SEMANTIC_GREEN },
+  ])
+
+  safeAutoTable(doc, {
+    startY: y,
+    head: [['No', 'No. Faktur', 'Ref. DN', 'Tanggal', 'Pelanggan & Pasien', 'Tagihan', 'Dibayar', 'Sisa', 'Status']],
+    body: records.map((r, i) => [
+      String(i + 1),
+      r.invoice_number,
+      r.dn_number,
+      formatDateID(r.invoice_date),
+      `${r.customer_name}${r.patient_name ? `\nPasien: ${r.patient_name}` : ''}`,
+      formatRupiah(r.grand_total),
+      formatRupiah(r.paid_amount),
+      formatRupiah(r.remaining_amount),
+      r.status === 'paid' ? 'Lunas' : r.status === 'partial' ? 'Sebagian' : r.status === 'cancelled' ? 'Batal' : 'Belum Lunas',
+    ]),
+    theme: 'grid',
+    headStyles: { fontSize: 7.4 },
+    bodyStyles: { fontSize: 7.3 },
+    columnStyles: {
+      0: { cellWidth: 8, halign: 'center' },
+      1: { cellWidth: 25, halign: 'center', fontStyle: 'bold' },
+      2: { cellWidth: 24, halign: 'center' },
+      3: { cellWidth: 19, halign: 'center' },
+      4: { cellWidth: 32, halign: 'left' },
+      5: { cellWidth: 20, halign: 'right', fontStyle: 'bold' },
+      6: { cellWidth: 20, halign: 'right', textColor: SEMANTIC_GREEN },
+      7: { cellWidth: 20, halign: 'right', textColor: SEMANTIC_RED, fontStyle: 'bold' },
+      8: { cellWidth: 14, halign: 'center' },
+    },
+  })
+
+  addPageFooters(doc, storeName)
+  doc.save(`laporan-faktur-penjualan-${new Date().toISOString().slice(0, 10)}.pdf`)
+}
+
+export function downloadGoodsReturnReportPdf(
+  records: GoodsReturnRecord[],
+  settings: AppSettings | null,
+): void {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable
+  const storeName = settings?.store_name || 'Stokruang'
+  const todayLabel = formatDateID(new Date().toISOString().slice(0, 10))
+  const active = records.filter((r) => r.status !== 'cancelled')
+  const totalQty = active.reduce((s, r) => s + r.total_qty, 0)
+
+  drawHeader(doc, settings, 'LAPORAN RETUR BARANG (BALIKAN)', todayLabel, 'PENGEMBALIAN BARANG')
+  const y = drawReportMetaBanner(doc, todayLabel, `${records.length} nota retur barang`, [
+    { label: 'Total Nota Retur', value: String(records.length), accent: BRAND_TABLE_HEAD },
+    { label: 'Retur Aktif', value: String(active.length), accent: BRAND_DEEP },
+    { label: 'Total Unit Balikan', value: `+${totalQty} unit`, accent: SEMANTIC_GREEN, valueColor: SEMANTIC_GREEN },
+    { label: 'Dibatalkan', value: String(records.length - active.length), accent: SEMANTIC_RED },
+  ])
+
+  const bodyRows: string[][] = []
+  let rowNo = 1
+  for (const r of records) {
+    for (const it of r.items) {
+      bodyRows.push([
+        String(rowNo++),
+        r.return_number,
+        formatDateID(r.return_date),
+        r.invoice_number || r.dn_number,
+        `${r.customer_name}${r.patient_name ? `\nPasien: ${r.patient_name}` : ''}`,
+        `${it.nama_barang}${it.ukuran ? ` (${it.ukuran})` : ''}${it.code_jr_care ? ` [${it.code_jr_care}]` : ''}`,
+        `+${it.qty} ${it.satuan}`,
+        it.reason || '-',
+        r.status === 'cancelled' ? 'Batal' : 'Masuk Stok',
+      ])
+    }
+  }
+
+  safeAutoTable(doc, {
+    startY: y,
+    head: [['No', 'No. Retur', 'Tanggal', 'Ref. Invoice/DN', 'Pengirim & Pasien', 'Barang', 'Qty', 'Alasan Retur', 'Status']],
+    body: bodyRows,
+    theme: 'grid',
+    headStyles: { fontSize: 7.2 },
+    bodyStyles: { fontSize: 7.2 },
+    columnStyles: {
+      0: { cellWidth: 8, halign: 'center' },
+      1: { cellWidth: 23, halign: 'center', fontStyle: 'bold' },
+      2: { cellWidth: 18, halign: 'center' },
+      3: { cellWidth: 23, halign: 'center' },
+      4: { cellWidth: 28, halign: 'left' },
+      5: { cellWidth: 30, halign: 'left' },
+      6: { cellWidth: 15, halign: 'center', fontStyle: 'bold', textColor: SEMANTIC_GREEN },
+      7: { cellWidth: 23, halign: 'left' },
+      8: { cellWidth: 14, halign: 'center' },
+    },
+  })
+
+  addPageFooters(doc, storeName)
+  doc.save(`laporan-retur-barang-${new Date().toISOString().slice(0, 10)}.pdf`)
+}
+
+export async function downloadDeliveryNotePdf(
+  dn: DeliveryNoteRecord,
+  settings: AppSettings | null,
+): Promise<void> {
+  const safeNo = dn.dn_number.replace(/[^a-zA-Z0-9._-]+/g, '-')
+  const orderDateText = formatDateID(dn.po_date || dn.delivery_date)
+  await renderOfficialSalesDocumentPdf({
+    title: 'DELIVERY NOTE',
+    headerMode: 'company_text',
+    rightMetaPairs: [
+      { label: 'DN no.', value: dn.dn_number, bold: true },
+      { label: 'Date', value: orderDateText, bold: false },
+    ],
+    customerName: dn.customer_name,
+    customerAddress: dn.customer_address,
+    patientName: dn.patient_name,
+    items: dn.items,
+    subtotal: dn.subtotal,
+    ppnPercent: dn.ppn_percent,
+    ppnAmount: dn.ppn_amount,
+    grandTotal: dn.grand_total,
+    preparedBy: dn.prepared_by,
+    approvedBy: dn.approved_by,
+    receivedBy: dn.received_by,
+    settings,
+    filename: `Delivery-Note-${safeNo}.pdf`,
+  })
+}
+
+export async function downloadSalesInvoicePdf(
+  inv: SalesInvoiceRecord,
+  settings: AppSettings | null,
+): Promise<void> {
+  const safeNo = inv.invoice_number.replace(/[^a-zA-Z0-9._-]+/g, '-')
+  const p = getDict(getActiveLocale()).pdf
+  await renderOfficialSalesDocumentPdf({
+    title: p.invTitle,
+    headerMode: 'stamp',
+    rightMetaPairs: [
+      { label: p.invNoLabel, value: inv.invoice_number, bold: true },
+      { label: 'DN no.', value: inv.dn_number, bold: false },
+      { label: 'Date', value: formatDateID(inv.invoice_date), bold: false },
+    ],
+    customerName: inv.customer_name,
+    customerAddress: inv.customer_address,
+    patientName: inv.patient_name,
+    items: inv.items,
+    subtotal: inv.subtotal,
+    ppnPercent: inv.ppn_percent,
+    ppnAmount: inv.ppn_amount,
+    pphPercent: inv.pph_percent,
+    pphAmount: inv.pph_amount,
+    grandTotal: inv.grand_total,
+    preparedBy: inv.created_by_name,
+    settings,
+    filename: `${getActiveLocale() === 'en' ? 'Sales-Invoice' : 'Faktur-Penjualan'}-${safeNo}.pdf`,
+  })
 }

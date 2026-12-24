@@ -37,7 +37,15 @@ export function useSyncOnActivate(
   onActivated(() => {
     isActive = true
     if (computeSignature() !== seenSig) {
-      triggerSync()
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => {
+          if (isActive && computeSignature() !== seenSig) {
+            triggerSync()
+          }
+        })
+      } else {
+        triggerSync()
+      }
     }
   })
 

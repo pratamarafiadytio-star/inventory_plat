@@ -15,6 +15,7 @@ import {
   Package,
   Pencil,
   Plus,
+  Power,
   Search,
   Trash2,
   Upload,
@@ -27,6 +28,7 @@ import { formatDateTimeID, formatQtySummary, formatRupiah, todayISO } from '@/li
 import { downloadStockMovementReportPdf } from '@/lib/pdf'
 import { exportStockMovementCsv } from '@/lib/export'
 import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
+import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
@@ -36,6 +38,7 @@ import SearchableSelect, { type SelectOption } from '@/components/SearchableSele
 import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
 
 const toast = useToast()
+const { dict, isEn } = useI18n()
 
 const items = ref<Item[]>([])
 const settings = ref<AppSettings | null>(null)
@@ -58,7 +61,9 @@ const savingQuickOption = ref(false)
 
 const form = reactive({
   kode: '',
+  code_jr_care: '',
   nama: '',
+  spesifikasi: '',
   ukuran: '',
   satuan: 'pcs',
   harga: 0,
@@ -203,8 +208,33 @@ const duplicateCodeItem = computed<Item | null>(() => {
   )
 })
 
+const duplicateSpecItem = computed<Item | null>(() => {
+  const n = form.nama.trim().toLowerCase()
+  const u = form.ukuran.trim().toLowerCase()
+  const s = activeUnit.value.toLowerCase()
+  const sp = form.spesifikasi.trim().toLowerCase()
+  if (!n || !u) return null
+  return (
+    items.value.find(
+      (it) =>
+        it.id !== editingId.value &&
+        it.nama.trim().toLowerCase() === n &&
+        (it.spesifikasi || '').trim().toLowerCase() === sp &&
+        it.ukuran.trim().toLowerCase() === u &&
+        it.satuan.trim().toLowerCase() === s,
+    ) || null
+  )
+})
+
 const recommendedItemCode = computed(() =>
-  suggestNextCode(existingItemCodes.value, duplicateCodeItem.value ? form.kode : form.kode, 'BRG-', 3),
+  suggestNextCode(existingItemCodes.value, form.kode, 'BRG-', 3),
+)
+
+const isUsingRecommendedCode = computed(
+  () =>
+    !duplicateCodeItem.value &&
+    Boolean(form.kode.trim()) &&
+    normalizeCodeKey(form.kode) === normalizeCodeKey(recommendedItemCode.value),
 )
 
 function applyRecommendedItemCode() {
@@ -225,11 +255,14 @@ watch(
 const filteredItems = computed(() => {
   const q = search.value.trim().toLowerCase()
   return items.value.filter((it) => {
-    if (onlyLowStock.value && it.stok > lowStockThreshold.value) return false
+    const avail = it.available_stock ?? it.stok
+    if (onlyLowStock.value && avail > lowStockThreshold.value) return false
     if (!q) return true
     return (
       it.kode.toLowerCase().includes(q) ||
+      (it.code_jr_care || '').toLowerCase().includes(q) ||
       it.nama.toLowerCase().includes(q) ||
+      (it.spesifikasi || '').toLowerCase().includes(q) ||
       it.ukuran.toLowerCase().includes(q) ||
       it.satuan.toLowerCase().includes(q)
     )
@@ -268,10 +301,11 @@ const { markSynced } = useSyncOnActivate(() => loadData(true), ['items', 'settin
 
 function openCreate() {
   editingId.value = null
-  const hasMasterNames = itemNameOptions.value.length > 0
-  nameInputMode.value = hasMasterNames ? 'select' : 'manual'
+  nameInputMode.value = 'manual'
   form.kode = ''
-  form.nama = hasMasterNames ? itemNameOptions.value[0] : ''
+  form.code_jr_care = ''
+  form.nama = ''
+  form.spesifikasi = ''
   form.ukuran = sizeOptions.value[0] || ''
   form.satuan = unitOptions.value[0] || 'pcs'
   form.harga = 0
@@ -287,7 +321,9 @@ function openEdit(item: Item, fromDetail = false) {
   const inMaster = itemNameOptions.value.some((n) => n.toLowerCase() === item.nama.toLowerCase())
   nameInputMode.value = inMaster ? 'select' : 'manual'
   form.kode = item.kode
+  form.code_jr_care = item.code_jr_care || ''
   form.nama = item.nama
+  form.spesifikasi = item.spesifikasi || ''
   form.ukuran = item.ukuran
   form.satuan = item.satuan || unitOptions.value[0] || 'pcs'
   form.harga = item.harga
@@ -404,6 +440,12 @@ async function handleSave() {
     )
     return
   }
+  if (duplicateSpecItem.value) {
+    toast.error(
+      `Barang "${form.nama.trim()}" ukuran "${form.ukuran.trim()}" (${activeUnit.value}) sudah terdaftar dengan kode "${duplicateSpecItem.value.kode}".`,
+    )
+    return
+  }
   if (!form.ukuran.trim()) {
     toast.error('Ukuran wajib dipilih.')
     return
@@ -413,7 +455,9 @@ async function handleSave() {
     if (editingId.value) {
       const res = await api.items.update(editingId.value, {
         kode: form.kode,
+        code_jr_care: form.code_jr_care,
         nama: form.nama,
+        spesifikasi: form.spesifikasi,
         ukuran: form.ukuran,
         satuan: activeUnit.value,
         harga: Number(form.harga),
@@ -426,7 +470,9 @@ async function handleSave() {
     } else {
       const res = await api.items.create({
         kode: form.kode,
+        code_jr_care: form.code_jr_care,
         nama: form.nama,
+        spesifikasi: form.spesifikasi,
         ukuran: form.ukuran,
         satuan: activeUnit.value,
         harga: Number(form.harga),
@@ -471,6 +517,18 @@ async function handleSave() {
     toast.error(err instanceof Error ? err.message : 'Gagal menyimpan data barang.')
   } finally {
     saving.value = false
+  }
+}
+
+async function toggleItemActive(item: Item) {
+  try {
+    const nextActive = item.is_active === false
+    const res = await api.items.toggleStatus(item.id, nextActive)
+    items.value = items.value.map((x) => (x.id === res.item.id ? res.item : x))
+    markSynced()
+    toast.success(`Barang "${item.nama}" ${nextActive ? 'diaktifkan kembali' : 'dinonaktifkan'}.`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal mengubah status barang.')
   }
 }
 
@@ -593,12 +651,12 @@ onMounted(loadData)
             v-model="search"
             type="text"
             class="input input-with-icon"
-            placeholder="Cari kode, nama barang, atau ukuran..."
+            :placeholder="isEn ? 'Search code, JR Care code, item name, size...' : 'Cari kode, Kode JR Care, nama barang, atau ukuran...'"
           />
         </div>
         <label class="precision-check-pill" :class="{ active: onlyLowStock }">
           <input v-model="onlyLowStock" type="checkbox" />
-          <span>Stok menipis (&le; {{ lowStockThreshold }})</span>
+          <span>{{ isEn ? 'Low stock' : 'Stok menipis' }} (&le; {{ lowStockThreshold }})</span>
         </label>
       </div>
 
@@ -606,20 +664,20 @@ onMounted(loadData)
         <div class="precision-tabs-inline">
           <button type="button" class="tab-btn" :class="{ active: viewMode === 'table' }" @click="viewMode = 'table'">
             <List :size="15" />
-            Tabel
+            {{ isEn ? 'Table' : 'Tabel' }}
           </button>
           <button type="button" class="tab-btn" :class="{ active: viewMode === 'gallery' }" @click="viewMode = 'gallery'">
             <LayoutGrid :size="15" />
-            Galeri Foto
+            {{ isEn ? 'Photo Gallery' : 'Galeri Foto' }}
           </button>
         </div>
         <button type="button" class="btn btn-secondary" :disabled="items.length === 0" @click="openPdfModal">
           <FileDown :size="16" />
-          Laporan PDF
+          {{ isEn ? 'PDF Report' : 'Laporan PDF' }}
         </button>
         <button type="button" class="btn btn-primary" @click="openCreate">
           <Plus :size="16" />
-          Tambah Barang
+          {{ dict.settings.addItemBtn }}
         </button>
       </div>
     </div>
@@ -629,18 +687,20 @@ onMounted(loadData)
         <table v-if="!loading && filteredItems.length > 0" class="table precision-table">
           <thead>
             <tr>
-              <th class="text-left" style="min-width: 210px">Foto &amp; Nama Barang</th>
-              <th class="text-center">Kode</th>
-              <th class="text-center">Ukuran</th>
-              <th class="text-center">Satuan</th>
-              <th class="text-center">Harga Satuan</th>
-              <th class="text-center">Stok Awal</th>
-              <th class="text-center">Stok Saat Ini</th>
-              <th class="text-center" style="min-width: 136px">Aksi</th>
+              <th class="text-left" style="min-width: 210px">{{ isEn ? 'Photo & Item Name' : 'Foto & Nama Barang' }}</th>
+              <th class="text-center">{{ dict.common.jrCareCode }}</th>
+              <th class="text-center">{{ dict.common.itemCode }}</th>
+              <th class="text-center">{{ dict.common.size }}</th>
+              <th class="text-center">{{ dict.common.unit }}</th>
+              <th class="text-center">{{ dict.common.unitPrice }}</th>
+              <th class="text-center">{{ dict.common.onHand }}</th>
+              <th class="text-center">{{ dict.common.reserved }}</th>
+              <th class="text-center">{{ dict.common.available }}</th>
+              <th class="text-center" style="min-width: 164px">{{ dict.common.actions }}</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="item in paginatedItems" :key="item.id">
+            <tr v-for="item in paginatedItems" :key="item.id" :style="item.is_active === false ? 'opacity: 0.62' : ''">
               <td class="text-left">
                 <div class="item-cell">
                   <div
@@ -658,12 +718,23 @@ onMounted(loadData)
                     <ImageIcon v-else :size="18" />
                   </div>
                   <div>
-                    <div class="font-bold cell-ellipsis" :title="item.nama">{{ item.nama }}</div>
+                    <div class="font-bold cell-ellipsis" :title="item.nama">
+                      {{ item.nama }}
+                      <span v-if="item.is_active === false" class="badge badge-danger" style="margin-left: 5px; font-size: 10px">
+                        {{ dict.common.inactive }}
+                      </span>
+                    </div>
                     <div class="text-xs text-muted">
-                      {{ hasValidPhoto(item) ? 'Klik foto untuk perbesar' : 'Belum ada foto' }}
+                      {{ item.spesifikasi || (hasValidPhoto(item) ? (isEn ? 'Click photo to enlarge' : 'Klik foto untuk perbesar') : (isEn ? 'No specification' : 'Belum ada spesifikasi')) }}
                     </div>
                   </div>
                 </div>
+              </td>
+              <td class="text-center col-nowrap">
+                <code v-if="item.code_jr_care" class="code-chip" style="background: #eef6ff; color: #1d4ed8">
+                  {{ item.code_jr_care }}
+                </code>
+                <span v-else class="text-xs text-muted">-</span>
               </td>
               <td class="text-center col-nowrap"><code class="code-chip">{{ item.kode }}</code></td>
               <td class="text-center col-nowrap"><span class="badge badge-neutral">{{ item.ukuran }}</span></td>
@@ -671,10 +742,21 @@ onMounted(loadData)
               <td class="text-center num font-bold col-nowrap">
                 {{ formatRupiah(item.harga) }}<span class="text-xs text-muted font-semibold">/{{ item.satuan }}</span>
               </td>
-              <td class="text-center num text-muted col-nowrap">{{ item.stok_awal }} {{ item.satuan }}</td>
               <td class="text-center num col-nowrap">
-                <span class="badge" :class="item.stok <= lowStockThreshold ? 'badge-danger' : 'badge-success'">
-                  {{ item.stok }} {{ item.satuan }}
+                <span class="font-bold">{{ item.available_stock ?? item.stok }} {{ item.satuan }}</span>
+              </td>
+              <td class="text-center num col-nowrap">
+                <span v-if="(item.reserved_stock || 0) > 0" class="badge badge-warning">
+                  {{ item.reserved_stock || 0 }} {{ item.satuan }}
+                </span>
+                <span v-else class="text-muted">0 {{ item.satuan }}</span>
+              </td>
+              <td class="text-center num col-nowrap">
+                <span
+                  class="badge"
+                  :class="(item.available_stock ?? item.stok) <= lowStockThreshold ? 'badge-danger' : 'badge-success'"
+                >
+                  {{ item.available_stock ?? item.stok }} {{ item.satuan }}
                 </span>
               </td>
               <td class="text-center col-nowrap">
@@ -694,6 +776,15 @@ onMounted(loadData)
                     @click="openEdit(item)"
                   >
                     <Pencil :size="14" />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-icon"
+                    :class="item.is_active === false ? 'btn-outline-brand' : 'btn-warning-outline'"
+                    :title="item.is_active === false ? 'Aktifkan barang' : 'Nonaktifkan barang'"
+                    @click="toggleItemActive(item)"
+                  >
+                    <Power :size="14" />
                   </button>
                   <button
                     type="button"
@@ -742,17 +833,22 @@ onMounted(loadData)
             </div>
             <span
               class="badge"
-              :class="item.stok <= lowStockThreshold ? 'badge-danger' : 'badge-success'"
+              :class="(item.available_stock ?? item.stok) <= lowStockThreshold ? 'badge-danger' : 'badge-success'"
               style="position: absolute; top: 10px; right: 10px"
             >
-              Stok: {{ item.stok }} {{ item.satuan }}
+              Available: {{ item.available_stock ?? item.stok }} {{ item.satuan }}
             </span>
           </div>
           <div class="item-product-body">
             <div>
-              <div class="font-bold" style="font-size: 15px">{{ item.nama }}</div>
+              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+                <span class="font-bold" style="font-size: 15px">{{ item.nama }}</span>
+                <code v-if="item.code_jr_care" class="code-chip" style="background: #eef6ff; color: #1d4ed8; font-size: 11px">
+                  {{ item.code_jr_care }}
+                </code>
+              </div>
               <div class="text-xs text-muted" style="margin-top: 3px">
-                <code>{{ item.kode }}</code> &bull; Ukuran <strong>{{ item.ukuran }}</strong>
+                <code>{{ item.kode }}</code> &bull; {{ dict.common.size }} <strong>{{ item.ukuran }}</strong>
               </div>
             </div>
             <div class="font-bold num text-brand" style="font-size: 16px; margin-top: 4px">
@@ -851,52 +947,30 @@ onMounted(loadData)
 
         <h4 class="modal-section-heading">Identitas Barang</h4>
 
-        <div class="form-group">
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
-            <label class="form-label">Nama Barang <span class="req">*</span></label>
-            <div class="segmented-toggle">
-              <button
-                type="button"
-                class="segmented-btn"
-                :class="{ active: nameInputMode === 'select' }"
-                :disabled="itemNameOptions.length === 0"
-                :title="itemNameOptions.length === 0 ? 'Tambahkan master nama barang di Pengaturan' : ''"
-                @click="switchNameMode('select')"
-              >
-                Dari Pengaturan
-              </button>
-              <button
-                type="button"
-                class="segmented-btn"
-                :class="{ active: nameInputMode === 'manual' }"
-                @click="switchNameMode('manual')"
-              >
-                Isi Manual
-              </button>
-            </div>
-          </div>
-
-          <SearchableSelect
-            v-if="nameInputMode === 'select' && itemNameOptions.length > 0"
-            v-model="form.nama"
-            :options="itemNameSelectOptions"
-            placeholder="-- Pilih nama barang dari pengaturan --"
-            search-placeholder="Cari nama barang..."
-            required
-          />
-          <input
-            v-else
-            v-model="form.nama"
-            type="text"
-            class="input"
-            placeholder="Mis. Plat Hitam / Kaos Katun Combed"
-            required
-          />
-        </div>
-
         <div class="form-grid" style="margin-bottom: 8px">
           <div class="form-group">
-            <label class="form-label">Kode Barang <span class="req">*</span></label>
+            <label class="form-label">{{ dict.common.itemName }} <span class="req">*</span></label>
+            <input
+              v-model="form.nama"
+              type="text"
+              class="input"
+              placeholder="Mis. K. Wire 1,6 mm / Plat Hitam"
+              required
+            />
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">{{ dict.common.jrCareCode }}</label>
+            <input
+              v-model="form.code_jr_care"
+              type="text"
+              class="input"
+              placeholder="Mis. JRC-KW-16 / 12345"
+            />
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">{{ dict.common.itemCode }} <span class="req">*</span></label>
             <input
               v-model="form.kode"
               type="text"
@@ -922,15 +996,27 @@ onMounted(loadData)
               </div>
             </div>
             <div v-else-if="!editingId || !form.kode.trim()" class="code-feedback-box suggest">
-              <span>Rekomendasi kode: <strong>{{ recommendedItemCode }}</strong></span>
-              <button type="button" class="code-suggest-btn" @click="applyRecommendedItemCode">
-                Pakai {{ recommendedItemCode }}
+              <span>
+                {{ isEn ? 'Recommended code:' : 'Rekomendasi kode:' }}
+                <strong>{{ recommendedItemCode }}</strong>
+              </span>
+              <span
+                v-if="isUsingRecommendedCode"
+                class="badge badge-success"
+                style="display: inline-flex; align-items: center; gap: 4px; font-size: 11px"
+              >
+                <CheckCircle2 :size="12" />
+                {{ isEn ? 'Selected' : 'Dipakai' }}
+              </span>
+              <button v-else type="button" class="code-suggest-btn" @click="applyRecommendedItemCode">
+                {{ isEn ? 'Use' : 'Pakai' }} {{ recommendedItemCode }}
               </button>
             </div>
           </div>
+
           <div class="form-group">
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px">
-              <label class="form-label">Ukuran <span class="req">*</span></label>
+              <label class="form-label">{{ dict.common.size }} <span class="req">*</span></label>
               <button
                 type="button"
                 class="text-xs text-brand font-bold"
@@ -938,7 +1024,7 @@ onMounted(loadData)
                 @click="addingSize = !addingSize"
               >
                 <Plus :size="12" />
-                {{ addingSize ? 'Tutup' : 'Tambah Baru' }}
+                {{ addingSize ? dict.common.close : (isEn ? 'Add New' : 'Tambah Baru') }}
               </button>
             </div>
             <SearchableSelect
@@ -963,10 +1049,28 @@ onMounted(loadData)
                 :disabled="savingQuickOption || !newInlineSize.trim()"
                 @click="saveInlineOption('size')"
               >
-                Simpan
+                {{ dict.common.save }}
               </button>
             </div>
           </div>
+
+          <div class="form-group full">
+            <label class="form-label">{{ dict.common.spec }} ({{ isEn ? 'Optional' : 'Opsional' }})</label>
+            <input
+              v-model="form.spesifikasi"
+              type="text"
+              class="input"
+              placeholder="Mis. Stainless Steel 316L / Steril"
+            />
+          </div>
+        </div>
+
+        <div v-if="duplicateSpecItem" class="alert alert-danger" style="margin-bottom: 12px">
+          <AlertTriangle :size="15" style="flex-shrink: 0" />
+          <span>
+            Duplikasi terdeteksi: <strong>{{ form.nama }}</strong> ukuran <strong>{{ form.ukuran }}</strong> ({{ activeUnit }})
+            dengan spesifikasi yang sama sudah terdaftar dengan kode <code>{{ duplicateSpecItem.kode }}</code>.
+          </span>
         </div>
 
         <div class="form-hint" style="margin-bottom: 18px">
@@ -1029,7 +1133,7 @@ onMounted(loadData)
           <div v-if="!editingId" class="form-group">
             <label class="form-label">Stok Awal <span class="req">*</span></label>
             <div class="input-addon-wrap">
-              <FormattedNumberInput v-model="form.stok_awal" :min="0" class="num" required />
+              <FormattedNumberInput v-model="form.stok_awal" :min="0" plain class="num" required />
               <span class="input-addon">{{ activeUnit }}</span>
             </div>
           </div>
@@ -1061,7 +1165,7 @@ onMounted(loadData)
           type="submit"
           form="item-form"
           class="btn btn-primary"
-          :disabled="saving || uploadingPhoto || Boolean(duplicateCodeItem)"
+          :disabled="saving || uploadingPhoto || Boolean(duplicateCodeItem) || Boolean(duplicateSpecItem)"
         >
           {{ saving ? 'Menyimpan...' : 'Simpan Barang' }}
         </button>
@@ -1095,10 +1199,15 @@ onMounted(loadData)
             <ImageIcon :size="28" />
           </div>
           <div style="flex: 1; min-width: 180px">
-            <div style="font-size: 18px; font-weight: 800; color: var(--text-primary)">{{ detailItem.nama }}</div>
+            <div style="font-size: 18px; font-weight: 800; color: var(--text-primary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+              <span>{{ detailItem.nama }}</span>
+              <code v-if="detailItem.code_jr_care" class="code-chip" style="background: #eef6ff; color: #1d4ed8; font-size: 12px">
+                {{ dict.common.jrCareCode }}: {{ detailItem.code_jr_care }}
+              </code>
+            </div>
             <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px">
               <code>{{ detailItem.kode }}</code>
-              <span class="badge badge-neutral">Ukuran {{ detailItem.ukuran }}</span>
+              <span class="badge badge-neutral">{{ dict.common.size }} {{ detailItem.ukuran }}</span>
               <span
                 class="badge"
                 :class="detailItem.stok <= lowStockThreshold ? 'badge-danger' : 'badge-success'"
@@ -1114,20 +1223,20 @@ onMounted(loadData)
 
         <div class="detail-kv-grid">
           <div class="detail-kv-box">
-            <div class="detail-kv-label">Harga Satuan</div>
-            <div class="detail-kv-value num text-brand">{{ formatRupiah(detailItem.harga) }} / {{ detailItem.satuan }}</div>
+            <div class="detail-kv-label">{{ dict.common.onHand }}</div>
+            <div class="detail-kv-value num">{{ detailItem.available_stock ?? detailItem.stok }} {{ detailItem.satuan }}</div>
           </div>
           <div class="detail-kv-box">
-            <div class="detail-kv-label">Stok Saat Ini</div>
-            <div class="detail-kv-value num">{{ detailItem.stok }} {{ detailItem.satuan }}</div>
+            <div class="detail-kv-label">{{ dict.common.reserved }}</div>
+            <div class="detail-kv-value num" style="color: #b45309">{{ detailItem.reserved_stock || 0 }} {{ detailItem.satuan }}</div>
           </div>
           <div class="detail-kv-box">
-            <div class="detail-kv-label">Stok Awal</div>
-            <div class="detail-kv-value num">{{ detailItem.stok_awal }} {{ detailItem.satuan }}</div>
+            <div class="detail-kv-label">{{ dict.common.available }}</div>
+            <div class="detail-kv-value num text-brand">{{ detailItem.available_stock ?? detailItem.stok }} {{ detailItem.satuan }}</div>
           </div>
           <div class="detail-kv-box">
-            <div class="detail-kv-label">Estimasi Nilai Stok</div>
-            <div class="detail-kv-value num">{{ formatRupiah(detailItem.harga * detailItem.stok) }}</div>
+            <div class="detail-kv-label">{{ dict.common.unitPrice }}</div>
+            <div class="detail-kv-value num">{{ formatRupiah(detailItem.harga) }} / {{ detailItem.satuan }}</div>
           </div>
         </div>
 

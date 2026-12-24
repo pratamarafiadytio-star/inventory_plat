@@ -1,88 +1,67 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   AlertTriangle,
   Boxes,
-  ClipboardList,
+  CreditCard,
+  FileCheck2,
   Package,
-  PackageMinus,
   PackagePlus,
   Plus,
-  ScanBarcode,
+  RotateCcw,
+  Search,
   Truck,
 } from 'lucide-vue-next'
-import type { DashboardSummary, StockFlowPoint } from '@shared/types'
+import type { CustomerRecord, DashboardSummary, StockFlowPoint } from '@shared/types'
 import { api } from '@/lib/api'
-import { formatDateShortID, formatRupiah, formatTimeID } from '@/lib/format'
-import { useAuth } from '@/composables/useAuth'
+import { formatDateID, formatDateShortID, formatRupiah } from '@/lib/format'
 import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
 import { useToast } from '@/composables/useToast'
 import StockFlowChart from '@/components/StockFlowChart.vue'
+import SearchableSelect from '@/components/SearchableSelect.vue'
+import { useI18n } from '@/composables/useI18n'
 
 const router = useRouter()
-const { isMaster } = useAuth()
 const toast = useToast()
+const { dict, isEn } = useI18n()
 
 const loading = ref(true)
 const summary = ref<DashboardSummary | null>(null)
+const customers = ref<CustomerRecord[]>([])
 const allStockIn = ref<StockFlowPoint[]>([])
 const allStockOut = ref<StockFlowPoint[]>([])
 
-interface UnifiedMovement {
-  id: string
-  type: 'in' | 'out'
-  tanggal: string
-  created_at: string
-  barang: string
-  kode: string
-  sumber: string
-  pic: string
-  jumlah: number
-  satuan: string
-}
-
-const unifiedMovements = computed<UnifiedMovement[]>(() => {
-  if (!summary.value) return []
-  const ins: UnifiedMovement[] = summary.value.recent_stock_in.map((r) => ({
-    id: `in-${r.id}`,
-    type: 'in',
-    tanggal: r.tanggal,
-    created_at: r.created_at,
-    barang: `${r.nama_barang} (${r.ukuran})`,
-    kode: r.kode_barang,
-    sumber: r.source === 'recipe' ? r.recipe_code || 'Resep Atasan' : r.batch_code || 'Manual',
-    pic: r.created_by_name || '-',
-    jumlah: r.jumlah,
-    satuan: r.satuan,
-  }))
-  const outs: UnifiedMovement[] = summary.value.recent_stock_out.map((r) => ({
-    id: `out-${r.id}`,
-    type: 'out',
-    tanggal: r.tanggal,
-    created_at: r.created_at,
-    barang: `${r.nama_barang} (${r.ukuran})`,
-    kode: r.kode_barang,
-    sumber:
-      r.source === 'po'
-        ? r.po_number || 'PO'
-        : r.source === 'recipe'
-          ? r.recipe_code || 'Resep Atasan'
-          : r.batch_code || 'Manual',
-    pic: r.created_by_name || '-',
-    jumlah: r.jumlah,
-    satuan: r.satuan,
-  }))
-  return [...ins, ...outs]
-    .sort((a, b) => b.created_at.localeCompare(a.created_at))
-    .slice(0, 8)
+const filters = reactive({
+  date_from: '',
+  date_to: '',
+  customer_id: '',
 })
+
+const customerFilterOptions = computed(() => [
+  { value: '', label: dict.value.common.allCustomers },
+  ...customers.value.map((c) => ({
+    value: c.id,
+    label: c.name,
+    sublabel: c.address || undefined,
+  })),
+])
+
+const hasActiveFilter = computed(() => Boolean(filters.date_from || filters.date_to || filters.customer_id))
 
 async function loadDashboard(silent = false) {
   if (!silent && !summary.value) loading.value = true
   try {
-    const dash = await api.dashboard.get()
+    const [dash, custRes] = await Promise.all([
+      api.dashboard.get({
+        date_from: filters.date_from || undefined,
+        date_to: filters.date_to || undefined,
+        customer_id: filters.customer_id || undefined,
+      }),
+      api.customers.list().catch(() => ({ customers: [] as CustomerRecord[] })),
+    ])
     summary.value = dash
+    customers.value = custRes.customers
     allStockIn.value = dash.flow_stock_in || dash.recent_stock_in
     allStockOut.value = dash.flow_stock_out || dash.recent_stock_out
   } catch (err) {
@@ -92,369 +71,332 @@ async function loadDashboard(silent = false) {
   }
 }
 
-useSyncOnActivate(() => loadDashboard(true), ['dashboard'])
-
-const paymentProgressPct = computed(() => {
-  if (!summary.value || summary.value.total_po_amount <= 0) return 0
-  return Math.min(100, Math.round((summary.value.total_po_paid / summary.value.total_po_amount) * 100))
-})
-
-function statusBadge(status: string) {
-  if (status === 'Lunas') return 'badge-success'
-  if (status === 'Sebagian') return 'badge-warning'
-  return 'badge-warning'
+function resetFilters() {
+  filters.date_from = ''
+  filters.date_to = ''
+  filters.customer_id = ''
 }
 
-onMounted(loadDashboard)
+watch(
+  () => [filters.date_from, filters.date_to, filters.customer_id],
+  () => {
+    void loadDashboard(true)
+  },
+)
+
+useSyncOnActivate(() => loadDashboard(true), [
+  'dashboard',
+  'items',
+  'pos',
+  'delivery-notes',
+  'sales-invoices',
+  'customer-payments',
+  'stock-in',
+  'stock-out',
+])
+
+onMounted(() => loadDashboard(false))
 </script>
 
 <template>
   <div class="dashboard-page">
     <div class="dash-top-banner">
       <div class="dash-top-copy">
-        <div class="dash-top-eyebrow">Ringkasan Operasional Gudang</div>
-        <div class="dash-top-sub">
-          Pantau stok aktif, resep atasan, pesanan pelanggan, dan arus keluar-masuk barang secara real-time.
-        </div>
+        <div class="dash-top-eyebrow">{{ dict.dashboard.eyebrow }}</div>
+        <div class="dash-top-sub">{{ dict.dashboard.subtitle }}</div>
       </div>
       <div class="dash-top-actions">
-        <template v-if="isMaster">
-          <button type="button" class="btn btn-secondary" @click="router.push('/laporan')">
-            <FileSpreadsheet :size="16" />
-            <span>Unduh Laporan</span>
-          </button>
-          <button type="button" class="btn btn-primary" @click="router.push('/resep-atasan')">
-            <Plus :size="16" />
-            <span>Kelola Resep</span>
-          </button>
-        </template>
-        <template v-else>
-          <button type="button" class="btn btn-secondary" @click="router.push('/barang-masuk')">
-            <Plus :size="16" />
-            <span>Barang Masuk</span>
-          </button>
-          <button type="button" class="btn btn-primary" @click="router.push('/pesanan')">
-            <Truck :size="16" />
-            <span>Buat PO</span>
-          </button>
-        </template>
-      </div>
-    </div>
-
-    <div
-      v-if="
-        summary &&
-        (summary.pending_recipe_in_count > 0 ||
-          summary.pending_recipe_out_count > 0 ||
-          (summary.edited_recipes_count || 0) > 0)
-      "
-      class="recipe-alert-strip"
-    >
-      <div style="display: flex; align-items: center; gap: 10px">
-        <div class="kpi-icon warning" style="width: 36px; height: 36px">
-          <ClipboardList :size="18" />
-        </div>
-        <div>
-          <div class="font-bold" style="color: #78350f; font-size: 13.5px">Informasi Resep Atasan</div>
-          <div class="text-xs" style="color: #92400e">
-            <strong v-if="summary.pending_recipe_in_count > 0">
-              {{ summary.pending_recipe_in_count }} Resep Masuk Menunggu
-            </strong>
-            <span v-if="summary.pending_recipe_in_count > 0 && summary.pending_recipe_out_count > 0"> &bull; </span>
-            <strong v-if="summary.pending_recipe_out_count > 0">
-              {{ summary.pending_recipe_out_count }} Resep Keluar Menunggu
-            </strong>
-            <span
-              v-if="
-                (summary.pending_recipe_in_count > 0 || summary.pending_recipe_out_count > 0) &&
-                (summary.edited_recipes_count || 0) > 0
-              "
-            >
-              &bull;
-            </span>
-            <strong v-if="(summary.edited_recipes_count || 0) > 0" style="color: #b45309">
-              {{ summary.edited_recipes_count }} Resep Mengalami Perubahan (Tracking)
-            </strong>
-          </div>
-        </div>
-      </div>
-      <div class="toolbar-group">
-        <button
-          v-if="(summary.edited_recipes_count || 0) > 0 || isMaster"
-          type="button"
-          class="btn btn-amber btn-sm"
-          @click="router.push('/resep-atasan')"
-        >
-          <ClipboardList :size="14" />
-          {{ (summary.edited_recipes_count || 0) > 0 ? 'Cek Perubahan Resep' : 'Buka Resep Atasan' }}
+        <button type="button" class="btn btn-secondary" @click="router.push('/pencarian-cepat')">
+          <Search :size="15" />
+          <span>{{ dict.dashboard.btnQuickSearch }}</span>
         </button>
-        <button
-          v-if="!isMaster && summary.pending_recipe_in_count > 0"
-          type="button"
-          class="btn btn-secondary btn-sm"
-          @click="router.push('/barang-masuk')"
-        >
-          <PackagePlus :size="14" />
-          Proses Masuk
+        <button type="button" class="btn btn-secondary" @click="router.push('/delivery-note')">
+          <FileCheck2 :size="15" />
+          <span>{{ dict.dashboard.btnDeliveryNote }}</span>
         </button>
-        <button
-          v-if="!isMaster && summary.pending_recipe_out_count > 0"
-          type="button"
-          class="btn btn-secondary btn-sm"
-          @click="router.push('/barang-keluar')"
-        >
-          <PackageMinus :size="14" />
-          Proses Keluar
+        <button type="button" class="btn btn-primary" @click="router.push('/pesanan')">
+          <Plus :size="15" />
+          <span>{{ dict.dashboard.btnCreatePo }}</span>
         </button>
       </div>
     </div>
 
-    <div v-if="loading" class="card card-body text-muted">Memuat ringkasan dashboard...</div>
+    <div class="card" style="padding: 12px 16px; margin-bottom: 14px">
+      <div style="display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap">
+        <div class="form-group" style="margin: 0; min-width: 155px">
+          <label class="form-label text-xs">{{ dict.common.fromDate }}</label>
+          <input v-model="filters.date_from" type="date" class="input input-sm" />
+        </div>
+        <div class="form-group" style="margin: 0; min-width: 155px">
+          <label class="form-label text-xs">{{ dict.common.toDate }}</label>
+          <input v-model="filters.date_to" type="date" class="input input-sm" />
+        </div>
+        <div class="form-group" style="margin: 0; min-width: 240px; flex: 1; max-width: 340px">
+          <label class="form-label text-xs">{{ dict.common.customer }}</label>
+          <SearchableSelect
+            v-model="filters.customer_id"
+            :options="customerFilterOptions"
+            size="sm"
+            :placeholder="dict.common.allCustomers"
+          />
+        </div>
+        <button v-if="hasActiveFilter" type="button" class="btn btn-secondary btn-sm" @click="resetFilters">
+          <RotateCcw :size="13" />
+          {{ dict.common.resetFilter }}
+        </button>
+      </div>
+    </div>
+
+    <div v-if="loading" class="card card-body text-muted">{{ dict.common.loading }}</div>
 
     <template v-else-if="summary">
+      <section
+        v-if="summary.urgent_items && summary.urgent_items.length > 0"
+        class="card"
+        style="margin-bottom: 16px; border: 1.5px solid #fca5a5; background: #fffafa"
+      >
+        <div class="card-header" style="background: #fef2f2; border-bottom: 1px solid #fecaca">
+          <div style="display: flex; align-items: center; gap: 10px">
+            <div class="kpi-icon danger" style="width: 36px; height: 36px">
+              <AlertTriangle :size="18" />
+            </div>
+            <div>
+              <h2 class="card-title" style="color: #991b1b">
+                {{ dict.dashboard.urgentTitle }} ({{ summary.urgent_items.length }})
+              </h2>
+              <p class="card-subtitle" style="color: #b91c1c">{{ dict.dashboard.urgentSub }}</p>
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" @click="router.push('/barang-masuk')">
+            <PackagePlus :size="14" />
+            {{ dict.dashboard.urgentCta }}
+          </button>
+        </div>
 
-      <div class="dash-kpi-strip">
+        <div class="table-wrap">
+          <table class="table">
+            <thead>
+              <tr>
+                <th class="col-entity">{{ dict.common.itemName }}</th>
+                <th>{{ dict.common.jrCareCode }}</th>
+                <th>{{ dict.common.itemCode }}</th>
+                <th class="col-entity">{{ dict.common.customer }} &amp; PO</th>
+                <th>{{ dict.dashboard.qtyOrdered }}</th>
+                <th>{{ dict.dashboard.availStock }}</th>
+                <th>{{ dict.common.shortage }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="u in summary.urgent_items" :key="u.po_item_id">
+                <td class="col-entity">
+                  <div class="font-bold">{{ u.nama_barang }} ({{ u.ukuran }})</div>
+                </td>
+                <td>
+                  <code v-if="u.code_jr_care" style="background: #eef6ff; color: #1d4ed8">{{ u.code_jr_care }}</code>
+                  <span v-else class="text-xs text-muted">-</span>
+                </td>
+                <td><code>{{ u.kode_barang }}</code></td>
+                <td class="col-entity">
+                  <div class="font-bold">{{ u.customer_name }}</div>
+                  <div class="text-xs text-muted">{{ u.po_number }}</div>
+                </td>
+                <td class="num font-bold">{{ u.qty_ordered }} {{ u.satuan }}</td>
+                <td class="num">{{ u.available_stock }} {{ u.satuan }}</td>
+                <td class="num">
+                  <span class="badge badge-danger" style="font-weight: 800">
+                    -{{ u.shortage_qty }} {{ u.satuan }}
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <div class="dash-kpi-strip" style="margin-bottom: 14px">
         <div class="dash-kpi-cell accent-emerald">
           <div class="kpi-body">
-            <div class="kpi-label">Jenis barang</div>
+            <div class="kpi-label">{{ dict.dashboard.kpiItemTypes }}</div>
             <div class="kpi-value">{{ summary.total_item_types }}</div>
-            <div class="kpi-meta">Kombinasi kode &amp; ukuran</div>
+            <div class="kpi-meta">
+              {{ dict.dashboard.kpiEmpty }}: <strong style="color: #dc2626">{{ summary.out_of_stock_count }}</strong> &bull;
+              {{ dict.dashboard.kpiLow }}: <strong>{{ summary.low_stock_count }}</strong>
+            </div>
           </div>
           <div class="kpi-icon brand"><Package :size="20" /></div>
         </div>
 
         <div class="dash-kpi-cell accent-sky">
           <div class="kpi-body">
-            <div class="kpi-label">Stok gudang</div>
+            <div class="kpi-label">{{ dict.common.onHand }}</div>
             <div class="kpi-value">
-              {{ summary.total_stock.toLocaleString('id-ID') }}<span class="kpi-unit">unit</span>
+              {{ summary.total_available_stock }}<span class="kpi-unit">{{ isEn ? 'units' : 'unit' }}</span>
             </div>
-            <div class="kpi-meta">Total stok aktif saat ini</div>
+            <div class="kpi-meta">
+              {{ dict.common.reserved }}: <strong style="color: #b45309">{{ summary.total_reserved_stock }}</strong> &bull;
+              {{ dict.common.available }}: <strong style="color: #047857">{{ summary.total_available_stock }}</strong>
+            </div>
           </div>
           <div class="kpi-icon info"><Boxes :size="20" /></div>
         </div>
 
-        <div class="dash-kpi-cell" :class="summary.low_stock_count > 0 ? 'accent-rose' : 'accent-emerald'">
-          <div class="kpi-body">
-            <div class="kpi-label">Stok menipis</div>
-            <div class="kpi-value" :class="{ 'text-danger': summary.low_stock_count > 0 }">
-              {{ summary.low_stock_count }}
-            </div>
-            <div class="kpi-meta">Stok &le; {{ summary.low_stock_threshold }} unit</div>
-          </div>
-          <div class="kpi-icon" :class="summary.low_stock_count > 0 ? 'danger' : 'success'">
-            <AlertTriangle :size="20" />
-          </div>
-        </div>
-
         <div class="dash-kpi-cell accent-amber">
           <div class="kpi-body">
-            <div class="kpi-label">Pesanan / PO</div>
+            <div class="kpi-label">{{ dict.dashboard.kpiOrders }}</div>
             <div class="kpi-value">{{ summary.total_po_count }}</div>
-            <div class="kpi-meta">{{ summary.po_paid_count }} lunas &bull; {{ summary.po_unpaid_count + summary.po_partial_count }} berjalan</div>
+            <div class="kpi-meta">
+              {{ dict.dashboard.kpiReady }}: <strong>{{ summary.po_ready_count }}</strong> &bull;
+              {{ dict.dashboard.kpiPartial }}: <strong>{{ summary.po_partial_count }}</strong> &bull;
+              {{ dict.dashboard.kpiProcurement }}: <strong style="color: #dc2626">{{ summary.po_waiting_procurement_count }}</strong>
+            </div>
           </div>
           <div class="kpi-icon warning"><Truck :size="20" /></div>
         </div>
+
+        <div class="dash-kpi-cell" :class="summary.total_customer_receivable > 0 ? 'accent-rose' : 'accent-emerald'">
+          <div class="kpi-body">
+            <div class="kpi-label">{{ dict.dashboard.kpiSalesReceivable }}</div>
+            <div class="kpi-value" style="font-size: 20px">{{ formatRupiah(summary.total_sales_amount) }}</div>
+            <div class="kpi-meta">
+              {{ dict.dashboard.kpiPaid }}: <strong style="color: #047857">{{ formatRupiah(summary.total_customer_paid) }}</strong> &bull;
+              {{ dict.dashboard.kpiReceivable }}: <strong style="color: #dc2626">{{ formatRupiah(summary.total_customer_receivable) }}</strong>
+            </div>
+          </div>
+          <div class="kpi-icon" :class="summary.total_customer_receivable > 0 ? 'danger' : 'success'">
+            <CreditCard :size="20" />
+          </div>
+        </div>
       </div>
 
-      <StockFlowChart :stock-in="allStockIn" :stock-out="allStockOut" style="margin-bottom: 18px" />
+      <div class="summary-strip" style="grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 16px">
+        <div>
+          <div class="summary-cell-label">{{ dict.dashboard.totalSales }}</div>
+          <div class="summary-cell-val num" style="font-size: 15px">{{ formatRupiah(summary.total_sales_amount) }}</div>
+        </div>
+        <div>
+          <div class="summary-cell-label">{{ dict.dashboard.totalBilled }}</div>
+          <div class="summary-cell-val num" style="font-size: 15px">{{ formatRupiah(summary.total_billed_amount) }}</div>
+        </div>
+        <div>
+          <div class="summary-cell-label">{{ dict.dashboard.totalPaid }}</div>
+          <div class="summary-cell-val num" style="font-size: 15px; color: #047857">
+            {{ formatRupiah(summary.total_customer_paid) }}
+          </div>
+        </div>
+        <div>
+          <div class="summary-cell-label">{{ dict.dashboard.totalReceivable }}</div>
+          <div
+            class="summary-cell-val num"
+            style="font-size: 15px"
+            :style="summary.total_customer_receivable > 0 ? 'color: #dc2626' : 'color: #047857'"
+          >
+            {{ formatRupiah(summary.total_customer_receivable) }}
+          </div>
+        </div>
+      </div>
 
-      <div class="dash-main-grid">
-        <div class="dash-col-stack">
+      <div class="card" style="margin-bottom: 16px; padding: 16px 18px">
+        <StockFlowChart :stock-in="allStockIn" :stock-out="allStockOut" />
+      </div>
 
-          <section class="low-stock-panel">
-            <div class="low-stock-panel-head">
-              <h2 class="low-stock-title">
-                <AlertTriangle :size="18" />
-                Peringatan stok menipis
-              </h2>
-              <RouterLink to="/barang" class="btn btn-ghost btn-sm" style="color: #8c2d19">Lihat semua</RouterLink>
+      <div class="grid-2" style="gap: 16px">
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">{{ dict.dashboard.recentPo }}</h2>
+              <p class="card-subtitle">{{ dict.dashboard.recentPoSub }}</p>
             </div>
-
-            <div v-if="summary.low_stock_items.length > 0">
-              <div v-for="item in summary.low_stock_items" :key="item.id" class="low-stock-row">
-                <div>
-                  <div class="font-bold">{{ item.nama }} ({{ item.ukuran }})</div>
-                  <div class="text-xs text-muted">{{ item.kode }}</div>
-                </div>
-                <span class="badge badge-danger num">{{ item.stok }} {{ item.satuan }}</span>
-              </div>
-            </div>
-            <div v-else class="low-stock-row" style="justify-content: center; color: var(--success); font-weight: 600">
-              Semua stok barang berada di atas ambang batas aman.
-            </div>
-          </section>
-
-          <section class="card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Pesanan terbaru</h2>
-                <p class="card-subtitle">Status pembayaran gabungan setiap PO</p>
-              </div>
-              <RouterLink v-if="!isMaster" to="/pesanan" class="btn btn-ghost btn-sm">Buka PO</RouterLink>
-            </div>
-            <div class="table-wrap">
-              <table v-if="summary.recent_pos.length > 0" class="table">
-                <thead>
-                  <tr>
-                    <th class="text-center">No. PO</th>
-                    <th class="text-center">Pelanggan</th>
-                    <th class="text-center">Total</th>
-                    <th class="text-center">Status Pembayaran</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="po in summary.recent_pos" :key="po.id">
-                    <td class="text-center font-semibold"><code>{{ po.po_number }}</code></td>
-                    <td class="text-center">
-                      <div class="font-semibold">{{ po.customer_name }}</div>
-                      <div class="text-xs text-muted">{{ formatDateShortID(po.order_date) }}</div>
-                    </td>
-                    <td class="text-center num font-bold">{{ formatRupiah(po.total_amount) }}</td>
-                    <td class="text-center">
-                      <span
-                        class="badge"
-                        :class="
-                          po.status === 'Lunas'
-                            ? 'badge-success'
-                            : po.status === 'Sebagian'
+            <button type="button" class="btn btn-secondary btn-sm" @click="router.push('/pesanan')">
+              {{ dict.common.viewAll }}
+            </button>
+          </div>
+          <div class="table-wrap">
+            <table v-if="summary.recent_pos.length > 0" class="table">
+              <thead>
+                <tr>
+                  <th>{{ dict.po.poNumber }}</th>
+                  <th class="col-entity">{{ dict.common.customer }}</th>
+                  <th>{{ dict.common.total }}</th>
+                  <th>{{ dict.common.status }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="po in summary.recent_pos" :key="po.id">
+                  <td><code>{{ po.po_number }}</code></td>
+                  <td class="col-entity">
+                    <div class="font-bold">{{ po.customer_name }}</div>
+                    <div class="text-xs text-muted">{{ formatDateShortID(po.order_date) }}</div>
+                  </td>
+                  <td class="num font-bold">{{ formatRupiah(po.grand_total ?? po.total_amount) }}</td>
+                  <td>
+                    <span
+                      class="badge"
+                      :class="
+                        po.po_status === 'shipped'
+                          ? 'badge-success'
+                          : po.po_status === 'waiting_procurement'
+                            ? 'badge-danger'
+                            : po.po_status === 'ready'
                               ? 'badge-info'
-                              : statusBadge(po.status)
-                        "
-                      >
-                        {{ po.status }}
-                      </span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-              <div v-else class="empty-state">Belum ada pesanan / PO tercatat.</div>
-            </div>
-          </section>
-        </div>
-
-        <div class="dash-col-stack">
-
-          <section class="payment-hero-card">
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px">
-              <h2 class="payment-hero-title" style="margin: 0">Ringkasan pembayaran</h2>
-              <span class="payment-pct-pill num">{{ paymentProgressPct }}% Lunas</span>
-            </div>
-            <div class="payment-hero-bar">
-              <div class="payment-hero-bar-fill" :style="{ width: `${paymentProgressPct}%` }" />
-            </div>
-            <div class="payment-hero-row">
-              <span class="payment-hero-label">Total nilai PO</span>
-              <span class="payment-hero-val">{{ formatRupiah(summary.total_po_amount) }}</span>
-            </div>
-            <div class="payment-hero-row">
-              <span class="payment-hero-label">Pembayaran diterima</span>
-              <span class="payment-hero-val" style="color: #86efac">{{ formatRupiah(summary.total_po_paid) }}</span>
-            </div>
-            <div class="payment-hero-row">
-              <span class="payment-hero-label">Sisa piutang</span>
-              <span class="payment-hero-val" style="color: #fde68a">{{ formatRupiah(summary.total_po_remaining) }}</span>
-            </div>
-          </section>
-
-          <div class="quick-actions-grid">
-            <RouterLink to="/stock-opname" class="quick-action-tile">
-              <ScanBarcode :size="19" class="text-brand" />
-              <span>Stock Opname</span>
-            </RouterLink>
-            <RouterLink to="/barang" class="quick-action-tile">
-              <Package :size="19" class="text-brand" />
-              <span>Kelola Barang</span>
-            </RouterLink>
+                              : 'badge-warning'
+                      "
+                    >
+                      {{
+                        po.po_status === 'shipped'
+                          ? dict.po.statusShipped
+                          : po.po_status === 'waiting_procurement'
+                            ? dict.po.statusWaiting
+                            : po.po_status === 'ready'
+                              ? dict.po.statusReady
+                              : po.po_status === 'cancelled'
+                                ? dict.po.statusCancelled
+                                : dict.po.statusPartial
+                      }}
+                    </span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-else class="empty-state">{{ dict.dashboard.emptyPo }}</div>
           </div>
+        </section>
 
-          <section class="card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Aktivitas terbaru (PIC)</h2>
-                <p class="card-subtitle">Jejak perubahan terakhir oleh akun</p>
-              </div>
-              <RouterLink to="/riwayat-aktivitas" class="btn btn-ghost btn-sm">Semua</RouterLink>
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">{{ dict.dashboard.recentPay }}</h2>
+              <p class="card-subtitle">{{ dict.dashboard.recentPaySub }}</p>
             </div>
-            <div class="card-body" style="padding: 12px 16px">
-              <div v-if="summary.recent_activities.length > 0" style="display: flex; flex-direction: column; gap: 10px">
-                <div
-                  v-for="act in summary.recent_activities.slice(0, 4)"
-                  :key="act.id"
-                  style="padding-bottom: 10px; border-bottom: 1px solid #f0f1ed; display: flex; justify-content: space-between; gap: 10px"
-                >
-                  <div style="min-width: 0">
-                    <div class="text-sm font-semibold" style="color: var(--text-primary)">{{ act.description }}</div>
-                    <div class="text-xs text-muted" style="margin-top: 2px">
-                      PIC: <strong>{{ act.actor_name }}</strong> ({{ act.actor_role === 'master' ? 'Master' : 'Admin' }})
-                    </div>
-                  </div>
-                  <span class="text-xs text-muted num" style="white-space: nowrap">{{ formatTimeID(act.created_at) }}</span>
-                </div>
-              </div>
-              <div v-else class="text-sm text-muted text-center" style="padding: 16px 0">
-                Belum ada riwayat aktivitas tercatat.
-              </div>
-            </div>
-          </section>
-        </div>
+            <button type="button" class="btn btn-secondary btn-sm" @click="router.push('/pembayaran')">
+              {{ dict.common.viewAll }}
+            </button>
+          </div>
+          <div class="table-wrap">
+            <table v-if="summary.recent_customer_payments && summary.recent_customer_payments.length > 0" class="table">
+              <thead>
+                <tr>
+                  <th>{{ isEn ? 'Payment No.' : 'No. Bayar' }}</th>
+                  <th class="col-entity">{{ dict.common.customer }}</th>
+                  <th>{{ dict.common.date }}</th>
+                  <th>{{ isEn ? 'Amount' : 'Nominal' }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="pay in summary.recent_customer_payments" :key="pay.id">
+                  <td><code>{{ pay.payment_number }}</code></td>
+                  <td class="col-entity">
+                    <div class="font-bold">{{ pay.customer_name }}</div>
+                    <div class="text-xs text-muted">{{ pay.payment_method }}</div>
+                  </td>
+                  <td class="text-xs num">{{ formatDateID(pay.payment_date) }}</td>
+                  <td class="num font-bold" style="color: #047857">{{ formatRupiah(pay.amount) }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-else class="empty-state">{{ dict.dashboard.emptyPay }}</div>
+          </div>
+        </section>
       </div>
-
-      <section class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Riwayat barang</h2>
-            <p class="card-subtitle">Gabungan pergerakan barang masuk dan keluar terbaru</p>
-          </div>
-          <div v-if="!isMaster" class="toolbar-group">
-            <RouterLink to="/barang-masuk" class="btn btn-ghost btn-sm">Barang Masuk</RouterLink>
-            <RouterLink to="/barang-keluar" class="btn btn-ghost btn-sm">Barang Keluar</RouterLink>
-          </div>
-          <RouterLink v-else to="/laporan" class="btn btn-ghost btn-sm">Lihat Laporan</RouterLink>
-        </div>
-        <div class="table-wrap">
-          <table v-if="unifiedMovements.length > 0" class="table">
-            <thead>
-              <tr>
-                <th class="text-center">Tanggal</th>
-                <th class="text-center">Aktivitas</th>
-                <th class="text-center">Barang</th>
-                <th class="text-center">Sumber / Kode</th>
-                <th class="text-center">PIC</th>
-                <th class="text-center">Jumlah</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="m in unifiedMovements" :key="m.id">
-                <td class="text-center text-sm">{{ formatDateShortID(m.tanggal) }}</td>
-                <td class="text-center">
-                  <span class="badge" :class="m.type === 'in' ? 'badge-success' : 'badge-danger'">
-                    {{ m.type === 'in' ? 'Barang masuk' : 'Barang keluar' }}
-                  </span>
-                </td>
-                <td class="text-center">
-                  <div class="font-semibold">{{ m.barang }}</div>
-                  <div class="text-xs text-muted">{{ m.kode }}</div>
-                </td>
-                <td class="text-center"><code>{{ m.sumber }}</code></td>
-                <td class="text-center">
-                  <div class="pic-cell">
-                    <span class="pic-name">{{ m.pic }}</span>
-                    <span class="pic-time">{{ formatTimeID(m.created_at) }}</span>
-                  </div>
-                </td>
-                <td
-                  class="text-center num font-bold"
-                  :class="m.type === 'in' ? 'text-success' : 'text-danger'"
-                >
-                  {{ m.type === 'in' ? '+' : '-' }}{{ m.jumlah }} {{ m.satuan }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <div v-else class="empty-state">Belum ada pergerakan barang masuk atau keluar.</div>
-        </div>
-      </section>
     </template>
   </div>
 </template>

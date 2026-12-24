@@ -1,12 +1,15 @@
 import type {
   ActivityLogRecord,
   AppSettings,
+  DeliveryNoteRecord,
+  GoodsReturnRecord,
   Item,
   POInvoiceSummary,
   POPaymentRecord,
   PurchaseOrderDetail,
   PurchaseOrderSummary,
   RecipeRecord,
+  SalesInvoiceRecord,
   StockInRecord,
   StockOpnameRecord,
   StockOutRecord,
@@ -32,6 +35,54 @@ export async function downloadReceiptPdf(
 ): Promise<void> {
   const m = await import('./pdf-engine')
   return m.downloadReceiptPdf(po, payment, settings)
+}
+
+export async function downloadDeliveryNotePdf(
+  dn: DeliveryNoteRecord,
+  settings: AppSettings | null,
+): Promise<void> {
+  const m = await import('./pdf-engine')
+  return m.downloadDeliveryNotePdf(dn, settings)
+}
+
+export async function downloadSalesInvoicePdf(
+  inv: SalesInvoiceRecord,
+  settings: AppSettings | null,
+): Promise<void> {
+  const m = await import('./pdf-engine')
+  return m.downloadSalesInvoicePdf(inv, settings)
+}
+
+export async function downloadGoodsReturnPdf(
+  ret: GoodsReturnRecord,
+  settings: AppSettings | null,
+): Promise<void> {
+  const m = await import('./pdf-engine')
+  return m.downloadGoodsReturnPdf(ret, settings)
+}
+
+export async function downloadDeliveryNoteReportPdf(
+  records: DeliveryNoteRecord[],
+  settings: AppSettings | null,
+): Promise<void> {
+  const m = await import('./pdf-engine')
+  m.downloadDeliveryNoteReportPdf(records, settings)
+}
+
+export async function downloadSalesInvoiceReportPdf(
+  records: SalesInvoiceRecord[],
+  settings: AppSettings | null,
+): Promise<void> {
+  const m = await import('./pdf-engine')
+  m.downloadSalesInvoiceReportPdf(records, settings)
+}
+
+export async function downloadGoodsReturnReportPdf(
+  records: GoodsReturnRecord[],
+  settings: AppSettings | null,
+): Promise<void> {
+  const m = await import('./pdf-engine')
+  m.downloadGoodsReturnReportPdf(records, settings)
 }
 
 export async function downloadStockReportPdf(items: Item[], settings: AppSettings | null): Promise<void> {

@@ -4,59 +4,80 @@ import { useAuth } from '@/composables/useAuth'
 const viewLoaders = {
   login: () => import('@/views/LoginView.vue'),
   dashboard: () => import('@/views/DashboardView.vue'),
+  quickSearch: () => import('@/views/QuickItemSearchView.vue'),
   items: () => import('@/views/ItemsView.vue'),
   recipes: () => import('@/views/RecipesView.vue'),
   stockIn: () => import('@/views/StockInView.vue'),
   stockOut: () => import('@/views/StockOutView.vue'),
   pos: () => import('@/views/PurchaseOrdersView.vue'),
+  deliveryNotes: () => import('@/views/DeliveryNotesView.vue'),
+  salesInvoices: () => import('@/views/SalesInvoicesView.vue'),
+  customerPayments: () => import('@/views/CustomerPaymentsView.vue'),
+  returns: () => import('@/views/ReturnsView.vue'),
   stockOpname: () => import('@/views/StockOpnameView.vue'),
   reports: () => import('@/views/ReportsView.vue'),
   activities: () => import('@/views/ActivityLogView.vue'),
   settings: () => import('@/views/SettingsView.vue'),
 }
 
+const routePathToLoader: Record<string, () => Promise<unknown>> = {
+  '/': viewLoaders.dashboard,
+  '/pencarian-cepat': viewLoaders.quickSearch,
+  '/barang': viewLoaders.items,
+  '/pesanan': viewLoaders.pos,
+  '/delivery-note': viewLoaders.deliveryNotes,
+  '/faktur-penjualan': viewLoaders.salesInvoices,
+  '/retur-barang': viewLoaders.returns,
+  '/pembayaran': viewLoaders.customerPayments,
+  '/barang-masuk': viewLoaders.stockIn,
+  '/barang-keluar': viewLoaders.stockOut,
+  '/resep-atasan': viewLoaders.recipes,
+  '/stock-opname': viewLoaders.stockOpname,
+  '/laporan': viewLoaders.reports,
+  '/riwayat-aktivitas': viewLoaders.activities,
+  '/pengaturan': viewLoaders.settings,
+}
+
+const preloadedPaths = new Set<string>()
+
+export function preloadRouteChunk(path: string) {
+  if (preloadedPaths.has(path)) return
+  const loader = routePathToLoader[path]
+  if (!loader) return
+  preloadedPaths.add(path)
+  void loader().catch(() => {
+    preloadedPaths.delete(path)
+  })
+}
+
 let prefetched = false
 
-export function prefetchMainViews(isMaster = false) {
+export function prefetchMainViews() {
   if (prefetched) return
   prefetched = true
 
-  const queue: Array<() => Promise<unknown>> = isMaster
-    ? [
-        viewLoaders.dashboard,
-        viewLoaders.items,
-        viewLoaders.recipes,
-        viewLoaders.stockOpname,
-        viewLoaders.reports,
-        viewLoaders.activities,
-        viewLoaders.settings,
-      ]
-    : [
-        viewLoaders.dashboard,
-        viewLoaders.items,
-        viewLoaders.recipes,
-        viewLoaders.stockIn,
-        viewLoaders.stockOut,
-        viewLoaders.pos,
-        viewLoaders.stockOpname,
-        viewLoaders.reports,
-        viewLoaders.activities,
-        viewLoaders.settings,
-      ]
+  const paths = Object.keys(routePathToLoader)
+  const batchSize = 3
 
-  const runNext = (idx: number) => {
-    if (idx >= queue.length) return
+  const runBatch = (startIdx: number) => {
+    if (startIdx >= paths.length) return
     const schedule =
       typeof window !== 'undefined' && 'requestIdleCallback' in window
-        ? (cb: () => void) => window.requestIdleCallback(cb, { timeout: 1200 })
-        : (cb: () => void) => setTimeout(cb, 80)
+        ? (cb: () => void) => window.requestIdleCallback(cb, { timeout: 450 })
+        : (cb: () => void) => setTimeout(cb, 40)
 
     schedule(() => {
-      void queue[idx]().finally(() => runNext(idx + 1))
+      const slice = paths.slice(startIdx, startIdx + batchSize)
+      void Promise.allSettled(
+        slice.map((p) => {
+          preloadedPaths.add(p)
+          return routePathToLoader[p]()
+        }),
+      ).finally(() => runBatch(startIdx + batchSize))
     })
   }
 
-  runNext(0)
+  runBatch(0)
 }
 
 const router = createRouter({
@@ -72,7 +93,13 @@ const router = createRouter({
       path: '/',
       name: 'dashboard',
       component: viewLoaders.dashboard,
-      meta: { title: 'Dashboard' },
+      meta: { title: 'Beranda' },
+    },
+    {
+      path: '/pencarian-cepat',
+      name: 'quick-search',
+      component: viewLoaders.quickSearch,
+      meta: { title: 'Pencarian Cepat' },
     },
     {
       path: '/barang',
@@ -84,31 +111,55 @@ const router = createRouter({
       path: '/resep-atasan',
       name: 'recipes',
       component: viewLoaders.recipes,
-      meta: { title: 'Resep Atasan' },
+      meta: { title: 'Resep Barang' },
     },
     {
       path: '/barang-masuk',
       name: 'stock-in',
       component: viewLoaders.stockIn,
-      meta: { title: 'Barang Masuk', adminOnly: true },
+      meta: { title: 'Barang Masuk' },
     },
     {
       path: '/barang-keluar',
       name: 'stock-out',
       component: viewLoaders.stockOut,
-      meta: { title: 'Barang Keluar', adminOnly: true },
+      meta: { title: 'Barang Keluar' },
     },
     {
       path: '/pesanan',
       name: 'pos',
       component: viewLoaders.pos,
-      meta: { title: 'Pesanan / PO', adminOnly: true },
+      meta: { title: 'Pesanan Pembelian (PO)' },
+    },
+    {
+      path: '/delivery-note',
+      name: 'delivery-notes',
+      component: viewLoaders.deliveryNotes,
+      meta: { title: 'Surat Jalan' },
+    },
+    {
+      path: '/faktur-penjualan',
+      name: 'sales-invoices',
+      component: viewLoaders.salesInvoices,
+      meta: { title: 'Faktur Penjualan' },
+    },
+    {
+      path: '/pembayaran',
+      name: 'customer-payments',
+      component: viewLoaders.customerPayments,
+      meta: { title: 'Pembayaran Pelanggan' },
+    },
+    {
+      path: '/retur-barang',
+      name: 'returns',
+      component: viewLoaders.returns,
+      meta: { title: 'Retur Barang' },
     },
     {
       path: '/stock-opname',
       name: 'stock-opname',
       component: viewLoaders.stockOpname,
-      meta: { title: 'Stock Opname' },
+      meta: { title: 'Stok Opname' },
     },
     {
       path: '/laporan',
@@ -149,10 +200,6 @@ router.beforeEach(async (to) => {
 
   if (!state.user) {
     return { path: '/login', query: { redirect: to.fullPath } }
-  }
-
-  if (to.meta.adminOnly && state.user.role === 'master') {
-    return { path: '/resep-atasan' }
   }
 
   return true

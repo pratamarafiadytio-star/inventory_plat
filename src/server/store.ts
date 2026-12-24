@@ -1229,8 +1229,20 @@ class SupabaseStore implements InventoryStore {
         `Jenis: ${existing.recipe_type === 'in' ? 'Barang Masuk' : 'Barang Keluar'} → ${nextType === 'in' ? 'Barang Masuk' : 'Barang Keluar'}`,
       )
     }
+    const reason = (input.reason || '').trim()
     if (changes.length === 0) {
-      throw new AppError('Tidak ada perubahan data pada resep ini.', 400)
+      if (reason) {
+        await this.logActivity({
+          action: 'RECIPE_EDIT',
+          module: 'Resep Atasan',
+          entity_id: id,
+          entity_label: existing.recipe_code,
+          description: formatRecipeEditDescription(existing.recipe_code, ['Catatan diperbarui'], reason),
+          actor,
+        })
+      }
+      const allNow = await this.listRecipes()
+      return allNow.find((x) => x.id === id) || existing
     }
 
     const { error: upErr } = await this.sb
@@ -1253,7 +1265,6 @@ class SupabaseStore implements InventoryStore {
     const { error: insErr } = await this.sb.from('recipe_items').insert(nextPayloads)
     if (insErr) throw new AppError(`Gagal menyimpan rincian resep baru: ${insErr.message}`, 500)
 
-    const reason = (input.reason || '').trim()
     await this.logActivity({
       action: 'RECIPE_EDIT',
       module: 'Resep Atasan',
@@ -2924,6 +2935,19 @@ class SupabaseStore implements InventoryStore {
       flow_stock_in: flowStockIn,
       flow_stock_out: flowStockOut,
       recent_activities: activities.slice(0, 8),
+      total_reserved_stock: 0,
+      total_available_stock: items.reduce((s, i) => s + i.stok, 0),
+      out_of_stock_count: items.filter((i) => i.stok <= 0).length,
+      po_pending_count: 0,
+      po_waiting_procurement_count: 0,
+      po_ready_count: 0,
+      po_shipped_count: pos.length,
+      total_sales_amount: pos.reduce((s, p) => s + p.total_amount, 0),
+      total_billed_amount: pos.reduce((s, p) => s + p.total_amount, 0),
+      total_customer_paid: pos.reduce((s, p) => s + p.paid_amount, 0),
+      total_customer_receivable: pos.reduce((s, p) => s + p.remaining_amount, 0),
+      urgent_items: [],
+      recent_customer_payments: [],
       storage_mode: this.mode,
     }
   }
@@ -3707,13 +3731,26 @@ class LocalDemoStore implements InventoryStore {
         })),
       },
     )
-    if (changes.length === 0) throw new AppError('Tidak ada perubahan data pada resep ini.', 400)
+    const reason = (input.reason || '').trim()
+    if (changes.length === 0) {
+      if (reason) {
+        this.addLog({
+          action: 'RECIPE_EDIT',
+          module: 'Resep Atasan',
+          entity_id: id,
+          entity_label: rec.recipe_code,
+          description: formatRecipeEditDescription(rec.recipe_code, ['Catatan diperbarui'], reason),
+          actor,
+        })
+      }
+      const allNow = await this.listRecipes()
+      return allNow.find((x) => x.id === id) || rec
+    }
 
     rec.order_date = orderDate
     rec.notes = nextNotes
     rec.items = nextLines
 
-    const reason = (input.reason || '').trim()
     this.addLog({
       action: 'RECIPE_EDIT',
       module: 'Resep Atasan',
@@ -4662,6 +4699,19 @@ class LocalDemoStore implements InventoryStore {
       flow_stock_in: stockIn.map((r) => ({ tanggal: r.tanggal, jumlah: r.jumlah })),
       flow_stock_out: stockOut.map((r) => ({ tanggal: r.tanggal, jumlah: r.jumlah })),
       recent_activities: activities.slice(0, 8),
+      total_reserved_stock: 0,
+      total_available_stock: items.reduce((s, i) => s + i.stok, 0),
+      out_of_stock_count: items.filter((i) => i.stok <= 0).length,
+      po_pending_count: 0,
+      po_waiting_procurement_count: 0,
+      po_ready_count: 0,
+      po_shipped_count: pos.length,
+      total_sales_amount: pos.reduce((s, p) => s + p.total_amount, 0),
+      total_billed_amount: pos.reduce((s, p) => s + p.total_amount, 0),
+      total_customer_paid: pos.reduce((s, p) => s + p.paid_amount, 0),
+      total_customer_receivable: pos.reduce((s, p) => s + p.remaining_amount, 0),
+      urgent_items: [],
+      recent_customer_payments: [],
       storage_mode: this.mode,
     }
   }

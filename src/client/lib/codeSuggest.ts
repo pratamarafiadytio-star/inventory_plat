@@ -18,6 +18,9 @@ export function suggestNextCode(
   if (cleanInput) {
     const match = cleanInput.match(/^(.*?)(\d+)$/)
     if (match) {
+      if (!taken.has(cleanInput)) {
+        return cleanInput
+      }
       prefix = match[1] || prefix
       padWidth = Math.max(match[2].length, minPad)
       startFrom = Number(match[2]) + 1

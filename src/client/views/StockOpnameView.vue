@@ -2,6 +2,8 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   Archive,
+  ArrowDown,
+  ArrowUp,
   CheckCircle2,
   ClipboardCheck,
   Eye,
@@ -48,6 +50,10 @@ const inputSearch = ref('')
 const historySearch = ref('')
 const historyDateFrom = ref('')
 const historyDateTo = ref('')
+const dateSortDir = ref<'desc' | 'asc'>('desc')
+function toggleDateSort() {
+  dateSortDir.value = dateSortDir.value === 'desc' ? 'asc' : 'desc'
+}
 const archiveFilterOptions = [
   { value: 'all', label: 'Semua Selisih & Catatan' },
   { value: 'surplus', label: 'Hanya Surplus (+)' },
@@ -223,7 +229,7 @@ const diffSummary = computed(() => {
 
 const archiveRecords = computed(() => {
   const q = historySearch.value.trim().toLowerCase()
-  return records.value.filter((r) => {
+  const list = records.value.filter((r) => {
     if (!inDateRange(r.tanggal)) return false
     const isArchived = r.selisih !== 0 || Boolean(r.catatan.trim())
     if (!isArchived) return false
@@ -238,11 +244,15 @@ const archiveRecords = computed(() => {
       r.catatan.toLowerCase().includes(q)
     )
   })
+  return [...list].sort((a, b) => {
+    const cmp = (a.tanggal || '').localeCompare(b.tanggal || '') || (a.created_at || '').localeCompare(b.created_at || '')
+    return dateSortDir.value === 'asc' ? cmp : -cmp
+  })
 })
 
 const filteredAllRecords = computed(() => {
   const q = historySearch.value.trim().toLowerCase()
-  return records.value.filter((r) => {
+  const list = records.value.filter((r) => {
     if (!inDateRange(r.tanggal)) return false
     if (!q) return true
     return (
@@ -253,6 +263,10 @@ const filteredAllRecords = computed(() => {
       (r.created_by_name || '').toLowerCase().includes(q) ||
       r.catatan.toLowerCase().includes(q)
     )
+  })
+  return [...list].sort((a, b) => {
+    const cmp = (a.tanggal || '').localeCompare(b.tanggal || '') || (a.created_at || '').localeCompare(b.created_at || '')
+    return dateSortDir.value === 'asc' ? cmp : -cmp
   })
 })
 
@@ -279,7 +293,7 @@ const paginatedAllRecords = computed(() => {
 watch(inputSearch, () => {
   inputPage.value = 1
 })
-watch([historySearch, historyDateFrom, historyDateTo, archiveFilter], () => {
+watch([historySearch, historyDateFrom, historyDateTo, archiveFilter, dateSortDir], () => {
   archivePage.value = 1
   historyPage.value = 1
 })
@@ -424,8 +438,9 @@ onMounted(loadData)
           <table v-if="!loading && filteredInputItems.length > 0" class="table">
             <thead>
               <tr>
-                <th class="text-center">Kode</th>
                 <th class="text-left">Barang &amp; Ukuran</th>
+                <th class="text-center">No. JR Care</th>
+                <th class="text-center">Kode Barang</th>
                 <th class="text-center">Stok Sistem</th>
                 <th class="text-center" style="width: 170px">Stok Aktual (Fisik)</th>
                 <th style="width: 140px" class="text-center">Selisih</th>
@@ -444,7 +459,6 @@ onMounted(loadData)
                       : ''
                 "
               >
-                <td><code>{{ item.kode }}</code></td>
                 <td>
                   <div class="item-cell">
                     <button
@@ -465,12 +479,20 @@ onMounted(loadData)
                     </div>
                   </div>
                 </td>
+                <td class="text-center col-nowrap">
+                  <code v-if="item.code_jr_care" class="code-chip" style="background: #eef6ff; color: #1d4ed8">
+                    {{ item.code_jr_care }}
+                  </code>
+                  <span v-else class="text-xs text-muted">-</span>
+                </td>
+                <td class="text-center col-nowrap"><code>{{ item.kode }}</code></td>
                 <td class="text-center num font-bold">{{ item.stok }} {{ item.satuan }}</td>
                 <td>
                   <div class="input-addon-wrap">
                     <FormattedNumberInput
                       v-model="drafts[item.id].stok_fisik"
                       :min="0"
+                      plain
                       class="num font-bold"
                     />
                     <span class="input-addon">{{ item.satuan }}</span>
@@ -558,7 +580,17 @@ onMounted(loadData)
           <thead>
             <tr>
               <th class="text-center">Batch SO</th>
-              <th class="text-center">Tanggal</th>
+              <th
+                class="text-center sortable-th"
+                :title="dateSortDir === 'asc' ? 'Urutkan tanggal terbaru' : 'Urutkan tanggal terlama (ASC)'"
+                @click="toggleDateSort"
+              >
+                <span class="sortable-th-inner">
+                  Tanggal
+                  <ArrowUp v-if="dateSortDir === 'asc'" :size="13" />
+                  <ArrowDown v-else :size="13" />
+                </span>
+              </th>
               <th class="text-left">Barang &amp; Ukuran</th>
               <th class="text-center">Sistem</th>
               <th class="text-center">Aktual</th>
@@ -685,7 +717,17 @@ onMounted(loadData)
           <thead>
             <tr>
               <th class="text-center">Batch</th>
-              <th class="text-center">Tanggal</th>
+              <th
+                class="text-center sortable-th"
+                :title="dateSortDir === 'asc' ? 'Urutkan tanggal terbaru' : 'Urutkan tanggal terlama (ASC)'"
+                @click="toggleDateSort"
+              >
+                <span class="sortable-th-inner">
+                  Tanggal
+                  <ArrowUp v-if="dateSortDir === 'asc'" :size="13" />
+                  <ArrowDown v-else :size="13" />
+                </span>
+              </th>
               <th class="text-left">Barang &amp; Ukuran</th>
               <th class="text-center">Stok Sistem</th>
               <th class="text-center">Stok Aktual</th>
@@ -940,7 +982,7 @@ onMounted(loadData)
           <div class="form-group">
             <label class="form-label">Stok Aktual (Fisik) <span class="req">*</span></label>
             <div class="input-addon-wrap">
-              <FormattedNumberInput v-model="editForm.stok_fisik" :min="0" class="num font-bold" required />
+              <FormattedNumberInput v-model="editForm.stok_fisik" :min="0" plain class="num font-bold" required />
               <span class="input-addon">{{ editTarget.satuan }}</span>
             </div>
           </div>

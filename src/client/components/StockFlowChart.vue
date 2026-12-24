@@ -3,6 +3,9 @@ import { computed, ref } from 'vue'
 import { ArrowDownToLine, ArrowUpFromLine, BarChart3, TrendingUp } from 'lucide-vue-next'
 import type { StockFlowPoint } from '@shared/types'
 import { formatDateShortID } from '@/lib/format'
+import { useI18n } from '@/composables/useI18n'
+
+const { isEn } = useI18n()
 
 const props = defineProps<{
   stockIn: StockFlowPoint[]
@@ -171,21 +174,27 @@ const tooltipLeftPct = computed(() => {
           <span class="kpi-icon brand" style="width: 30px; height: 30px; border-radius: 9px">
             <BarChart3 :size="15" />
           </span>
-          Arus Barang Masuk &amp; Keluar
+          {{ isEn ? 'Stock In & Stock Out Flow' : 'Arus Barang Masuk & Keluar' }}
         </h2>
-        <p class="card-subtitle">Grafik pergerakan stok harian dalam {{ rangeDays }} hari terakhir</p>
+        <p class="card-subtitle">
+          {{
+            isEn
+              ? `Daily inventory movement over the last ${rangeDays} days`
+              : `Grafik pergerakan stok harian dalam ${rangeDays} hari terakhir`
+          }}
+        </p>
       </div>
 
       <div class="chart-controls">
         <div class="preset-seg">
           <button type="button" class="preset-pill" :class="{ active: rangeDays === 7 }" @click="rangeDays = 7">
-            7 Hari
+            {{ isEn ? '7 Days' : '7 Hari' }}
           </button>
           <button type="button" class="preset-pill" :class="{ active: rangeDays === 14 }" @click="rangeDays = 14">
-            14 Hari
+            {{ isEn ? '14 Days' : '14 Hari' }}
           </button>
           <button type="button" class="preset-pill" :class="{ active: rangeDays === 30 }" @click="rangeDays = 30">
-            30 Hari
+            {{ isEn ? '30 Days' : '30 Hari' }}
           </button>
         </div>
 
@@ -194,21 +203,21 @@ const tooltipLeftPct = computed(() => {
             type="button"
             class="preset-pill"
             :class="{ active: chartStyle === 'bar' }"
-            title="Tampilan Grafik Batang"
+            :title="isEn ? 'Bar Chart View' : 'Tampilan Grafik Batang'"
             @click="chartStyle = 'bar'"
           >
             <BarChart3 :size="12" />
-            Batang
+            {{ isEn ? 'Bar' : 'Batang' }}
           </button>
           <button
             type="button"
             class="preset-pill"
             :class="{ active: chartStyle === 'area' }"
-            title="Tampilan Grafik Garis"
+            :title="isEn ? 'Line Chart View' : 'Tampilan Grafik Garis'"
             @click="chartStyle = 'area'"
           >
             <TrendingUp :size="12" />
-            Garis
+            {{ isEn ? 'Line' : 'Garis' }}
           </button>
         </div>
       </div>
@@ -221,24 +230,26 @@ const tooltipLeftPct = computed(() => {
           <span class="chart-legend-pill in">
             <span class="chart-dot in" />
             <ArrowDownToLine :size="12" />
-            Barang Masuk:
-            <strong class="num">+{{ totalMasuk.toLocaleString('id-ID') }}</strong>
+            {{ isEn ? 'Stock In:' : 'Barang Masuk:' }}
+            <strong class="num">+{{ totalMasuk }}</strong>
           </span>
           <span class="chart-legend-pill out">
             <span class="chart-dot out" />
             <ArrowUpFromLine :size="12" />
-            Barang Keluar:
-            <strong class="num">-{{ totalKeluar.toLocaleString('id-ID') }}</strong>
+            {{ isEn ? 'Stock Out:' : 'Barang Keluar:' }}
+            <strong class="num">-{{ totalKeluar }}</strong>
           </span>
           <span
             class="chart-legend-pill"
             :class="netFlow > 0 ? 'in' : netFlow < 0 ? 'out' : 'neutral'"
           >
-            Arus Bersih:
-            <strong class="num">{{ netFlow > 0 ? '+' : '' }}{{ netFlow.toLocaleString('id-ID') }}</strong>
+            {{ isEn ? 'Net Flow:' : 'Arus Bersih:' }}
+            <strong class="num">{{ netFlow > 0 ? '+' : '' }}{{ netFlow }}</strong>
           </span>
         </div>
-        <span class="text-xs text-muted">Arahkan kursor ke grafik untuk detail harian</span>
+        <span class="text-xs text-muted">
+          {{ isEn ? 'Hover over chart for daily breakdown' : 'Arahkan kursor ke grafik untuk rincian harian' }}
+        </span>
       </div>
 
       <div class="chart-stage" @mouseleave="hoveredIdx = null">
@@ -400,16 +411,16 @@ const tooltipLeftPct = computed(() => {
           <div class="chart-tooltip-date">{{ hoveredBucket.fullLabel }}</div>
           <div class="chart-tooltip-row">
             <span class="chart-dot in" />
-            <span>Masuk</span>
+            <span>{{ isEn ? 'In' : 'Masuk' }}</span>
             <strong class="num" style="margin-left: auto; color: #6ee7b7">+{{ hoveredBucket.masuk }}</strong>
           </div>
           <div class="chart-tooltip-row">
             <span class="chart-dot out" />
-            <span>Keluar</span>
+            <span>{{ isEn ? 'Out' : 'Keluar' }}</span>
             <strong class="num" style="margin-left: auto; color: #fda4af">-{{ hoveredBucket.keluar }}</strong>
           </div>
           <div class="chart-tooltip-foot">
-            <span>Selisih</span>
+            <span>{{ isEn ? 'Net' : 'Selisih' }}</span>
             <strong class="num">{{ hoveredBucket.net > 0 ? '+' : '' }}{{ hoveredBucket.net }}</strong>
           </div>
         </div>
