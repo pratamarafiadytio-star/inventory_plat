@@ -753,6 +753,7 @@ class SupabaseStore implements InventoryStore {
     const storeTagline = String(raw.store_tagline || rawPhotos.__store_tagline__ || 'Inventori & Pesanan').trim()
     delete rawPhotos.__store_logo__
     delete rawPhotos.__store_tagline__
+    delete rawPhotos.__jrcare_v4__
 
     return {
       id: toNum(raw.id) || 1,
@@ -773,19 +774,11 @@ class SupabaseStore implements InventoryStore {
     }
   }
 
-  private static settingsCache: { value: AppSettings; expiresAt: number } | null = null
-
   async getSettings(): Promise<AppSettings> {
-    const now = Date.now()
-    if (SupabaseStore.settingsCache && SupabaseStore.settingsCache.expiresAt > now) {
-      return SupabaseStore.settingsCache.value
-    }
     const { data, error } = await this.sb.from('app_settings').select('*').eq('id', 1).maybeSingle()
     if (error) throw new AppError(`Gagal mengambil pengaturan: ${error.message}`, 500)
     if (data) {
-      const normalized = this.normalizeSettings(data as Record<string, unknown>)
-      SupabaseStore.settingsCache = { value: normalized, expiresAt: now + 45_000 }
-      return normalized
+      return this.normalizeSettings(data as Record<string, unknown>)
     }
 
     const defaults = {
@@ -799,19 +792,37 @@ class SupabaseStore implements InventoryStore {
     }
     const { data: inserted, error: insErr } = await this.sb.from('app_settings').upsert(defaults).select('*').single()
     if (insErr) throw new AppError(`Gagal inisialisasi pengaturan: ${insErr.message}`, 500)
-    const normalized = this.normalizeSettings(inserted as Record<string, unknown>)
-    SupabaseStore.settingsCache = { value: normalized, expiresAt: Date.now() + 45_000 }
-    return normalized
+    return this.normalizeSettings(inserted as Record<string, unknown>)
   }
 
   async updateSettings(input: UpdateSettingsInput, actor: ActivityActor): Promise<AppSettings> {
-    const current = await this.getSettings()
+    const { data: existingRawRow, error: existingErr } = await this.sb
+      .from('app_settings')
+      .select('*')
+      .eq('id', 1)
+      .maybeSingle()
+    if (existingErr) throw new AppError(`Gagal membaca pengaturan saat ini: ${existingErr.message}`, 500)
+
+    const current = existingRawRow
+      ? this.normalizeSettings(existingRawRow as Record<string, unknown>)
+      : await this.getSettings()
+    const existingRawPhotos =
+      existingRawRow &&
+      typeof existingRawRow.item_name_photos === 'object' &&
+      existingRawRow.item_name_photos !== null
+        ? (existingRawRow.item_name_photos as Record<string, unknown>)
+        : {}
     const isMasterActor = actor.role === 'master'
 
-    const mergedPhotos: Record<string, string> = {
+    const mergedPhotos: Record<string, unknown> = {
       ...(input.item_name_photos !== undefined
         ? sanitizePhotoMap(input.item_name_photos)
         : current.item_name_photos),
+    }
+
+    // Selalu pertahankan state blob __jrcare_v4__ agar simpan pengaturan / ganti bahasa tidak pernah menghapus data transaksi v4
+    if (existingRawPhotos.__jrcare_v4__ !== undefined) {
+      mergedPhotos.__jrcare_v4__ = existingRawPhotos.__jrcare_v4__
     }
 
     const nextLogo =
@@ -877,9 +888,7 @@ class SupabaseStore implements InventoryStore {
       actor,
     })
 
-    const normalized = this.normalizeSettings(data as Record<string, unknown>)
-    SupabaseStore.settingsCache = { value: normalized, expiresAt: Date.now() + 45_000 }
-    return normalized
+    return this.normalizeSettings(data as Record<string, unknown>)
   }
 
   async listItems(): Promise<Item[]> {

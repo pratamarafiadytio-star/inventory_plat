@@ -212,9 +212,9 @@ async function loadPOIntoForm(poId: string) {
   try {
     const [res, itemsRes] = await Promise.all([
       api.pos.get(poId),
-      items.value.length === 0 ? api.items.list() : Promise.resolve({ items: items.value }),
+      api.items.list(),
     ])
-    if (items.value.length === 0) items.value = itemsRes.items
+    items.value = itemsRes.items
     const freshMap = new Map(items.value.map((it) => [it.id, it]))
     selectedPoDetail.value = res.po
     createForm.delivery_date = res.po.delivery_date || todayISO()
@@ -303,7 +303,7 @@ async function loadAll(silent = false) {
   }
 }
 
-const { markSynced } = useSyncOnActivate(() => loadAll(true), ['delivery-notes', 'pos', 'stock-out', 'sales-invoices', 'settings'])
+const { markSynced } = useSyncOnActivate(() => loadAll(true), ['delivery-notes', 'pos', 'stock-out', 'items', 'sales-invoices', 'settings'])
 onActivated(checkRoutePrefill)
 
 async function openCreateModal(source: 'po' | 'stock_out' = 'po', refId = '') {

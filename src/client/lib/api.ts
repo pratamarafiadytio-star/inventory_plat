@@ -187,9 +187,7 @@ export function markModulesStale(
     for (const [url, entry] of responseCache.entries()) {
       if (entry.module === mod) {
         entry.stale = true
-        if (options.remote) {
-          entry.needsServerBypass = true
-        }
+        entry.needsServerBypass = true
       }
       if (inflightGet.has(url) && urlToSyncModule(url) === mod) {
         inflightGet.delete(url)

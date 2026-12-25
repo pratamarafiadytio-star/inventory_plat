@@ -23,6 +23,7 @@ import type {
   StockMovementRecord,
   StockOutRecord,
   StockOutTransactionType,
+  SyncModule,
   UrgentItemRecord,
 } from '@shared/types'
 import { isSupabaseConfigured, type Bindings } from './env'
@@ -38,6 +39,7 @@ export interface POItemMetaEntry {
   code_jr_care: string
   reserved_qty: number
   dispatched_qty: number
+  stock_deducted_qty?: number
   shortage_qty: number
 }
 
@@ -149,10 +151,9 @@ function createEmptyV4State(): V4StateBlob {
 }
 
 let memoryV4State: V4StateBlob = createEmptyV4State()
-let cachedSupabaseBlob: { state: V4StateBlob; expiresAt: number } | null = null
 
 export function invalidateJRCareCache() {
-  cachedSupabaseBlob = null
+  // No cross-request isolate cache is kept for Supabase V4 state to prevent stale reads across Cloudflare Workers isolates.
 }
 
 function toNum(v: unknown, fallback = 0): number {
@@ -228,6 +229,7 @@ export function validateDuplicateLines(
 export class JRCareService {
   private readonly sb: SupabaseClient | null
   private readonly baseStore: InventoryStore
+  private reqState: V4StateBlob | null = null
 
   constructor(env: Bindings, baseStore: InventoryStore) {
     this.baseStore = baseStore
@@ -242,15 +244,18 @@ export class JRCareService {
     if (!this.sb) {
       return memoryV4State
     }
-    const now = Date.now()
-    if (!forceFresh && cachedSupabaseBlob && cachedSupabaseBlob.expiresAt > now) {
-      return cachedSupabaseBlob.state
+    if (!forceFresh && this.reqState) {
+      return this.reqState
     }
-    const { data } = await this.sb
+    const { data, error } = await this.sb
       .from('app_settings')
       .select('item_name_photos')
       .eq('id', 1)
       .maybeSingle()
+
+    if (error) {
+      throw new AppError(`Gagal membaca data transaksi dari database: ${error.message}`, 500)
+    }
 
     const rawPhotos =
       data && typeof data.item_name_photos === 'object' && data.item_name_photos !== null
@@ -263,7 +268,7 @@ export class JRCareService {
       try {
         parsed = JSON.parse(rawBlob) as Partial<V4StateBlob>
       } catch {
-        parsed = {}
+        throw new AppError('Data state JR Care di database korup atau tidak terbaca lengkap. Coba muat ulang.', 500)
       }
     } else if (rawBlob && typeof rawBlob === 'object') {
       parsed = rawBlob as Partial<V4StateBlob>
@@ -285,20 +290,50 @@ export class JRCareService {
       stock_movements: Array.isArray(parsed.stock_movements) ? parsed.stock_movements : [],
     }
 
-    cachedSupabaseBlob = { state, expiresAt: now + 30_000 }
+    this.reqState = state
     return state
   }
 
-  private async saveState(state: V4StateBlob): Promise<void> {
+  private async bumpSyncModules(modules: SyncModule[]): Promise<void> {
+    if (!this.sb || modules.length === 0) return
+    const unique = Array.from(new Set(modules))
+    try {
+      const { data: existing } = await this.sb
+        .from('sync_versions')
+        .select('module, version')
+        .in('module', unique)
+      const curMap = new Map<string, number>()
+      for (const row of existing || []) {
+        curMap.set(String(row.module), toNum(row.version, 1))
+      }
+      const now = new Date().toISOString()
+      await this.sb.from('sync_versions').upsert(
+        unique.map((mod) => ({
+          module: mod,
+          version: (curMap.get(mod) || 1) + 1,
+          updated_at: now,
+        })),
+        { onConflict: 'module' },
+      )
+    } catch {
+      // Ignore if sync_versions table has not been migrated yet
+    }
+  }
+
+  private async saveState(state: V4StateBlob, bumpModules?: SyncModule[]): Promise<void> {
     if (!this.sb) {
       memoryV4State = state
       return
     }
-    const { data } = await this.sb
+    const { data, error: readErr } = await this.sb
       .from('app_settings')
       .select('item_name_photos')
       .eq('id', 1)
       .maybeSingle()
+
+    if (readErr) {
+      throw new AppError(`Gagal membaca pengaturan sebelum menyimpan state: ${readErr.message}`, 500)
+    }
 
     const existingPhotos: Record<string, unknown> =
       data && typeof data.item_name_photos === 'object' && data.item_name_photos !== null
@@ -318,7 +353,10 @@ export class JRCareService {
     if (error) {
       throw new AppError(`Gagal menyimpan state JR Care: ${error.message}`, 500)
     }
-    cachedSupabaseBlob = { state, expiresAt: Date.now() + 30_000 }
+    this.reqState = state
+    if (bumpModules && bumpModules.length > 0) {
+      await this.bumpSyncModules(bumpModules)
+    }
   }
 
   private async tryMirrorNativeTable(
@@ -428,9 +466,33 @@ export class JRCareService {
     body: Record<string, unknown>,
     actor: ActivityActor,
   ): Promise<AppSettings> {
-    const state = await this.loadState(true)
     const currentBase = await this.baseStore.getSettings()
+    const baseActor: ActivityActor = { ...actor, role: 'master' }
+    await this.baseStore.updateSettings(
+      {
+        store_name: body.store_name !== undefined ? String(body.store_name) : currentBase.store_name,
+        store_logo: body.store_logo !== undefined ? String(body.store_logo) : currentBase.store_logo,
+        store_tagline: body.store_tagline !== undefined ? String(body.store_tagline) : currentBase.store_tagline,
+        store_address: body.store_address !== undefined ? String(body.store_address) : currentBase.store_address,
+        store_phone: body.store_phone !== undefined ? String(body.store_phone) : currentBase.store_phone,
+        low_stock_threshold:
+          body.low_stock_threshold !== undefined
+            ? Math.max(0, Math.floor(toNum(body.low_stock_threshold, currentBase.low_stock_threshold)))
+            : currentBase.low_stock_threshold,
+        latitude: body.latitude !== undefined ? (body.latitude as number | null) : currentBase.latitude,
+        longitude: body.longitude !== undefined ? (body.longitude as number | null) : currentBase.longitude,
+        size_options: (body.size_options as string[] | undefined) ?? currentBase.size_options,
+        size_categories:
+          (body.size_categories as AppSettings['size_categories'] | undefined) ?? currentBase.size_categories,
+        unit_options: (body.unit_options as string[] | undefined) ?? currentBase.unit_options,
+        item_name_options: (body.item_name_options as string[] | undefined) ?? currentBase.item_name_options,
+        item_name_photos:
+          (body.item_name_photos as Record<string, string> | undefined) ?? currentBase.item_name_photos,
+      },
+      baseActor,
+    )
 
+    const state = await this.loadState(true)
     const nextCompany: CompanyConfigMeta = {
       ...state.company,
       language:
@@ -491,32 +553,7 @@ export class JRCareService {
     }
     state.company = nextCompany
 
-    const baseActor: ActivityActor = { ...actor, role: 'master' }
-    await this.baseStore.updateSettings(
-      {
-        store_name: body.store_name !== undefined ? String(body.store_name) : currentBase.store_name,
-        store_logo: body.store_logo !== undefined ? String(body.store_logo) : currentBase.store_logo,
-        store_tagline: body.store_tagline !== undefined ? String(body.store_tagline) : currentBase.store_tagline,
-        store_address: body.store_address !== undefined ? String(body.store_address) : currentBase.store_address,
-        store_phone: body.store_phone !== undefined ? String(body.store_phone) : currentBase.store_phone,
-        low_stock_threshold:
-          body.low_stock_threshold !== undefined
-            ? Math.max(0, Math.floor(toNum(body.low_stock_threshold, currentBase.low_stock_threshold)))
-            : currentBase.low_stock_threshold,
-        latitude: body.latitude !== undefined ? (body.latitude as number | null) : currentBase.latitude,
-        longitude: body.longitude !== undefined ? (body.longitude as number | null) : currentBase.longitude,
-        size_options: (body.size_options as string[] | undefined) ?? currentBase.size_options,
-        size_categories:
-          (body.size_categories as AppSettings['size_categories'] | undefined) ?? currentBase.size_categories,
-        unit_options: (body.unit_options as string[] | undefined) ?? currentBase.unit_options,
-        item_name_options: (body.item_name_options as string[] | undefined) ?? currentBase.item_name_options,
-        item_name_photos:
-          (body.item_name_photos as Record<string, string> | undefined) ?? currentBase.item_name_photos,
-      },
-      baseActor,
-    )
-
-    await this.saveState(state)
+    await this.saveState(state, ['settings', 'dashboard'])
     return this.getEnrichedSettings()
   }
 
@@ -528,7 +565,7 @@ export class JRCareService {
       .filter((p) => {
         const meta = state.po_meta[p.id]
         if (!meta) return false
-        return meta.po_status !== 'cancelled' && meta.po_status !== 'shipped'
+        return meta.po_status !== 'cancelled' && meta.po_status !== 'shipped' && !meta.stock_deducted
       })
       .map((p) => p.id)
 
@@ -818,7 +855,7 @@ export class JRCareService {
       updated_at: now,
     }
     state.customers.push(customer)
-    await this.saveState(state)
+    await this.saveState(state, ['customers', 'dashboard'])
     await this.tryMirrorNativeTable('customers', 'upsert', customer as unknown as Record<string, unknown>)
 
     await this.logActivity(
@@ -870,7 +907,7 @@ export class JRCareService {
       updated_at: new Date().toISOString(),
     }
     state.customers[idx] = updated
-    await this.saveState(state)
+    await this.saveState(state, ['customers', 'dashboard'])
     await this.tryMirrorNativeTable('customers', 'upsert', updated as unknown as Record<string, unknown>)
 
     await this.logActivity(
@@ -900,7 +937,7 @@ export class JRCareService {
     }
 
     state.customers = state.customers.filter((c) => c.id !== id)
-    await this.saveState(state)
+    await this.saveState(state, ['customers', 'dashboard'])
     await this.tryMirrorNativeTable('customers', 'delete', {}, 'id', id)
 
     await this.logActivity(
@@ -960,23 +997,76 @@ export class JRCareService {
     }
   }
 
+  private computeShippedQtyByPOItem(state: V4StateBlob, poId?: string): Map<string, number> {
+    const map = new Map<string, number>()
+    for (const dn of state.delivery_notes) {
+      if (dn.status === 'cancelled') continue
+      if (poId && dn.po_id !== poId) continue
+      for (const item of dn.items || []) {
+        if (!item.po_item_id) continue
+        map.set(item.po_item_id, (map.get(item.po_item_id) || 0) + Math.max(0, toNum(item.qty)))
+      }
+    }
+    return map
+  }
+
+  private async getStockOutPOIdSet(poIds: string[]): Promise<Set<string>> {
+    const out = new Set<string>()
+    if (!this.sb || poIds.length === 0) return out
+    const { data } = await this.sb.from('stock_out').select('po_id').in('po_id', poIds)
+    for (const row of data || []) {
+      if (row.po_id) out.add(String(row.po_id))
+    }
+    return out
+  }
+
+  private hasPOStockDeductionEvidence(poId: string, state: V4StateBlob, stockOutPOIds: Set<string>): boolean {
+    if (stockOutPOIds.has(poId)) return true
+    return state.stock_movements.some(
+      (m) =>
+        (m.movement_type === 'po_dispatch' && m.reference_id === poId) ||
+        (m.movement_type === 'dn_dispatch' &&
+          state.delivery_notes.some((dn) => dn.id === m.reference_id && dn.po_id === poId && dn.status !== 'cancelled')),
+    )
+  }
+
+  private getEffectiveLineStockDeductedQty(
+    line: POItemRecord,
+    meta: POMetaEntry,
+    dnShipped: number,
+    poHasStockOut: boolean,
+  ): number {
+    if (meta.stock_deducted) {
+      return poHasStockOut ? line.qty : Math.min(line.qty, dnShipped)
+    }
+    const lm = meta.item_meta[line.id]
+    if (lm && lm.stock_deducted_qty !== undefined) {
+      return Math.min(line.qty, Math.max(0, toNum(lm.stock_deducted_qty)))
+    }
+    return Math.min(line.qty, dnShipped)
+  }
+
   private computePOOperationalStatus(
     lines: POItemRecord[],
     meta: POMetaEntry,
+    dnShippedMap: Map<string, number>,
+    poHasStockOut = true,
   ): {
     poStatus: POOperationalStatus
     totalOrdered: number
     totalDispatched: number
     totalReserved: number
     totalShortage: number
+    effectiveStockDeducted: boolean
   } {
     if (meta.po_status === 'cancelled') {
       return {
         poStatus: 'cancelled',
         totalOrdered: lines.reduce((s, l) => s + l.qty, 0),
-        totalDispatched: lines.reduce((s, l) => s + toNum(meta.item_meta[l.id]?.dispatched_qty), 0),
+        totalDispatched: lines.reduce((s, l) => s + Math.min(l.qty, dnShippedMap.get(l.id) || 0), 0),
         totalReserved: 0,
         totalShortage: 0,
+        effectiveStockDeducted: Boolean(meta.stock_deducted && poHasStockOut),
       }
     }
 
@@ -984,20 +1074,18 @@ export class JRCareService {
     let totalDispatched = 0
     let totalReserved = 0
     let totalShortage = 0
+    let totalDeducted = 0
 
     for (const line of lines) {
-      const lm = meta.item_meta[line.id] || {
-        code_jr_care: '',
-        reserved_qty: 0,
-        dispatched_qty: meta.stock_deducted ? line.qty : 0,
-        shortage_qty: 0,
-      }
-      const dispatched = Math.min(line.qty, Math.max(0, toNum(lm.dispatched_qty)))
-      const remaining = Math.max(0, line.qty - dispatched)
-      const reserved = Math.min(remaining, Math.max(0, toNum(lm.reserved_qty)))
-      const shortage = Math.max(0, remaining - reserved)
+      const lm = meta.item_meta[line.id]
+      const dispatched = Math.min(line.qty, Math.max(0, dnShippedMap.get(line.id) || 0))
+      const deducted = this.getEffectiveLineStockDeductedQty(line, meta, dispatched, poHasStockOut)
+      const remainingNeed = Math.max(0, line.qty - Math.max(dispatched, deducted))
+      const reserved = Math.min(remainingNeed, Math.max(0, toNum(lm?.reserved_qty)))
+      const shortage = Math.max(0, remainingNeed - reserved)
       totalOrdered += line.qty
       totalDispatched += dispatched
+      totalDeducted += deducted
       totalReserved += reserved
       totalShortage += shortage
     }
@@ -1015,7 +1103,8 @@ export class JRCareService {
       poStatus = 'waiting_procurement'
     }
 
-    return { poStatus, totalOrdered, totalDispatched, totalReserved, totalShortage }
+    const effectiveStockDeducted = totalOrdered > 0 && totalDeducted >= totalOrdered
+    return { poStatus, totalOrdered, totalDispatched, totalReserved, totalShortage, effectiveStockDeducted }
   }
 
   async reallocateActivePOs(actor?: ActivityActor): Promise<void> {
@@ -1031,26 +1120,48 @@ export class JRCareService {
     const activePOs = [...pos]
       .filter((p) => {
         const m = state.po_meta[p.id]
-        return m && m.po_status !== 'cancelled' && m.po_status !== 'shipped'
+        return m && m.po_status !== 'cancelled'
       })
       .sort((a, b) => a.created_at.localeCompare(b.created_at))
 
+    const activePOIds = activePOs.map((p) => p.id)
+    const linesByPo = new Map<string, POItemRecord[]>()
+    if (this.sb && activePOIds.length > 0) {
+      const { data } = await this.sb.from('po_items').select('*').in('po_id', activePOIds)
+      for (const row of (data || []) as POItemRecord[]) {
+        const arr = linesByPo.get(row.po_id) || []
+        arr.push({ ...row, qty: toNum(row.qty), unit_price: toNum(row.unit_price), subtotal: toNum(row.subtotal) })
+        linesByPo.set(row.po_id, arr)
+      }
+    } else {
+      for (const poSum of activePOs) {
+        const d = await this.baseStore.getPODetail(poSum.id)
+        linesByPo.set(poSum.id, d.items)
+      }
+    }
+
+    const dnShippedMap = this.computeShippedQtyByPOItem(state)
+    const stockOutPOIds = await this.getStockOutPOIdSet(activePOIds)
     const usedReserved = new Map<string, number>()
     let dirty = false
 
     for (const poSum of activePOs) {
       const meta = state.po_meta[poSum.id]
       if (!meta) continue
-      const detail = await this.baseStore.getPODetail(poSum.id)
+      const lines = linesByPo.get(poSum.id) || []
+      const poHasStockOut = this.hasPOStockDeductionEvidence(poSum.id, state, stockOutPOIds)
 
-      for (const line of detail.items) {
+      for (const line of lines) {
+        const dispatched = Math.min(line.qty, dnShippedMap.get(line.id) || 0)
+        const deducted = this.getEffectiveLineStockDeductedQty(line, meta, dispatched, poHasStockOut)
         const lm = meta.item_meta[line.id] || {
           code_jr_care: state.item_meta[line.item_id]?.code_jr_care || '',
           reserved_qty: 0,
-          dispatched_qty: 0,
-          shortage_qty: line.qty,
+          dispatched_qty: dispatched,
+          stock_deducted_qty: deducted,
+          shortage_qty: Math.max(0, line.qty - Math.max(dispatched, deducted)),
         }
-        const remaining = Math.max(0, line.qty - toNum(lm.dispatched_qty))
+        const remaining = Math.max(0, line.qty - Math.max(dispatched, deducted))
         const onHand = onHandMap.get(line.item_id) || 0
         const alreadyReserved = usedReserved.get(line.item_id) || 0
         const avail = Math.max(0, onHand - alreadyReserved)
@@ -1059,10 +1170,17 @@ export class JRCareService {
 
         usedReserved.set(line.item_id, alreadyReserved + nextReserved)
 
-        if (lm.reserved_qty !== nextReserved || lm.shortage_qty !== nextShortage) {
+        if (
+          lm.reserved_qty !== nextReserved ||
+          lm.shortage_qty !== nextShortage ||
+          lm.dispatched_qty !== dispatched ||
+          lm.stock_deducted_qty !== deducted
+        ) {
           const deltaResv = nextReserved - toNum(lm.reserved_qty)
           lm.reserved_qty = nextReserved
           lm.shortage_qty = nextShortage
+          lm.dispatched_qty = dispatched
+          lm.stock_deducted_qty = deducted
           meta.item_meta[line.id] = lm
           dirty = true
 
@@ -1091,15 +1209,16 @@ export class JRCareService {
         }
       }
 
-      const calc = this.computePOOperationalStatus(detail.items, meta)
-      if (meta.po_status !== calc.poStatus) {
+      const calc = this.computePOOperationalStatus(lines, meta, dnShippedMap, poHasStockOut)
+      if (meta.po_status !== calc.poStatus || meta.stock_deducted !== calc.effectiveStockDeducted) {
         meta.po_status = calc.poStatus
+        meta.stock_deducted = calc.effectiveStockDeducted
         dirty = true
       }
     }
 
     if (dirty) {
-      await this.saveState(state)
+      await this.saveState(state, ['pos', 'items', 'dashboard'])
     }
   }
 
@@ -1268,7 +1387,8 @@ export class JRCareService {
         itemMetaRecord[pi.id] = {
           code_jr_care: pl.item.code_jr_care || '',
           reserved_qty: 0,
-          dispatched_qty: pl.qty,
+          dispatched_qty: 0,
+          stock_deducted_qty: pl.qty,
           shortage_qty: 0,
         }
         this.pushMovement(state, {
@@ -1297,6 +1417,7 @@ export class JRCareService {
           code_jr_care: pl.item.code_jr_care || '',
           reserved_qty: reservedQty,
           dispatched_qty: 0,
+          stock_deducted_qty: 0,
           shortage_qty: shortageQty,
         }
         if (reservedQty > 0) {
@@ -1337,10 +1458,10 @@ export class JRCareService {
       stock_deducted_by_name: deductNow ? actor.name : '',
       item_meta: itemMetaRecord,
     }
-    const calc = this.computePOOperationalStatus(insertedLines, poMeta)
+    const calc = this.computePOOperationalStatus(insertedLines, poMeta, new Map<string, number>(), deductNow)
     poMeta.po_status = calc.poStatus
     state.po_meta[poId] = poMeta
-    await this.saveState(state)
+    await this.saveState(state, ['pos', 'items', 'stock-out', 'dashboard'])
 
     if (deductNow && this.sb) {
       await this.sb.from('stock_out').insert(
@@ -1385,7 +1506,10 @@ export class JRCareService {
     if (meta.po_status === 'cancelled') {
       throw new AppError(`PO ${detail.po_number} sudah dibatalkan.`, 400)
     }
-    if (meta.stock_deducted) {
+    const dnShippedMap = this.computeShippedQtyByPOItem(state, poId)
+    const stockOutPOIds = await this.getStockOutPOIdSet([poId])
+    const poHasStockOut = this.hasPOStockDeductionEvidence(poId, state, stockOutPOIds)
+    if (meta.stock_deducted && poHasStockOut) {
       throw new AppError(`Stok untuk PO ${detail.po_number} sudah pernah dipotong sebelumnya.`, 400)
     }
 
@@ -1394,13 +1518,9 @@ export class JRCareService {
 
     const pendingLines: Array<{ line: POItemRecord; remainingQty: number; item: Item }> = []
     for (const line of detail.items) {
-      const lm = meta.item_meta[line.id] || {
-        code_jr_care: '',
-        reserved_qty: 0,
-        dispatched_qty: 0,
-        shortage_qty: line.qty,
-      }
-      const remainingQty = Math.max(0, line.qty - toNum(lm.dispatched_qty))
+      const dnShipped = Math.min(line.qty, dnShippedMap.get(line.id) || 0)
+      const alreadyDeducted = this.getEffectiveLineStockDeductedQty(line, meta, dnShipped, poHasStockOut)
+      const remainingQty = Math.max(0, line.qty - alreadyDeducted)
       if (remainingQty <= 0) continue
       const item = itemMap.get(line.item_id)
       if (!item) throw new AppError(`Barang "${line.nama_barang}" tidak ditemukan.`, 404)
@@ -1415,17 +1535,20 @@ export class JRCareService {
 
     if (pendingLines.length === 0) {
       meta.stock_deducted = true
-      meta.po_status = 'shipped'
-      await this.saveState(state)
+      const calc = this.computePOOperationalStatus(detail.items, meta, dnShippedMap, true)
+      meta.po_status = calc.poStatus
+      await this.saveState(state, ['pos', 'items', 'dashboard'])
       return this.getEnrichedPODetail(poId)
     }
 
     const now = new Date().toISOString()
     for (const { line, remainingQty, item } of pendingLines) {
+      const dnShipped = Math.min(line.qty, dnShippedMap.get(line.id) || 0)
       const lm = meta.item_meta[line.id] || {
         code_jr_care: item.code_jr_care || '',
         reserved_qty: 0,
-        dispatched_qty: 0,
+        dispatched_qty: dnShipped,
+        stock_deducted_qty: 0,
         shortage_qty: 0,
       }
       const prevReserved = toNum(lm.reserved_qty)
@@ -1433,7 +1556,8 @@ export class JRCareService {
       await this.adjustItemStockDirect(item.id, nextOnHand)
       item.stok = nextOnHand
 
-      lm.dispatched_qty = line.qty
+      lm.dispatched_qty = dnShipped
+      lm.stock_deducted_qty = line.qty
       lm.reserved_qty = 0
       lm.shortage_qty = 0
       meta.item_meta[line.id] = lm
@@ -1463,8 +1587,9 @@ export class JRCareService {
     meta.stock_deducted = true
     meta.stock_deducted_at = now
     meta.stock_deducted_by_name = actor.name
-    meta.po_status = 'shipped'
-    await this.saveState(state)
+    const calcAfter = this.computePOOperationalStatus(detail.items, meta, dnShippedMap, true)
+    meta.po_status = calcAfter.poStatus
+    await this.saveState(state, ['pos', 'items', 'stock-out', 'dashboard'])
 
     if (this.sb) {
       await this.sb.from('stock_out').insert(
@@ -1571,7 +1696,7 @@ export class JRCareService {
 
     meta.po_status = 'cancelled'
     state.po_meta[poId] = meta
-    await this.saveState(state)
+    await this.saveState(state, ['pos', 'items', 'dashboard'])
     await this.reallocateActivePOs(actor)
 
     await this.logActivity(
@@ -1673,7 +1798,7 @@ export class JRCareService {
       item_meta: { ...(meta?.item_meta || {}) },
     }
     state.po_meta[poId] = nextMeta
-    await this.saveState(state)
+    await this.saveState(state, ['pos', 'items', 'dashboard'])
     await this.reallocateActivePOs(actor)
 
     await this.logActivity(
@@ -1705,33 +1830,54 @@ export class JRCareService {
       }
     }
 
+    const dnShippedMap = this.computeShippedQtyByPOItem(state)
+    const stockOutPOIds = await this.getStockOutPOIdSet(poIds)
     const itemMap = new Map(allItems.map((it) => [it.id, it]))
+    const invoicePaid = this.computeSalesInvoicesPaidMap(state)
 
     return rawPOs.map((po) => {
       const meta = state.po_meta[po.id]
       const lines = linesByPo.get(po.id) || []
+      const poHasStockOut = this.hasPOStockDeductionEvidence(po.id, state, stockOutPOIds)
+
       if (!meta) {
+        const totalOrdered = lines.reduce((s, l) => s + l.qty, 0)
+        const totalDispatched = lines.reduce((s, l) => s + Math.min(l.qty, dnShippedMap.get(l.id) || 0), 0)
+        // Hanya anggap sudah dikirim jika memang ada Surat Jalan aktif atau histori stock_out legacy pre-v4
+        const isLegacyDispatched = totalDispatched === 0 && poHasStockOut
+        const effectiveDispatched = isLegacyDispatched ? totalOrdered : totalDispatched
+        let fallbackStatus: POOperationalStatus = 'ready'
+        if (totalOrdered > 0 && effectiveDispatched >= totalOrdered) {
+          fallbackStatus = 'shipped'
+        } else if (effectiveDispatched > 0) {
+          fallbackStatus = 'partial'
+        } else {
+          const anyShortage = lines.some((l) => {
+            const it = itemMap.get(l.item_id)
+            return (it?.available_stock ?? it?.stok ?? 0) < l.qty
+          })
+          fallbackStatus = anyShortage ? 'waiting_procurement' : 'ready'
+        }
         return {
           ...po,
           subtotal_amount: po.total_amount,
           pph_percent: 0,
           pph_amount: 0,
           grand_total: po.total_amount,
-          po_status: 'shipped' as POOperationalStatus,
-          stock_deducted: true,
-          total_ordered_qty: lines.reduce((s, l) => s + l.qty, 0),
-          total_dispatched_qty: lines.reduce((s, l) => s + l.qty, 0),
+          po_status: fallbackStatus,
+          stock_deducted: poHasStockOut,
+          total_ordered_qty: totalOrdered,
+          total_dispatched_qty: effectiveDispatched,
           total_reserved_qty: 0,
           total_shortage_qty: 0,
         }
       }
-      const calc = this.computePOOperationalStatus(lines, meta)
+      const calc = this.computePOOperationalStatus(lines, meta, dnShippedMap, poHasStockOut)
       const subtotalAmount = lines.length > 0 ? lines.reduce((s, l) => s + l.subtotal, 0) : meta.subtotal_amount
       const pphAmount = roundMoney((subtotalAmount * meta.pph_percent) / 100)
       const grandTotal = subtotalAmount + pphAmount
 
       const activeInvoices = state.sales_invoices.filter((inv) => inv.po_id === po.id && inv.status !== 'cancelled')
-      const invoicePaid = this.computeSalesInvoicesPaidMap(state)
       const paidViaCustomer = activeInvoices.reduce((s, inv) => s + (invoicePaid.get(inv.id) || 0), 0)
       const totalPaid = Math.max(po.paid_amount, paidViaCustomer)
       const remaining = Math.max(0, grandTotal - totalPaid)
@@ -1741,7 +1887,6 @@ export class JRCareService {
       else if (totalPaid > 0) payStatus = 'Sebagian'
       else payStatus = 'Belum bayar'
 
-      void itemMap
       return {
         ...po,
         customer_id: meta.customer_id,
@@ -1756,9 +1901,9 @@ export class JRCareService {
         remaining_amount: remaining,
         status: payStatus,
         po_status: calc.poStatus,
-        stock_deducted: meta.stock_deducted,
-        stock_deducted_at: meta.stock_deducted_at,
-        stock_deducted_by_name: meta.stock_deducted_by_name,
+        stock_deducted: calc.effectiveStockDeducted,
+        stock_deducted_at: calc.effectiveStockDeducted ? meta.stock_deducted_at : null,
+        stock_deducted_by_name: calc.effectiveStockDeducted ? meta.stock_deducted_by_name : '',
         total_ordered_qty: calc.totalOrdered,
         total_dispatched_qty: calc.totalDispatched,
         total_reserved_qty: calc.totalReserved,
@@ -1768,22 +1913,32 @@ export class JRCareService {
   }
 
   async getEnrichedPODetail(poId: string): Promise<PurchaseOrderDetail> {
-    const [detail, state, allItems] = await Promise.all([
+    const [detail, state, allItems, stockOutPOIds] = await Promise.all([
       this.baseStore.getPODetail(poId),
       this.loadState(),
       this.listEnrichedItems(true),
+      this.getStockOutPOIdSet([poId]),
     ])
     const itemMap = new Map(allItems.map((it) => [it.id, it]))
     const meta = state.po_meta[poId]
     const linkedDNs = state.delivery_notes.filter((dn) => dn.po_id === poId)
+    const dnShippedMap = this.computeShippedQtyByPOItem(state, poId)
+    const poHasStockOut = this.hasPOStockDeductionEvidence(poId, state, stockOutPOIds)
 
     const enrichedItems: POItemRecord[] = detail.items.map((line) => {
       const it = itemMap.get(line.item_id)
       const lm = meta?.item_meta[line.id]
-      const dispatched = meta ? Math.min(line.qty, toNum(lm?.dispatched_qty)) : line.qty
-      const remaining = Math.max(0, line.qty - dispatched)
-      const reserved = meta && meta.po_status !== 'cancelled' ? Math.min(remaining, toNum(lm?.reserved_qty)) : 0
-      const shortage = meta && meta.po_status !== 'cancelled' ? Math.max(0, remaining - reserved) : 0
+      const dnShipped = Math.min(line.qty, dnShippedMap.get(line.id) || 0)
+      const isLegacyDispatched = !meta && dnShipped === 0 && poHasStockOut
+      const dispatched = isLegacyDispatched ? line.qty : dnShipped
+      const deducted = meta
+        ? this.getEffectiveLineStockDeductedQty(line, meta, dispatched, poHasStockOut)
+        : isLegacyDispatched
+          ? line.qty
+          : 0
+      const remainingNeed = Math.max(0, line.qty - Math.max(dispatched, deducted))
+      const reserved = meta && meta.po_status !== 'cancelled' ? Math.min(remainingNeed, toNum(lm?.reserved_qty)) : 0
+      const shortage = meta && meta.po_status !== 'cancelled' ? Math.max(0, remainingNeed - reserved) : 0
       return {
         ...line,
         code_jr_care: lm?.code_jr_care || it?.code_jr_care || '',
@@ -1798,15 +1953,35 @@ export class JRCareService {
     const pphPercent = meta?.pph_percent || 0
     const pphAmount = roundMoney((subtotalAmount * pphPercent) / 100)
     const grandTotal = subtotalAmount + pphAmount
-    const calc = meta
-      ? this.computePOOperationalStatus(enrichedItems, meta)
-      : {
-          poStatus: 'shipped' as POOperationalStatus,
-          totalOrdered: enrichedItems.reduce((s, l) => s + l.qty, 0),
-          totalDispatched: enrichedItems.reduce((s, l) => s + l.qty, 0),
-          totalReserved: 0,
-          totalShortage: 0,
-        }
+
+    let calc: {
+      poStatus: POOperationalStatus
+      totalOrdered: number
+      totalDispatched: number
+      totalReserved: number
+      totalShortage: number
+      effectiveStockDeducted: boolean
+    }
+    if (meta) {
+      calc = this.computePOOperationalStatus(enrichedItems, meta, dnShippedMap, poHasStockOut)
+    } else {
+      const totalOrdered = enrichedItems.reduce((s, l) => s + l.qty, 0)
+      const totalDispatched = enrichedItems.reduce((s, l) => s + (l.dispatched_qty || 0), 0)
+      const fallbackStatus: POOperationalStatus =
+        totalOrdered > 0 && totalDispatched >= totalOrdered
+          ? 'shipped'
+          : totalDispatched > 0
+            ? 'partial'
+            : 'ready'
+      calc = {
+        poStatus: fallbackStatus,
+        totalOrdered,
+        totalDispatched,
+        totalReserved: 0,
+        totalShortage: 0,
+        effectiveStockDeducted: poHasStockOut,
+      }
+    }
 
     return {
       ...detail,
@@ -1820,9 +1995,9 @@ export class JRCareService {
       total_amount: grandTotal,
       remaining_amount: Math.max(0, grandTotal - detail.paid_amount),
       po_status: calc.poStatus,
-      stock_deducted: meta ? meta.stock_deducted : true,
-      stock_deducted_at: meta?.stock_deducted_at || null,
-      stock_deducted_by_name: meta?.stock_deducted_by_name || '',
+      stock_deducted: calc.effectiveStockDeducted,
+      stock_deducted_at: calc.effectiveStockDeducted ? meta?.stock_deducted_at || null : null,
+      stock_deducted_by_name: calc.effectiveStockDeducted ? meta?.stock_deducted_by_name || '' : '',
       total_ordered_qty: calc.totalOrdered,
       total_dispatched_qty: calc.totalDispatched,
       total_reserved_qty: calc.totalReserved,
@@ -2034,7 +2209,7 @@ export class JRCareService {
       }
     }
 
-    await this.saveState(state)
+    await this.saveState(state, ['stock-out', 'items', 'delivery-notes', 'dashboard'])
     await this.logActivity(
       actor,
       'STOCK_OUT',
@@ -2100,7 +2275,7 @@ export class JRCareService {
       actor_name: actor.name,
     })
 
-    await this.saveState(state)
+    await this.saveState(state, ['stock-out', 'items', 'dashboard'])
     await this.logActivity(
       actor,
       'STOCK_OUT_DEDUCT',
@@ -2220,14 +2395,36 @@ export class JRCareService {
     const allItems = await this.listEnrichedItems(true)
     const itemMap = new Map(allItems.map((it) => [it.id, it]))
 
+    let linkedPoForCalc: { po: PurchaseOrderDetail; poMeta: POMetaEntry; poHasStockOut: boolean } | null = null
+
     if (input.source_type === 'po') {
       if (!input.po_id) throw new AppError('Pilih Purchase Order (PO) terlebih dahulu.', 400)
       const po = await this.getEnrichedPODetail(input.po_id)
-      const poMeta = state.po_meta[po.id]
-      if (!poMeta) throw new AppError('Metadata PO tidak ditemukan.', 404)
+      let poMeta = state.po_meta[po.id]
+      if (!poMeta) {
+        poMeta = {
+          customer_id: po.customer_id ?? null,
+          patient_name: po.patient_name || '',
+          delivery_date: po.delivery_date || null,
+          subtotal_amount: po.subtotal_amount ?? po.total_amount,
+          pph_percent: po.pph_percent || 0,
+          pph_amount: po.pph_amount || 0,
+          grand_total: po.grand_total ?? po.total_amount,
+          po_status: 'ready',
+          stock_deducted: Boolean(po.stock_deducted),
+          stock_deducted_at: po.stock_deducted_at || null,
+          stock_deducted_by_name: po.stock_deducted_by_name || '',
+          item_meta: {},
+        }
+        state.po_meta[po.id] = poMeta
+      }
       if (poMeta.po_status === 'cancelled') {
         throw new AppError(`PO ${po.po_number} sudah dibatalkan.`, 400)
       }
+
+      const dnShippedMap = this.computeShippedQtyByPOItem(state, po.id)
+      const stockOutPOIds = await this.getStockOutPOIdSet([po.id])
+      let poHasStockOut = this.hasPOStockDeductionEvidence(po.id, state, stockOutPOIds)
 
       poId = po.id
       poNumber = po.po_number
@@ -2248,8 +2445,8 @@ export class JRCareService {
         }
       } else {
         for (const line of po.items) {
-          const alreadyDispatched = toNum(poMeta.item_meta[line.id]?.dispatched_qty)
-          const rem = Math.max(0, line.qty - alreadyDispatched)
+          const alreadySentViaDN = dnShippedMap.get(line.id) || 0
+          const rem = Math.max(0, line.qty - alreadySentViaDN)
           if (rem > 0) requestedByPoItem.set(line.id, rem)
         }
       }
@@ -2258,62 +2455,65 @@ export class JRCareService {
         throw new AppError(`Seluruh barang pada ${po.po_number} sudah dikirim (tidak ada sisa kirim).`, 400)
       }
 
-      const toProcess: Array<{ poLine: POItemRecord; shipQty: number; item: Item | undefined }> = []
+      const toProcess: Array<{
+        poLine: POItemRecord
+        shipQty: number
+        alreadySentViaDN: number
+        alreadyDeducted: number
+        needDeduct: number
+        item: Item | undefined
+      }> = []
+
       for (const [poItemId, shipQty] of requestedByPoItem.entries()) {
         const poLine = po.items.find((x) => x.id === poItemId)
         if (!poLine) throw new AppError('Baris item PO tidak valid.', 400)
-        const lm = poMeta.item_meta[poLine.id] || {
-          code_jr_care: poLine.code_jr_care || '',
-          reserved_qty: 0,
-          dispatched_qty: 0,
-          shortage_qty: poLine.qty,
-        }
-        const alreadySentViaDN = state.delivery_notes
-          .filter((d) => d.po_id === po.id && d.status !== 'cancelled')
-          .flatMap((d) => d.items)
-          .filter((di) => di.po_item_id === poLine.id)
-          .reduce((s, di) => s + di.qty, 0)
-        const maxShip = poMeta.stock_deducted
-          ? Math.max(0, poLine.qty - alreadySentViaDN)
-          : Math.max(0, poLine.qty - toNum(lm.dispatched_qty))
+        const alreadySentViaDN = dnShippedMap.get(poLine.id) || 0
+        const maxShip = Math.max(0, poLine.qty - alreadySentViaDN)
         if (shipQty > maxShip) {
           throw new AppError(
             `Jumlah kirim "${poLine.nama_barang}" (${shipQty}) melebihi sisa belum dikirim (${maxShip} ${poLine.satuan}).`,
             400,
           )
         }
+        const alreadyDeducted = this.getEffectiveLineStockDeductedQty(poLine, poMeta, alreadySentViaDN, poHasStockOut)
+        const needDeduct = deductStock
+          ? Math.max(0, Math.min(shipQty, poLine.qty - alreadyDeducted))
+          : 0
         const item = itemMap.get(poLine.item_id)
-        if (!poMeta.stock_deducted && deductStock) {
+        if (needDeduct > 0) {
           if (!item) throw new AppError(`Barang "${poLine.nama_barang}" tidak ditemukan.`, 404)
-          if (item.stok < shipQty) {
+          if (item.stok < needDeduct) {
             throw new AppError(
-              `Stok fisik (On Hand) "${item.nama} (${item.ukuran})" hanya ${item.stok} ${item.satuan}, dibutuhkan ${shipQty} ${item.satuan}.`,
+              `Stok fisik (On Hand) "${item.nama} (${item.ukuran})" hanya ${item.stok} ${item.satuan}, dibutuhkan ${needDeduct} ${item.satuan}.`,
               400,
             )
           }
         }
-        toProcess.push({ poLine, shipQty, item })
+        toProcess.push({ poLine, shipQty, alreadySentViaDN, alreadyDeducted, needDeduct, item })
       }
 
-      for (const { poLine, shipQty, item } of toProcess) {
+      for (const { poLine, shipQty, alreadySentViaDN, alreadyDeducted, needDeduct, item } of toProcess) {
         const lm = poMeta.item_meta[poLine.id] || {
           code_jr_care: poLine.code_jr_care || item?.code_jr_care || '',
           reserved_qty: 0,
-          dispatched_qty: 0,
+          dispatched_qty: alreadySentViaDN,
+          stock_deducted_qty: alreadyDeducted,
           shortage_qty: 0,
         }
 
-        if (!poMeta.stock_deducted && deductStock && item) {
-          const nextOnHand = Math.max(0, item.stok - shipQty)
+        const nextDispatched = alreadySentViaDN + shipQty
+        let nextDeducted = alreadyDeducted
+
+        if (needDeduct > 0 && item) {
+          const nextOnHand = Math.max(0, item.stok - needDeduct)
           await this.adjustItemStockDirect(item.id, nextOnHand)
           item.stok = nextOnHand
 
-          const releaseResv = Math.min(toNum(lm.reserved_qty), shipQty)
+          const releaseResv = Math.min(toNum(lm.reserved_qty), needDeduct)
           lm.reserved_qty = Math.max(0, toNum(lm.reserved_qty) - releaseResv)
-          lm.dispatched_qty = toNum(lm.dispatched_qty) + shipQty
-          lm.shortage_qty = Math.max(0, poLine.qty - lm.dispatched_qty - lm.reserved_qty)
-          poMeta.item_meta[poLine.id] = lm
+          nextDeducted = Math.min(poLine.qty, alreadyDeducted + needDeduct)
           stockDeductedFlag = true
+          poHasStockOut = true
 
           const nextResvTotal = Math.max(0, toNum(item.reserved_stock) - releaseResv)
           this.pushMovement(state, {
@@ -2323,7 +2523,7 @@ export class JRCareService {
             nama_barang: item.nama,
             ukuran: item.ukuran,
             movement_type: 'dn_dispatch',
-            qty_change: -shipQty,
+            qty_change: -needDeduct,
             reserved_change: -releaseResv,
             on_hand_after: nextOnHand,
             reserved_after: nextResvTotal,
@@ -2345,7 +2545,7 @@ export class JRCareService {
               nama_barang: item.nama,
               ukuran: item.ukuran,
               satuan: item.satuan,
-              jumlah: shipQty,
+              jumlah: needDeduct,
               source: 'po',
               po_id: po.id,
               po_number: po.po_number,
@@ -2356,9 +2556,14 @@ export class JRCareService {
               created_by_role: actor.role,
             })
           }
-        } else if (poMeta.stock_deducted) {
+        } else if (alreadyDeducted >= nextDispatched) {
           stockDeductedFlag = true
         }
+
+        lm.dispatched_qty = nextDispatched
+        lm.stock_deducted_qty = nextDeducted
+        lm.shortage_qty = Math.max(0, poLine.qty - Math.max(nextDispatched, nextDeducted) - toNum(lm.reserved_qty))
+        poMeta.item_meta[poLine.id] = lm
 
         dnItems.push({
           id: crypto.randomUUID(),
@@ -2378,13 +2583,7 @@ export class JRCareService {
         })
       }
 
-      const calc = this.computePOOperationalStatus(po.items, poMeta)
-      poMeta.po_status = calc.poStatus
-      if (calc.poStatus === 'shipped') {
-        poMeta.stock_deducted = true
-        poMeta.stock_deducted_at = poMeta.stock_deducted_at || now
-        poMeta.stock_deducted_by_name = poMeta.stock_deducted_by_name || actor.name
-      }
+      linkedPoForCalc = { po, poMeta, poHasStockOut }
     } else {
       const batch = (input.stock_out_batch_code || '').trim()
       if (!batch) throw new AppError('Pilih transaksi Barang Keluar terlebih dahulu.', 400)
@@ -2508,7 +2707,20 @@ export class JRCareService {
 
     state.company.dn_next_seq = seq + 1
     state.delivery_notes.unshift(dn)
-    await this.saveState(state)
+
+    if (linkedPoForCalc) {
+      const { po, poMeta, poHasStockOut } = linkedPoForCalc
+      const nextDnShippedMap = this.computeShippedQtyByPOItem(state, po.id)
+      const calc = this.computePOOperationalStatus(po.items, poMeta, nextDnShippedMap, poHasStockOut)
+      poMeta.po_status = calc.poStatus
+      poMeta.stock_deducted = calc.effectiveStockDeducted
+      if (calc.effectiveStockDeducted) {
+        poMeta.stock_deducted_at = poMeta.stock_deducted_at || now
+        poMeta.stock_deducted_by_name = poMeta.stock_deducted_by_name || actor.name
+      }
+    }
+
+    await this.saveState(state, ['delivery-notes', 'pos', 'items', 'stock-out', 'dashboard'])
     await this.reallocateActivePOs(actor)
 
     await this.logActivity(
@@ -2543,7 +2755,8 @@ export class JRCareService {
       throw new AppError('Delivery Note yang sudah dibatalkan tidak dapat diubah.', 400)
     }
 
-    if (input.status === 'cancelled') {
+    const isCancelling = input.status === 'cancelled'
+    if (isCancelling) {
       const hasActiveInvoice = state.sales_invoices.some(
         (inv) => inv.delivery_note_id === id && inv.status !== 'cancelled',
       )
@@ -2562,15 +2775,112 @@ export class JRCareService {
       status: input.status || dn.status,
     }
     state.delivery_notes[idx] = updated
-    await this.saveState(state)
+
+    if (isCancelling) {
+      // Cek item mana saja yang stoknya benar-benar dipotong saat DN ini dibuat
+      const dnDeductMovements = state.stock_movements.filter(
+        (m) => m.reference_type === 'delivery_note' && m.reference_id === dn.id && m.movement_type === 'dn_dispatch',
+      )
+      const deductedByItemId = new Map<string, number>()
+      for (const mv of dnDeductMovements) {
+        const qtyRestored = Math.abs(Math.min(0, toNum(mv.qty_change)))
+        if (qtyRestored > 0) {
+          deductedByItemId.set(mv.item_id, (deductedByItemId.get(mv.item_id) || 0) + qtyRestored)
+        }
+      }
+
+      if (deductedByItemId.size > 0) {
+        const allItems = await this.listEnrichedItems(true)
+        const itemMap = new Map(allItems.map((it) => [it.id, it]))
+        for (const [itemId, restoreQty] of deductedByItemId.entries()) {
+          const item = itemMap.get(itemId)
+          if (!item || restoreQty <= 0) continue
+          const nextOnHand = item.stok + restoreQty
+          await this.adjustItemStockDirect(item.id, nextOnHand)
+          item.stok = nextOnHand
+          const resv = toNum(item.reserved_stock)
+          this.pushMovement(state, {
+            item_id: item.id,
+            kode_barang: item.kode,
+            code_jr_care: item.code_jr_care || '',
+            nama_barang: item.nama,
+            ukuran: item.ukuran,
+            movement_type: 'reversal',
+            qty_change: restoreQty,
+            reserved_change: 0,
+            on_hand_after: nextOnHand,
+            reserved_after: resv,
+            available_after: Math.max(0, nextOnHand - resv),
+            reference_type: 'delivery_note',
+            reference_id: dn.id,
+            reference_number: dn.dn_number,
+            notes: `Pembatalan Delivery Note ${dn.dn_number} — stok fisik dikembalikan`,
+            actor_id: actor.id,
+            actor_name: actor.name,
+          })
+        }
+      }
+
+      if (dn.source_type === 'po' && dn.po_id) {
+        if (this.sb && deductedByItemId.size > 0) {
+          await this.sb.from('stock_out').delete().eq('batch_code', dn.dn_number).eq('po_id', dn.po_id)
+        }
+        const poMeta = state.po_meta[dn.po_id]
+        if (poMeta) {
+          const poDetail = await this.baseStore.getPODetail(dn.po_id).catch(() => null)
+          const nextDnShippedMap = this.computeShippedQtyByPOItem(state, dn.po_id)
+          for (const dnLine of dn.items) {
+            if (!dnLine.po_item_id) continue
+            const lm = poMeta.item_meta[dnLine.po_item_id]
+            if (!lm) continue
+            const nextDispatched = nextDnShippedMap.get(dnLine.po_item_id) || 0
+            lm.dispatched_qty = nextDispatched
+            if (deductedByItemId.size > 0 && dnLine.item_id && deductedByItemId.has(dnLine.item_id)) {
+              const prevDed = lm.stock_deducted_qty !== undefined ? toNum(lm.stock_deducted_qty) : dnLine.qty
+              lm.stock_deducted_qty = Math.max(0, prevDed - dnLine.qty)
+            }
+          }
+          if (poDetail) {
+            const stockOutPOIds = await this.getStockOutPOIdSet([dn.po_id])
+            const poHasStockOut = this.hasPOStockDeductionEvidence(dn.po_id, state, stockOutPOIds)
+            if (deductedByItemId.size > 0) {
+              poMeta.stock_deducted = false
+            }
+            const calc = this.computePOOperationalStatus(poDetail.items, poMeta, nextDnShippedMap, poHasStockOut)
+            poMeta.po_status = calc.poStatus
+            poMeta.stock_deducted = calc.effectiveStockDeducted
+          }
+        }
+      } else if (dn.source_type === 'stock_out') {
+        for (const dnLine of dn.items) {
+          if (dnLine.stock_out_id && state.stock_out_meta[dnLine.stock_out_id]) {
+            state.stock_out_meta[dnLine.stock_out_id].delivery_note_id = null
+            if (deductedByItemId.size > 0) {
+              state.stock_out_meta[dnLine.stock_out_id].stock_deducted = false
+              state.stock_out_meta[dnLine.stock_out_id].stock_deducted_at = null
+            }
+          }
+        }
+      }
+    }
+
+    await this.saveState(
+      state,
+      isCancelling
+        ? ['delivery-notes', 'pos', 'items', 'stock-out', 'dashboard']
+        : ['delivery-notes', 'dashboard'],
+    )
+    if (isCancelling) {
+      await this.reallocateActivePOs(actor)
+    }
 
     await this.logActivity(
       actor,
-      input.status === 'cancelled' ? 'DN_CANCEL' : 'DN_UPDATE',
+      isCancelling ? 'DN_CANCEL' : 'DN_UPDATE',
       'Delivery Note',
       id,
       dn.dn_number,
-      `${input.status === 'cancelled' ? 'Membatalkan' : 'Memperbarui'} Delivery Note ${dn.dn_number}`,
+      `${isCancelling ? 'Membatalkan' : 'Memperbarui'} Delivery Note ${dn.dn_number}`,
     )
 
     return (await this.listDeliveryNotes()).find((x) => x.id === id) || updated
@@ -2745,7 +3055,7 @@ export class JRCareService {
 
     state.company.invoice_next_seq = seq + 1
     state.sales_invoices.unshift(invoice)
-    await this.saveState(state)
+    await this.saveState(state, ['sales-invoices', 'delivery-notes', 'customer-payments', 'pos', 'dashboard'])
 
     await this.logActivity(
       actor,
@@ -2772,7 +3082,7 @@ export class JRCareService {
     }
 
     state.sales_invoices[idx] = { ...inv, status: 'cancelled', remaining_amount: 0 }
-    await this.saveState(state)
+    await this.saveState(state, ['sales-invoices', 'delivery-notes', 'customer-payments', 'pos', 'dashboard'])
 
     await this.logActivity(
       actor,
@@ -3020,7 +3330,7 @@ export class JRCareService {
     }
 
     state.customer_payments.unshift(payment)
-    await this.saveState(state)
+    await this.saveState(state, ['customer-payments', 'sales-invoices', 'delivery-notes', 'pos', 'dashboard'])
 
     await this.logActivity(
       actor,
@@ -3042,7 +3352,7 @@ export class JRCareService {
     if (pay.status === 'cancelled') throw new AppError('Pembayaran sudah dibatalkan.', 400)
 
     state.customer_payments[idx] = { ...pay, status: 'cancelled' }
-    await this.saveState(state)
+    await this.saveState(state, ['customer-payments', 'sales-invoices', 'delivery-notes', 'pos', 'dashboard'])
 
     await this.logActivity(
       actor,
@@ -3081,14 +3391,34 @@ export class JRCareService {
       return true
     })
 
+    const activePOIds = activePOs.map((p) => p.id)
+    const dnShippedMap = this.computeShippedQtyByPOItem(state)
+    const stockOutPOIds = await this.getStockOutPOIdSet(activePOIds)
+    const linesByPo = new Map<string, POItemRecord[]>()
+    if (this.sb && activePOIds.length > 0) {
+      const { data } = await this.sb.from('po_items').select('*').in('po_id', activePOIds)
+      for (const row of (data || []) as POItemRecord[]) {
+        const arr = linesByPo.get(row.po_id) || []
+        arr.push({ ...row, qty: toNum(row.qty), unit_price: toNum(row.unit_price), subtotal: toNum(row.subtotal) })
+        linesByPo.set(row.po_id, arr)
+      }
+    } else {
+      for (const po of activePOs) {
+        const d = await this.baseStore.getPODetail(po.id)
+        linesByPo.set(po.id, d.items)
+      }
+    }
+
     for (const po of activePOs) {
       const meta = state.po_meta[po.id]
       if (!meta) continue
-      const detail = await this.baseStore.getPODetail(po.id)
-      for (const line of detail.items) {
+      const lines = linesByPo.get(po.id) || []
+      const poHasStockOut = this.hasPOStockDeductionEvidence(po.id, state, stockOutPOIds)
+      for (const line of lines) {
         const lm = meta.item_meta[line.id]
-        const dispatched = Math.min(line.qty, toNum(lm?.dispatched_qty))
-        const remaining = Math.max(0, line.qty - dispatched)
+        const dispatched = Math.min(line.qty, dnShippedMap.get(line.id) || 0)
+        const deducted = this.getEffectiveLineStockDeductedQty(line, meta, dispatched, poHasStockOut)
+        const remaining = Math.max(0, line.qty - Math.max(dispatched, deducted))
         const reserved = Math.min(remaining, toNum(lm?.reserved_qty))
         const shortage = Math.max(0, remaining - reserved)
         if (shortage <= 0) continue
@@ -3401,7 +3731,7 @@ export class JRCareService {
 
     state.goods_returns.unshift(record)
     state.company.return_next_seq = seq + 1
-    await this.saveState(state)
+    await this.saveState(state, ['returns', 'delivery-notes', 'items', 'stock-in', 'pos', 'dashboard'])
     await this.reallocateActivePOs(actor).catch(() => {})
 
     await this.logActivity(
@@ -3472,7 +3802,7 @@ export class JRCareService {
     }
 
     ret.status = 'cancelled'
-    await this.saveState(state)
+    await this.saveState(state, ['returns', 'delivery-notes', 'items', 'stock-in', 'pos', 'dashboard'])
     await this.logActivity(
       actor,
       'RETURN_CANCEL',

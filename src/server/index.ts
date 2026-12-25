@@ -17,19 +17,15 @@ const AUTH_COOKIE_NAME = 'stokruang_session'
 const TAB_SESSION_HEADER = 'X-Session-Tab'
 const TOKEN_TTL_SECONDS = 60 * 60 * 12
 const AUTH_USER_CACHE_TTL_MS = 60_000
-const SERVER_READ_CACHE_TTL_MS = 120_000
 
 interface ServerCacheEntry {
   module: SyncModule
   json: string
   etag: string
-  expiresAt: number
 }
 
 const authUserCache = new Map<string, { user: UserProfile; expiresAt: number }>()
-const serverReadCache = new Map<string, ServerCacheEntry>()
 const serverInflightRead = new Map<string, Promise<ServerCacheEntry>>()
-let serverCacheEpoch = 0
 const serverLocalVersions: Record<SyncModule, number> = {
   dashboard: 1,
   items: 1,
@@ -65,23 +61,15 @@ function computeWeakEtag(body: string): string {
 }
 
 function clearServerReadCache() {
-  serverCacheEpoch += 1
-  serverReadCache.clear()
   serverInflightRead.clear()
   invalidateJRCareCache()
 }
 
 function invalidateServerModules(modules: SyncModule[]) {
-  serverCacheEpoch += 1
   invalidateJRCareCache()
   const set = new Set(modules)
   for (const mod of set) {
     serverLocalVersions[mod] = (serverLocalVersions[mod] || 1) + 1
-  }
-  for (const [key, entry] of serverReadCache.entries()) {
-    if (set.has(entry.module)) {
-      serverReadCache.delete(key)
-    }
   }
   serverInflightRead.clear()
 }
@@ -126,39 +114,33 @@ async function cachedJsonResponse<T>(
   cacheKey: string,
   loader: () => Promise<T>,
 ): Promise<Response> {
+  // Jangan simpan snapshot data bisnis lintas-request di RAM Worker isolate karena pada Cloudflare Workers
+  // request berikutnya bisa mendarat di isolate lain yang masih memegang cache lama (menyebabkan data terlihat hilang/stok belum terpotong).
+  // Caching dilakukan di browser (responseCache) + deduplikasi request bersamaan (serverInflightRead) + ETag 304.
   const forceFresh = c.req.header('X-Sync-Refresh') === '1'
-  const now = Date.now()
-  let entry = !forceFresh ? serverReadCache.get(cacheKey) : undefined
-  if (!entry || entry.expiresAt <= now) {
-    const existingInflight = !forceFresh ? serverInflightRead.get(cacheKey) : undefined
-    if (existingInflight) {
-      entry = await existingInflight
-    } else {
-      const requestEpoch = serverCacheEpoch
-      const promise = loader()
-        .then((payload) => {
-          const json = JSON.stringify(payload)
-          const built: ServerCacheEntry = {
-            module,
-            json,
-            etag: computeWeakEtag(json),
-            expiresAt: Date.now() + SERVER_READ_CACHE_TTL_MS,
-          }
-          if (requestEpoch === serverCacheEpoch) {
-            serverReadCache.set(cacheKey, built)
-          }
-          return built
-        })
-        .finally(() => {
-          if (serverInflightRead.get(cacheKey) === promise) {
-            serverInflightRead.delete(cacheKey)
-          }
-        })
-      if (!forceFresh) {
-        serverInflightRead.set(cacheKey, promise)
-      }
-      entry = await promise
+  const existingInflight = !forceFresh ? serverInflightRead.get(cacheKey) : undefined
+  let entry: ServerCacheEntry
+  if (existingInflight) {
+    entry = await existingInflight
+  } else {
+    const promise = loader()
+      .then((payload) => {
+        const json = JSON.stringify(payload)
+        return {
+          module,
+          json,
+          etag: computeWeakEtag(json),
+        }
+      })
+      .finally(() => {
+        if (serverInflightRead.get(cacheKey) === promise) {
+          serverInflightRead.delete(cacheKey)
+        }
+      })
+    if (!forceFresh) {
+      serverInflightRead.set(cacheKey, promise)
     }
+    entry = await promise
   }
 
   const ifNoneMatch = (c.req.header('If-None-Match') || '').trim()
@@ -167,7 +149,7 @@ async function cachedJsonResponse<T>(
       status: 304,
       headers: {
         ETag: entry.etag,
-        'Cache-Control': 'no-cache',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
       },
     })
   }
@@ -177,7 +159,7 @@ async function cachedJsonResponse<T>(
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       ETag: entry.etag,
-      'Cache-Control': 'no-cache',
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
     },
   })
 }

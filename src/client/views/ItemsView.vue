@@ -297,7 +297,10 @@ async function loadData(silent = false) {
   }
 }
 
-const { markSynced } = useSyncOnActivate(() => loadData(true), ['items', 'settings'])
+const { markSynced } = useSyncOnActivate(
+  () => loadData(true),
+  ['items', 'pos', 'stock-in', 'stock-out', 'delivery-notes', 'returns', 'stock-opnames', 'settings'],
+)
 
 function openCreate() {
   editingId.value = null

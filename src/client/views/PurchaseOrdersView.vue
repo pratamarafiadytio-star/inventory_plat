@@ -594,6 +594,12 @@ onMounted(() => loadAll(false))
                 <div v-else-if="(po.total_reserved_qty || 0) > 0" style="color: #b45309">
                   {{ dict.common.reserved }} {{ po.total_reserved_qty }} {{ isEn ? 'units' : 'unit' }}
                 </div>
+                <div
+                  v-else-if="po.stock_deducted && po.po_status !== 'shipped' && po.po_status !== 'cancelled'"
+                  style="color: #0369a1; font-weight: 600"
+                >
+                  {{ isEn ? 'Stock deducted • Pending DN' : 'Stok sudah dipotong • Belum buat SJ' }}
+                </div>
               </td>
               <td class="text-xs num">
                 <div>{{ formatRupiah(po.subtotal_amount ?? po.total_amount) }}</div>
@@ -858,7 +864,7 @@ onMounted(() => loadAll(false))
               {{
                 createHasShortage
                   ? 'Terkunci karena ada kekurangan stok — simpan PO tanpa centang agar masuk Reserved & Dashboard Urgent.'
-                  : 'Jika tidak dicentang, stok hanya di-Reserve (On Hand belum berkurang sampai dikonfirmasi atau dibuat Delivery Note).'
+                  : 'Jika tidak dicentang, stok hanya di-Reserve dan dipotong otomatis saat Surat Jalan diterbitkan. Jika dicentang, stok dipotong sekarang dan status PO tetap Siap Dikirim sampai Surat Jalan dibuat.'
               }}
             </div>
           </div>
