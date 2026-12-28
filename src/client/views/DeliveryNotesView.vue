@@ -23,11 +23,12 @@ import type {
   DeliveryNoteRecord,
   DeliveryNoteStatus,
   Item,
+  LinkedDeleteItem,
   PurchaseOrderDetail,
   PurchaseOrderSummary,
   StockOutRecord,
 } from '@shared/types'
-import { api } from '@/lib/api'
+import { api, extractCascadeDeleteItems } from '@/lib/api'
 import { formatDateID, formatRupiah, todayISO } from '@/lib/format'
 import { downloadDeliveryNotePdf, downloadDeliveryNoteReportPdf } from '@/lib/pdf'
 import { useAuth } from '@/composables/useAuth'
@@ -36,6 +37,7 @@ import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
+import CascadeDeleteModal from '@/components/CascadeDeleteModal.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import SearchableSelect from '@/components/SearchableSelect.vue'
 import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
@@ -116,6 +118,10 @@ const cancelTarget = ref<DeliveryNoteRecord | null>(null)
 const cancelling = ref(false)
 const deleteTarget = ref<DeliveryNoteRecord | null>(null)
 const deleting = ref(false)
+const cascadeDeleteState = ref<{
+  target: DeliveryNoteRecord
+  linkedItems: LinkedDeleteItem[]
+} | null>(null)
 const downloadingId = ref<string | null>(null)
 
 const eligiblePOs = computed(() =>
@@ -445,14 +451,19 @@ async function runCancelDN() {
   }
 }
 
-async function runDeleteDN() {
-  if (!deleteTarget.value) return
+async function runDeleteDN(cascade = false) {
+  const target = cascade ? cascadeDeleteState.value?.target : deleteTarget.value
+  if (!target) return
   deleting.value = true
-  const target = deleteTarget.value
   try {
-    await api.deliveryNotes.delete(target.id)
-    toast.success(`Surat Jalan ${target.dn_number} berhasil dihapus.`)
+    await api.deliveryNotes.delete(target.id, cascade)
+    toast.success(
+      cascade
+        ? `Surat Jalan ${target.dn_number} beserta seluruh data terkait berhasil dihapus.`
+        : `Surat Jalan ${target.dn_number} berhasil dihapus.`,
+    )
     deleteTarget.value = null
+    cascadeDeleteState.value = null
     if (activeDn.value?.id === target.id) {
       activeDn.value = null
       detailModalOpen.value = false
@@ -460,7 +471,13 @@ async function runDeleteDN() {
     await loadAll(true)
     markSynced()
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : 'Gagal menghapus Surat Jalan.')
+    const linked = !cascade ? extractCascadeDeleteItems(err) : null
+    if (linked && linked.length > 0) {
+      deleteTarget.value = null
+      cascadeDeleteState.value = { target, linkedItems: linked }
+    } else {
+      toast.error(err instanceof Error ? err.message : 'Gagal menghapus Surat Jalan.')
+    }
   } finally {
     deleting.value = false
   }
@@ -1106,8 +1123,18 @@ onMounted(() => loadAll(false))
       confirm-text="Ya, Hapus Surat Jalan"
       variant="danger"
       :loading="deleting"
-      @confirm="runDeleteDN"
+      @confirm="runDeleteDN(false)"
       @close="deleteTarget = null"
+    />
+
+    <CascadeDeleteModal
+      :open="Boolean(cascadeDeleteState)"
+      title="Hapus Surat Jalan & Data Terkait?"
+      :target-label="cascadeDeleteState ? `${cascadeDeleteState.target.dn_number} (${cascadeDeleteState.target.customer_name})` : ''"
+      :linked-items="cascadeDeleteState?.linkedItems || []"
+      :loading="deleting"
+      @confirm="runDeleteDN(true)"
+      @close="cascadeDeleteState = null"
     />
   </div>
 </template>

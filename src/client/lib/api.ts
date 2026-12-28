@@ -10,6 +10,7 @@ import type {
   DeliveryNoteStatus,
   GoodsReturnRecord,
   Item,
+  LinkedDeleteItem,
   POPaymentRecord,
   PurchaseOrderDetail,
   PurchaseOrderSummary,
@@ -32,10 +33,18 @@ import { compressImageForUpload, preloadMediaUrls, registerInstantMediaPreview }
 
 export class ApiError extends Error {
   status: number
-  constructor(message: string, status: number) {
+  data?: Record<string, unknown>
+  constructor(message: string, status: number, data?: Record<string, unknown>) {
     super(message)
     this.status = status
+    this.data = data
   }
+}
+
+export function extractCascadeDeleteItems(err: unknown): LinkedDeleteItem[] | null {
+  if (!(err instanceof ApiError) || !err.data) return null
+  if (err.data.can_cascade !== true || !Array.isArray(err.data.linked_items)) return null
+  return err.data.linked_items as LinkedDeleteItem[]
 }
 
 export const ALL_SYNC_MODULES: SyncModule[] = [
@@ -360,7 +369,8 @@ async function rawFetch<T>(
       (data && typeof data === 'object' && 'error' in data && typeof (data as { error: unknown }).error === 'string'
         ? (data as { error: string }).error
         : `Permintaan gagal (${res.status})`) || 'Terjadi kesalahan'
-    throw new ApiError(msg, res.status)
+    const errPayload = data && typeof data === 'object' ? (data as Record<string, unknown>) : undefined
+    throw new ApiError(msg, res.status, errPayload)
   }
 
   return { data: data as T, etag: responseEtag, notModified: false }
@@ -788,11 +798,22 @@ export const api = {
         { method: 'POST', body: JSON.stringify({}) },
         ['pos', 'items', 'dashboard', 'activities'],
       ),
-    delete: (poId: string) =>
+    delete: (poId: string, cascade = false) =>
       mutate<{ ok: boolean }>(
-        `/api/pos/${poId}`,
+        cascade ? `/api/pos/${poId}?cascade=1` : `/api/pos/${poId}`,
         { method: 'DELETE' },
-        ['pos', 'items', 'stock-out', 'dashboard', 'activities'],
+        [
+          'pos',
+          'items',
+          'stock-in',
+          'stock-out',
+          'delivery-notes',
+          'sales-invoices',
+          'customer-payments',
+          'returns',
+          'dashboard',
+          'activities',
+        ],
       ),
     addItems: (
       poId: string,
@@ -875,11 +896,22 @@ export const api = {
         { method: 'PUT', body: JSON.stringify(payload) },
         ['delivery-notes', 'pos', 'sales-invoices', 'customer-payments', 'dashboard', 'activities'],
       ),
-    delete: (id: string) =>
+    delete: (id: string, cascade = false) =>
       mutate<{ ok: boolean }>(
-        `/api/delivery-notes/${id}`,
+        cascade ? `/api/delivery-notes/${id}?cascade=1` : `/api/delivery-notes/${id}`,
         { method: 'DELETE' },
-        ['delivery-notes', 'pos', 'items', 'stock-out', 'sales-invoices', 'customer-payments', 'dashboard', 'activities'],
+        [
+          'delivery-notes',
+          'pos',
+          'items',
+          'stock-in',
+          'stock-out',
+          'sales-invoices',
+          'customer-payments',
+          'returns',
+          'dashboard',
+          'activities',
+        ],
       ),
   },
 
@@ -905,9 +937,9 @@ export const api = {
         { method: 'POST', body: JSON.stringify({}) },
         ['sales-invoices', 'delivery-notes', 'customer-payments', 'pos', 'dashboard', 'activities'],
       ),
-    delete: (id: string) =>
+    delete: (id: string, cascade = false) =>
       mutate<{ ok: boolean }>(
-        `/api/sales-invoices/${id}`,
+        cascade ? `/api/sales-invoices/${id}?cascade=1` : `/api/sales-invoices/${id}`,
         { method: 'DELETE' },
         ['sales-invoices', 'delivery-notes', 'customer-payments', 'pos', 'dashboard', 'activities'],
       ),

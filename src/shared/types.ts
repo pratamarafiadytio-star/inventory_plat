@@ -599,6 +599,14 @@ export interface ActivityLogRecord {
   created_at: string
 }
 
+export interface LinkedDeleteItem {
+  type: 'delivery_note' | 'sales_invoice' | 'goods_return' | 'customer_payment'
+  type_label: string
+  id: string
+  number: string
+  detail: string
+}
+
 export type SyncModule =
   | 'dashboard'
   | 'items'

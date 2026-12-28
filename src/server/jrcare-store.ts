@@ -13,6 +13,7 @@ import type {
   GoodsReturnItemRecord,
   GoodsReturnRecord,
   Item,
+  LinkedDeleteItem,
   POItemRecord,
   POOperationalStatus,
   PurchaseOrderDetail,
@@ -610,9 +611,9 @@ export class JRCareService {
 
     const enriched = rawItems.map((it) => {
       const meta = state.item_meta[it.id]
-      const onHand = Math.max(0, toNum(it.stok))
-      const reserved = Math.min(onHand, reservedByItem.get(it.id) || 0)
-      const available = Math.max(0, onHand - reserved)
+      const onHand = toNum(it.stok)
+      const reserved = Math.min(Math.max(0, onHand), reservedByItem.get(it.id) || 0)
+      const available = onHand < 0 ? onHand : Math.max(0, onHand - reserved)
       return {
         ...it,
         code_jr_care: meta?.code_jr_care ?? it.code_jr_care ?? '',
@@ -984,19 +985,184 @@ export class JRCareService {
     return `RSP-OUT-${padSeq(nextNum, 3)}`
   }
 
-  private async adjustItemStockDirect(itemId: string, newOnHand: number): Promise<void> {
-    const safeStock = Math.max(0, Math.floor(newOnHand))
+  private async adjustItemStockDirect(
+    itemId: string,
+    newOnHand: number,
+    allowNegative = false,
+  ): Promise<number> {
+    const targetStock = allowNegative ? Math.floor(newOnHand) : Math.max(0, Math.floor(newOnHand))
     if (this.sb) {
       const { error } = await this.sb
         .from('items')
-        .update({ stok: safeStock, updated_at: new Date().toISOString() })
+        .update({ stok: targetStock, updated_at: new Date().toISOString() })
         .eq('id', itemId)
-      if (error) throw new AppError(`Gagal memperbarui stok fisik: ${error.message}`, 500)
+      if (error) {
+        if (
+          allowNegative &&
+          targetStock < 0 &&
+          (error.code === '23514' || /check constraint|items_stok_check/i.test(error.message || ''))
+        ) {
+          const { error: fallbackErr } = await this.sb
+            .from('items')
+            .update({ stok: 0, updated_at: new Date().toISOString() })
+            .eq('id', itemId)
+          if (fallbackErr) {
+            throw new AppError(`Gagal memperbarui stok fisik: ${fallbackErr.message}`, 500)
+          }
+          return 0
+        }
+        throw new AppError(`Gagal memperbarui stok fisik: ${error.message}`, 500)
+      }
+      return targetStock
     } else {
       const items = await this.baseStore.listItems()
       const it = items.find((x) => x.id === itemId)
-      if (it) it.stok = safeStock
+      if (it) it.stok = targetStock
+      return targetStock
     }
+  }
+
+  private async cascadeCleanupPaymentsInState(
+    state: V4StateBlob,
+    invoiceIds: Set<string>,
+    dnIds: Set<string>,
+  ): Promise<number> {
+    let removedOrUpdated = 0
+    const keptPayments: CustomerPaymentRecord[] = []
+    for (const pay of state.customer_payments) {
+      const hasMatch = pay.allocations.some(
+        (a) =>
+          (a.sales_invoice_id && invoiceIds.has(a.sales_invoice_id)) ||
+          (a.delivery_note_id && dnIds.has(a.delivery_note_id)),
+      )
+      if (!hasMatch) {
+        keptPayments.push(pay)
+        continue
+      }
+      removedOrUpdated += 1
+      const remainingAllocs = pay.allocations.filter(
+        (a) =>
+          !(a.sales_invoice_id && invoiceIds.has(a.sales_invoice_id)) &&
+          !(a.delivery_note_id && dnIds.has(a.delivery_note_id)),
+      )
+      if (remainingAllocs.length === 0) {
+        await this.tryMirrorNativeTable('customer_payments', 'delete', {}, 'id', pay.id)
+      } else {
+        const allocated = remainingAllocs.reduce((s, a) => s + toNum(a.allocated_amount), 0)
+        keptPayments.push({
+          ...pay,
+          allocations: remainingAllocs,
+          allocated_amount: allocated,
+          credit_balance: Math.max(0, pay.amount - allocated),
+        })
+      }
+    }
+    state.customer_payments = keptPayments
+    return removedOrUpdated
+  }
+
+  private async reverseReturnInState(
+    state: V4StateBlob,
+    ret: GoodsReturnRecord,
+    itemMap: Map<string, Item>,
+    actor: ActivityActor,
+    noteLabel: string,
+  ): Promise<void> {
+    if (ret.status !== 'cancelled') {
+      for (const line of ret.items) {
+        if (!line.item_id) continue
+        const item = itemMap.get(line.item_id)
+        if (!item) continue
+        const appliedOnHand = await this.adjustItemStockDirect(item.id, item.stok - line.qty, true)
+        item.stok = appliedOnHand
+        const resv = toNum(item.reserved_stock)
+
+        this.pushMovement(state, {
+          item_id: item.id,
+          kode_barang: item.kode,
+          code_jr_care: item.code_jr_care || '',
+          nama_barang: item.nama,
+          ukuran: item.ukuran,
+          movement_type: 'reversal',
+          qty_change: -line.qty,
+          reserved_change: 0,
+          on_hand_after: appliedOnHand,
+          reserved_after: resv,
+          available_after: appliedOnHand < 0 ? appliedOnHand : Math.max(0, appliedOnHand - resv),
+          reference_type: 'return',
+          reference_id: ret.id,
+          reference_number: ret.return_number,
+          notes: `${noteLabel} ${ret.return_number}`,
+          actor_id: actor.id,
+          actor_name: actor.name,
+        })
+      }
+      if (this.sb) {
+        await this.sb.from('stock_in').delete().eq('batch_code', ret.return_number)
+      }
+    }
+  }
+
+  private async reverseDNInState(
+    state: V4StateBlob,
+    dn: DeliveryNoteRecord,
+    itemMap: Map<string, Item>,
+    actor: ActivityActor,
+  ): Promise<Map<string, number>> {
+    const deductedByItemId = new Map<string, number>()
+    if (dn.status !== 'cancelled') {
+      const dnDeductMovements = state.stock_movements.filter(
+        (m) => m.reference_type === 'delivery_note' && m.reference_id === dn.id && m.movement_type === 'dn_dispatch',
+      )
+      for (const mv of dnDeductMovements) {
+        const qtyRestored = Math.abs(Math.min(0, toNum(mv.qty_change)))
+        if (qtyRestored > 0) {
+          deductedByItemId.set(mv.item_id, (deductedByItemId.get(mv.item_id) || 0) + qtyRestored)
+        }
+      }
+      for (const [itemId, restoreQty] of deductedByItemId.entries()) {
+        const item = itemMap.get(itemId)
+        if (!item || restoreQty <= 0) continue
+        const appliedOnHand = await this.adjustItemStockDirect(item.id, item.stok + restoreQty, true)
+        item.stok = appliedOnHand
+        const resv = toNum(item.reserved_stock)
+        this.pushMovement(state, {
+          item_id: item.id,
+          kode_barang: item.kode,
+          code_jr_care: item.code_jr_care || '',
+          nama_barang: item.nama,
+          ukuran: item.ukuran,
+          movement_type: 'reversal',
+          qty_change: restoreQty,
+          reserved_change: 0,
+          on_hand_after: appliedOnHand,
+          reserved_after: resv,
+          available_after: appliedOnHand < 0 ? appliedOnHand : Math.max(0, appliedOnHand - resv),
+          reference_type: 'delivery_note',
+          reference_id: dn.id,
+          reference_number: dn.dn_number,
+          notes: `Hapus Surat Jalan ${dn.dn_number} — stok fisik dikembalikan`,
+          actor_id: actor.id,
+          actor_name: actor.name,
+        })
+      }
+      if (dn.source_type === 'po' && dn.po_id && this.sb && deductedByItemId.size > 0) {
+        await this.sb.from('stock_out').delete().eq('batch_code', dn.dn_number).eq('po_id', dn.po_id)
+      }
+      if (dn.source_type === 'stock_out') {
+        for (const dnLine of dn.items) {
+          if (dnLine.stock_out_id && state.stock_out_meta[dnLine.stock_out_id]) {
+            state.stock_out_meta[dnLine.stock_out_id].delivery_note_id = null
+            if (deductedByItemId.size > 0) {
+              state.stock_out_meta[dnLine.stock_out_id].stock_deducted = false
+              state.stock_out_meta[dnLine.stock_out_id].stock_deducted_at = null
+            }
+          }
+        }
+      }
+    }
+    await this.tryMirrorNativeTable('delivery_notes', 'delete', {}, 'id', dn.id)
+    return deductedByItemId
   }
 
   private computeShippedQtyByPOItem(state: V4StateBlob, poId?: string): Map<string, number> {
@@ -1912,30 +2078,93 @@ export class JRCareService {
     return this.getEnrichedPODetail(poId)
   }
 
-  async deleteJRCarePO(poId: string, actor: ActivityActor): Promise<void> {
+  async deleteJRCarePO(poId: string, actor: ActivityActor, cascade = false): Promise<void> {
     const state = await this.loadState(true)
     const detail = await this.baseStore.getPODetail(poId)
     const meta = state.po_meta[poId]
 
-    const activeDNs = state.delivery_notes.filter((dn) => dn.po_id === poId && dn.status !== 'cancelled')
-    if (activeDNs.length > 0) {
-      const dnNos = activeDNs.map((d) => d.dn_number).join(', ')
+    const linkedDNs = state.delivery_notes.filter((dn) => dn.po_id === poId)
+    const linkedDNIds = new Set(linkedDNs.map((d) => d.id))
+    const linkedInvoices = state.sales_invoices.filter(
+      (inv) => inv.po_id === poId || linkedDNIds.has(inv.delivery_note_id),
+    )
+    const linkedInvoiceIds = new Set(linkedInvoices.map((i) => i.id))
+    const linkedReturns = state.goods_returns.filter((r) => linkedDNIds.has(r.delivery_note_id))
+    const linkedPayments = state.customer_payments.filter((pay) =>
+      pay.allocations.some(
+        (a) =>
+          (a.sales_invoice_id && linkedInvoiceIds.has(a.sales_invoice_id)) ||
+          (a.delivery_note_id && linkedDNIds.has(a.delivery_note_id)),
+      ),
+    )
+
+    const linkedItems: LinkedDeleteItem[] = [
+      ...linkedDNs.map((d) => ({
+        type: 'delivery_note' as const,
+        type_label: 'Surat Jalan',
+        id: d.id,
+        number: d.dn_number,
+        detail: `${d.customer_name} • Rp${d.grand_total.toLocaleString('id-ID')}`,
+      })),
+      ...linkedInvoices.map((i) => ({
+        type: 'sales_invoice' as const,
+        type_label: 'Faktur Penjualan',
+        id: i.id,
+        number: i.invoice_number,
+        detail: `${i.customer_name} • Rp${i.grand_total.toLocaleString('id-ID')}`,
+      })),
+      ...linkedReturns.map((r) => ({
+        type: 'goods_return' as const,
+        type_label: 'Retur Barang',
+        id: r.id,
+        number: r.return_number,
+        detail: `${r.customer_name} • ${r.total_qty} unit`,
+      })),
+      ...linkedPayments.map((p) => ({
+        type: 'customer_payment' as const,
+        type_label: 'Pembayaran',
+        id: p.id,
+        number: p.payment_number,
+        detail: `${p.customer_name} • Rp${p.amount.toLocaleString('id-ID')}`,
+      })),
+    ]
+
+    if (linkedItems.length > 0 && !cascade) {
       throw new AppError(
-        `PO ${detail.po_number} masih memiliki Surat Jalan aktif (${dnNos}). Hapus atau batalkan Surat Jalan terkait terlebih dahulu.`,
+        `PO ${detail.po_number} masih memiliki ${linkedItems.length} data terkait. Hapus semuanya sekaligus?`,
         409,
+        {
+          code: 'HAS_LINKED_RECORDS',
+          can_cascade: true,
+          linked_items: linkedItems,
+        },
       )
     }
 
-    const activeInvoices = state.sales_invoices.filter((inv) => inv.po_id === poId && inv.status !== 'cancelled')
-    if (activeInvoices.length > 0) {
-      const invNos = activeInvoices.map((i) => i.invoice_number).join(', ')
-      throw new AppError(
-        `PO ${detail.po_number} masih memiliki Faktur Penjualan aktif (${invNos}). Hapus Faktur terkait terlebih dahulu.`,
-        409,
-      )
+    const allItems = await this.listEnrichedItems(true)
+    const itemMap = new Map(allItems.map((it) => [it.id, it]))
+
+    if (linkedItems.length > 0 && cascade) {
+      await this.cascadeCleanupPaymentsInState(state, linkedInvoiceIds, linkedDNIds)
+
+      for (const inv of linkedInvoices) {
+        await this.tryMirrorNativeTable('sales_invoices', 'delete', {}, 'id', inv.id)
+      }
+      state.sales_invoices = state.sales_invoices.filter((i) => !linkedInvoiceIds.has(i.id))
+
+      for (const ret of linkedReturns) {
+        await this.reverseReturnInState(state, ret, itemMap, actor, `Hapus cascade (${detail.po_number}) Retur`)
+      }
+      const linkedReturnIds = new Set(linkedReturns.map((r) => r.id))
+      state.goods_returns = state.goods_returns.filter((r) => !linkedReturnIds.has(r.id))
+
+      for (const dn of linkedDNs) {
+        await this.reverseDNInState(state, dn, itemMap, actor)
+      }
+      state.delivery_notes = state.delivery_notes.filter((d) => !linkedDNIds.has(d.id))
     }
 
-    // Kembalikan stok fisik HANYA sebesar qty yang benar-benar pernah dipotong untuk PO ini
+    // Kembalikan sisa stok fisik yang dipotong langsung oleh PO (di luar DN yang sudah dikembalikan di atas)
     const stockOutPOIds = await this.getStockOutPOIdSet([poId])
     const poHasStockOut = this.hasPOStockDeductionEvidence(poId, state, stockOutPOIds)
     const restoreMap = new Map<string, number>()
@@ -1953,7 +2182,7 @@ export class JRCareService {
       }
     }
 
-    if (restoreMap.size === 0 && poHasStockOut) {
+    if (restoreMap.size === 0 && poHasStockOut && linkedDNs.length === 0) {
       for (const line of detail.items) {
         const deducted = meta
           ? this.getEffectiveLineStockDeductedQty(line, meta, 0, true)
@@ -1965,13 +2194,10 @@ export class JRCareService {
     }
 
     if (restoreMap.size > 0) {
-      const allItems = await this.listEnrichedItems(true)
-      const itemMap = new Map(allItems.map((it) => [it.id, it]))
       for (const [itemId, restoreQty] of restoreMap.entries()) {
         const item = itemMap.get(itemId)
         if (!item || restoreQty <= 0) continue
-        const nextOnHand = item.stok + restoreQty
-        await this.adjustItemStockDirect(item.id, nextOnHand)
+        const nextOnHand = await this.adjustItemStockDirect(item.id, item.stok + restoreQty, true)
         item.stok = nextOnHand
         const resv = toNum(item.reserved_stock)
         this.pushMovement(state, {
@@ -1985,7 +2211,7 @@ export class JRCareService {
           reserved_change: 0,
           on_hand_after: nextOnHand,
           reserved_after: resv,
-          available_after: Math.max(0, nextOnHand - resv),
+          available_after: nextOnHand < 0 ? nextOnHand : Math.max(0, nextOnHand - resv),
           reference_type: 'po',
           reference_id: poId,
           reference_number: detail.po_number,
@@ -2005,7 +2231,17 @@ export class JRCareService {
     }
 
     delete state.po_meta[poId]
-    await this.saveState(state, ['pos', 'items', 'stock-out', 'delivery-notes', 'dashboard'])
+    await this.saveState(state, [
+      'pos',
+      'items',
+      'stock-in',
+      'stock-out',
+      'delivery-notes',
+      'sales-invoices',
+      'customer-payments',
+      'returns',
+      'dashboard',
+    ])
     await this.reallocateActivePOs(actor)
 
     await this.logActivity(
@@ -2014,7 +2250,7 @@ export class JRCareService {
       'Pesanan / PO',
       poId,
       detail.po_number,
-      `Menghapus ${detail.po_number} (${detail.customer_name})${restoreMap.size > 0 ? ' dan mengembalikan stok fisik yang sudah dipotong' : ' serta melepas reservasi stok'}`,
+      `Menghapus ${detail.po_number} (${detail.customer_name})${linkedItems.length > 0 ? ` beserta ${linkedItems.length} data terkait` : ''}`,
     )
   }
 
@@ -3103,90 +3339,83 @@ export class JRCareService {
     return (await this.listDeliveryNotes()).find((x) => x.id === id) || updated
   }
 
-  async deleteDeliveryNote(id: string, actor: ActivityActor): Promise<void> {
+  async deleteDeliveryNote(id: string, actor: ActivityActor, cascade = false): Promise<void> {
     const state = await this.loadState(true)
     const idx = state.delivery_notes.findIndex((d) => d.id === id)
     if (idx === -1) throw new AppError('Surat Jalan tidak ditemukan.', 404)
     const dn = state.delivery_notes[idx]
 
+    const linkedDNIds = new Set([id])
     const linkedInvoices = state.sales_invoices.filter((inv) => inv.delivery_note_id === id)
-    if (linkedInvoices.length > 0) {
-      const invNos = linkedInvoices.map((i) => i.invoice_number).join(', ')
-      throw new AppError(
-        `Surat Jalan ${dn.dn_number} masih memiliki Faktur Penjualan (${invNos}). Hapus Faktur Penjualan terkait terlebih dahulu.`,
-        409,
-      )
-    }
+    const linkedInvoiceIds = new Set(linkedInvoices.map((i) => i.id))
+    const linkedReturns = state.goods_returns.filter((r) => r.delivery_note_id === id)
+    const linkedPayments = state.customer_payments.filter((pay) =>
+      pay.allocations.some(
+        (a) =>
+          (a.sales_invoice_id && linkedInvoiceIds.has(a.sales_invoice_id)) ||
+          (a.delivery_note_id && linkedDNIds.has(a.delivery_note_id)),
+      ),
+    )
 
-    const activeReturns = state.goods_returns.filter((r) => r.delivery_note_id === id && r.status !== 'cancelled')
-    if (activeReturns.length > 0) {
-      throw new AppError(
-        `Surat Jalan ${dn.dn_number} masih memiliki Retur Barang aktif. Batalkan retur terkait terlebih dahulu.`,
-        409,
-      )
-    }
+    const linkedItems: LinkedDeleteItem[] = [
+      ...linkedInvoices.map((i) => ({
+        type: 'sales_invoice' as const,
+        type_label: 'Faktur Penjualan',
+        id: i.id,
+        number: i.invoice_number,
+        detail: `${i.customer_name} • Rp${i.grand_total.toLocaleString('id-ID')}`,
+      })),
+      ...linkedReturns.map((r) => ({
+        type: 'goods_return' as const,
+        type_label: 'Retur Barang',
+        id: r.id,
+        number: r.return_number,
+        detail: `${r.customer_name} • ${r.total_qty} unit`,
+      })),
+      ...linkedPayments.map((p) => ({
+        type: 'customer_payment' as const,
+        type_label: 'Pembayaran',
+        id: p.id,
+        number: p.payment_number,
+        detail: `${p.customer_name} • Rp${p.amount.toLocaleString('id-ID')}`,
+      })),
+    ]
 
-    const dnDirectPaid = this.computeDNDirectPaidMap(state).get(id) || 0
-    if (dnDirectPaid > 0) {
+    if (linkedItems.length > 0 && !cascade) {
       throw new AppError(
-        `Surat Jalan ${dn.dn_number} sudah memiliki alokasi pembayaran pelanggan. Batalkan pembayaran terkait terlebih dahulu.`,
+        `Surat Jalan ${dn.dn_number} masih memiliki ${linkedItems.length} data terkait. Hapus semuanya sekaligus?`,
         409,
+        {
+          code: 'HAS_LINKED_RECORDS',
+          can_cascade: true,
+          linked_items: linkedItems,
+        },
       )
     }
 
     const wasCancelled = dn.status === 'cancelled'
-    const deductedByItemId = new Map<string, number>()
+    const allItems = await this.listEnrichedItems(true)
+    const itemMap = new Map(allItems.map((it) => [it.id, it]))
 
-    if (!wasCancelled) {
-      const dnDeductMovements = state.stock_movements.filter(
-        (m) => m.reference_type === 'delivery_note' && m.reference_id === dn.id && m.movement_type === 'dn_dispatch',
-      )
-      for (const mv of dnDeductMovements) {
-        const qtyRestored = Math.abs(Math.min(0, toNum(mv.qty_change)))
-        if (qtyRestored > 0) {
-          deductedByItemId.set(mv.item_id, (deductedByItemId.get(mv.item_id) || 0) + qtyRestored)
-        }
-      }
+    if (linkedItems.length > 0 && cascade) {
+      await this.cascadeCleanupPaymentsInState(state, linkedInvoiceIds, linkedDNIds)
 
-      if (deductedByItemId.size > 0) {
-        const allItems = await this.listEnrichedItems(true)
-        const itemMap = new Map(allItems.map((it) => [it.id, it]))
-        for (const [itemId, restoreQty] of deductedByItemId.entries()) {
-          const item = itemMap.get(itemId)
-          if (!item || restoreQty <= 0) continue
-          const nextOnHand = item.stok + restoreQty
-          await this.adjustItemStockDirect(item.id, nextOnHand)
-          item.stok = nextOnHand
-          const resv = toNum(item.reserved_stock)
-          this.pushMovement(state, {
-            item_id: item.id,
-            kode_barang: item.kode,
-            code_jr_care: item.code_jr_care || '',
-            nama_barang: item.nama,
-            ukuran: item.ukuran,
-            movement_type: 'reversal',
-            qty_change: restoreQty,
-            reserved_change: 0,
-            on_hand_after: nextOnHand,
-            reserved_after: resv,
-            available_after: Math.max(0, nextOnHand - resv),
-            reference_type: 'delivery_note',
-            reference_id: dn.id,
-            reference_number: dn.dn_number,
-            notes: `Hapus Surat Jalan ${dn.dn_number} — stok fisik dikembalikan`,
-            actor_id: actor.id,
-            actor_name: actor.name,
-          })
-        }
+      for (const inv of linkedInvoices) {
+        await this.tryMirrorNativeTable('sales_invoices', 'delete', {}, 'id', inv.id)
       }
+      state.sales_invoices = state.sales_invoices.filter((i) => !linkedInvoiceIds.has(i.id))
+
+      for (const ret of linkedReturns) {
+        await this.reverseReturnInState(state, ret, itemMap, actor, `Hapus cascade (${dn.dn_number}) Retur`)
+      }
+      const linkedReturnIds = new Set(linkedReturns.map((r) => r.id))
+      state.goods_returns = state.goods_returns.filter((r) => !linkedReturnIds.has(r.id))
     }
 
-    state.delivery_notes.splice(idx, 1)
+    const deductedByItemId = await this.reverseDNInState(state, dn, itemMap, actor)
+    state.delivery_notes = state.delivery_notes.filter((d) => d.id !== id)
 
     if (dn.source_type === 'po' && dn.po_id) {
-      if (this.sb && !wasCancelled && deductedByItemId.size > 0) {
-        await this.sb.from('stock_out').delete().eq('batch_code', dn.dn_number).eq('po_id', dn.po_id)
-      }
       const poMeta = state.po_meta[dn.po_id]
       if (poMeta) {
         const poDetail = await this.baseStore.getPODetail(dn.po_id).catch(() => null)
@@ -3212,28 +3441,19 @@ export class JRCareService {
           poMeta.stock_deducted = calc.effectiveStockDeducted
         }
       }
-    } else if (dn.source_type === 'stock_out') {
-      for (const dnLine of dn.items) {
-        if (dnLine.stock_out_id && state.stock_out_meta[dnLine.stock_out_id]) {
-          state.stock_out_meta[dnLine.stock_out_id].delivery_note_id = null
-          if (!wasCancelled && deductedByItemId.size > 0) {
-            state.stock_out_meta[dnLine.stock_out_id].stock_deducted = false
-            state.stock_out_meta[dnLine.stock_out_id].stock_deducted_at = null
-          }
-        }
-      }
     }
 
     await this.saveState(state, [
       'delivery-notes',
       'pos',
       'items',
+      'stock-in',
       'stock-out',
       'sales-invoices',
       'customer-payments',
+      'returns',
       'dashboard',
     ])
-    await this.tryMirrorNativeTable('delivery_notes', 'delete', {}, 'id', id)
     await this.reallocateActivePOs(actor)
 
     await this.logActivity(
@@ -3242,7 +3462,7 @@ export class JRCareService {
       'Delivery Note',
       id,
       dn.dn_number,
-      `Menghapus Surat Jalan ${dn.dn_number} (${dn.customer_name})${deductedByItemId.size > 0 ? ' dan mengembalikan stok fisik' : ''}`,
+      `Menghapus Surat Jalan ${dn.dn_number} (${dn.customer_name})${linkedItems.length > 0 ? ` beserta ${linkedItems.length} data terkait` : ''}`,
     )
   }
 
@@ -3457,21 +3677,42 @@ export class JRCareService {
     return state.sales_invoices[idx]
   }
 
-  async deleteSalesInvoice(id: string, actor: ActivityActor): Promise<void> {
+  async deleteSalesInvoice(id: string, actor: ActivityActor, cascade = false): Promise<void> {
     const state = await this.loadState(true)
     const idx = state.sales_invoices.findIndex((x) => x.id === id)
     if (idx === -1) throw new AppError('Faktur Penjualan tidak ditemukan.', 404)
     const inv = state.sales_invoices[idx]
 
-    const paidMap = this.computeSalesInvoicesPaidMap(state)
-    if ((paidMap.get(id) || 0) > 0) {
+    const linkedInvoiceIds = new Set([id])
+    const linkedPayments = state.customer_payments.filter((pay) =>
+      pay.allocations.some((a) => a.sales_invoice_id === id),
+    )
+
+    const linkedItems: LinkedDeleteItem[] = linkedPayments.map((p) => ({
+      type: 'customer_payment' as const,
+      type_label: 'Pembayaran',
+      id: p.id,
+      number: p.payment_number,
+      detail: `${p.customer_name} • Rp${p.amount.toLocaleString('id-ID')}`,
+    }))
+
+    if (linkedItems.length > 0 && !cascade) {
       throw new AppError(
-        `Faktur ${inv.invoice_number} sudah memiliki alokasi pembayaran aktif. Batalkan pembayaran terkait terlebih dahulu.`,
+        `Faktur ${inv.invoice_number} masih memiliki ${linkedItems.length} data pembayaran terkait. Hapus semuanya sekaligus?`,
         409,
+        {
+          code: 'HAS_LINKED_RECORDS',
+          can_cascade: true,
+          linked_items: linkedItems,
+        },
       )
     }
 
-    state.sales_invoices.splice(idx, 1)
+    if (linkedItems.length > 0 && cascade) {
+      await this.cascadeCleanupPaymentsInState(state, linkedInvoiceIds, new Set())
+    }
+
+    state.sales_invoices = state.sales_invoices.filter((x) => x.id !== id)
     await this.saveState(state, ['sales-invoices', 'delivery-notes', 'customer-payments', 'pos', 'dashboard'])
     await this.tryMirrorNativeTable('sales_invoices', 'delete', {}, 'id', id)
 
@@ -3481,7 +3722,7 @@ export class JRCareService {
       'Faktur Penjualan',
       id,
       inv.invoice_number,
-      `Menghapus Faktur Penjualan ${inv.invoice_number} (${inv.customer_name})`,
+      `Menghapus Faktur Penjualan ${inv.invoice_number} (${inv.customer_name})${linkedItems.length > 0 ? ` beserta ${linkedItems.length} pembayaran terkait` : ''}`,
     )
   }
 
@@ -4166,61 +4407,18 @@ export class JRCareService {
     const allItems = await this.listEnrichedItems(true)
     const itemMap = new Map(allItems.map((it) => [it.id, it]))
 
-    for (const line of ret.items) {
-      if (!line.item_id) continue
-      const item = itemMap.get(line.item_id)
-      if (!item) continue
-      if (item.stok < line.qty) {
-        throw new AppError(
-          `Stok "${item.nama}" (${item.stok}) lebih kecil dari jumlah retur (${line.qty}), tidak dapat dibatalkan.`,
-          400,
-        )
-      }
-    }
-
-    for (const line of ret.items) {
-      if (!line.item_id) continue
-      const item = itemMap.get(line.item_id)
-      if (!item) continue
-      const nextOnHand = Math.max(0, item.stok - line.qty)
-      await this.adjustItemStockDirect(item.id, nextOnHand)
-      item.stok = nextOnHand
-      const resv = toNum(item.reserved_stock)
-
-      this.pushMovement(state, {
-        item_id: item.id,
-        kode_barang: item.kode,
-        code_jr_care: item.code_jr_care || '',
-        nama_barang: item.nama,
-        ukuran: item.ukuran,
-        movement_type: 'reversal',
-        qty_change: -line.qty,
-        reserved_change: 0,
-        on_hand_after: nextOnHand,
-        reserved_after: resv,
-        available_after: Math.max(0, nextOnHand - resv),
-        reference_type: 'return',
-        reference_id: ret.id,
-        reference_number: ret.return_number,
-        notes: `Pembatalan Retur Barang ${ret.return_number}`,
-        actor_id: actor.id,
-        actor_name: actor.name,
-      })
-    }
-
-    if (this.sb) {
-      await this.sb.from('stock_in').delete().eq('batch_code', ret.return_number)
-    }
+    await this.reverseReturnInState(state, ret, itemMap, actor, 'Pembatalan Retur Barang')
 
     ret.status = 'cancelled'
     await this.saveState(state, ['returns', 'delivery-notes', 'items', 'stock-in', 'pos', 'dashboard'])
+    await this.reallocateActivePOs(actor).catch(() => {})
     await this.logActivity(
       actor,
       'RETURN_CANCEL',
       'Retur Barang',
       ret.id,
       ret.return_number,
-      `Membatalkan Retur Barang ${ret.return_number} & mengembalikan penyesuaian stok`,
+      `Membatalkan Retur Barang ${ret.return_number} & memotong kembali stok retur`,
     )
     return ret
   }
@@ -4235,52 +4433,7 @@ export class JRCareService {
     if (!wasCancelled) {
       const allItems = await this.listEnrichedItems(true)
       const itemMap = new Map(allItems.map((it) => [it.id, it]))
-
-      for (const line of ret.items) {
-        if (!line.item_id) continue
-        const item = itemMap.get(line.item_id)
-        if (!item) continue
-        if (item.stok < line.qty) {
-          throw new AppError(
-            `Stok "${item.nama}" (${item.stok}) lebih kecil dari jumlah retur (${line.qty}), tidak dapat dihapus.`,
-            400,
-          )
-        }
-      }
-
-      for (const line of ret.items) {
-        if (!line.item_id) continue
-        const item = itemMap.get(line.item_id)
-        if (!item) continue
-        const nextOnHand = Math.max(0, item.stok - line.qty)
-        await this.adjustItemStockDirect(item.id, nextOnHand)
-        item.stok = nextOnHand
-        const resv = toNum(item.reserved_stock)
-
-        this.pushMovement(state, {
-          item_id: item.id,
-          kode_barang: item.kode,
-          code_jr_care: item.code_jr_care || '',
-          nama_barang: item.nama,
-          ukuran: item.ukuran,
-          movement_type: 'reversal',
-          qty_change: -line.qty,
-          reserved_change: 0,
-          on_hand_after: nextOnHand,
-          reserved_after: resv,
-          available_after: Math.max(0, nextOnHand - resv),
-          reference_type: 'return',
-          reference_id: ret.id,
-          reference_number: ret.return_number,
-          notes: `Hapus Retur Barang ${ret.return_number}`,
-          actor_id: actor.id,
-          actor_name: actor.name,
-        })
-      }
-
-      if (this.sb) {
-        await this.sb.from('stock_in').delete().eq('batch_code', ret.return_number)
-      }
+      await this.reverseReturnInState(state, ret, itemMap, actor, 'Hapus Retur Barang')
     }
 
     state.goods_returns.splice(idx, 1)
@@ -4293,7 +4446,7 @@ export class JRCareService {
       'Retur Barang',
       ret.id,
       ret.return_number,
-      `Menghapus Retur Barang ${ret.return_number} (${ret.customer_name})${wasCancelled ? '' : ' & mengembalikan penyesuaian stok'}`,
+      `Menghapus Retur Barang ${ret.return_number} (${ret.customer_name})${wasCancelled ? '' : ' & memotong kembali stok retur'}`,
     )
   }
 }

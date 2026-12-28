@@ -274,7 +274,7 @@ async function requireMaster(
 
 app.onError((err, c) => {
   if (err instanceof AppError) {
-    return c.json({ error: err.message }, err.status as 400)
+    return c.json({ error: err.message, ...(err.details || {}) }, err.status as 400)
   }
   console.error('[API Error]', err)
   return c.json({ error: err instanceof Error ? err.message : 'Terjadi kesalahan pada server.' }, 500)
@@ -1007,7 +1007,8 @@ app.delete('/api/pos/:id', async (c) => {
   const store = createStore(c.env)
   const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
-  await jrc.deleteJRCarePO(c.req.param('id'), actor)
+  const cascade = c.req.query('cascade') === '1' || c.req.query('cascade') === 'true'
+  await jrc.deleteJRCarePO(c.req.param('id'), actor, cascade)
   return c.json({ ok: true })
 })
 
@@ -1069,7 +1070,8 @@ app.delete('/api/delivery-notes/:id', async (c) => {
   const store = createStore(c.env)
   const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
-  await jrc.deleteDeliveryNote(c.req.param('id'), actor)
+  const cascade = c.req.query('cascade') === '1' || c.req.query('cascade') === 'true'
+  await jrc.deleteDeliveryNote(c.req.param('id'), actor, cascade)
   return c.json({ ok: true })
 })
 
@@ -1103,7 +1105,8 @@ app.delete('/api/sales-invoices/:id', async (c) => {
   const store = createStore(c.env)
   const jrc = new JRCareService(c.env, store)
   const actor = actorFromAuth(c.get('user'))
-  await jrc.deleteSalesInvoice(c.req.param('id'), actor)
+  const cascade = c.req.query('cascade') === '1' || c.req.query('cascade') === 'true'
+  await jrc.deleteSalesInvoice(c.req.param('id'), actor, cascade)
   return c.json({ ok: true })
 })
 

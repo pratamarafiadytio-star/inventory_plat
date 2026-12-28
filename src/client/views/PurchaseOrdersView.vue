@@ -21,17 +21,19 @@ import type {
   AppSettings,
   CustomerRecord,
   Item,
+  LinkedDeleteItem,
   POOperationalStatus,
   PurchaseOrderDetail,
   PurchaseOrderSummary,
 } from '@shared/types'
-import { api } from '@/lib/api'
+import { api, extractCascadeDeleteItems } from '@/lib/api'
 import { formatDateID, formatRupiah, todayISO } from '@/lib/format'
 import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
+import CascadeDeleteModal from '@/components/CascadeDeleteModal.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import SearchableSelect from '@/components/SearchableSelect.vue'
 import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
@@ -118,6 +120,10 @@ const cancelTargetPo = ref<PurchaseOrderSummary | PurchaseOrderDetail | null>(nu
 const cancellingPo = ref(false)
 const deleteTargetPo = ref<PurchaseOrderSummary | PurchaseOrderDetail | null>(null)
 const deletingPo = ref(false)
+const cascadeDeleteState = ref<{
+  target: PurchaseOrderSummary | PurchaseOrderDetail
+  linkedItems: LinkedDeleteItem[]
+} | null>(null)
 const confirmDispatchPo = ref<PurchaseOrderDetail | null>(null)
 const dispatchingPo = ref(false)
 
@@ -518,22 +524,33 @@ async function runCancelPO() {
   }
 }
 
-async function runDeletePO() {
-  if (!deleteTargetPo.value) return
+async function runDeletePO(cascade = false) {
+  const target = cascade ? cascadeDeleteState.value?.target : deleteTargetPo.value
+  if (!target) return
   deletingPo.value = true
-  const target = deleteTargetPo.value
   try {
-    await api.pos.delete(target.id)
+    await api.pos.delete(target.id, cascade)
     if (activePo.value?.id === target.id) {
       activePo.value = null
       detailModalOpen.value = false
     }
     deleteTargetPo.value = null
-    toast.success(`PO ${target.po_number} berhasil dihapus.`)
+    cascadeDeleteState.value = null
+    toast.success(
+      cascade
+        ? `PO ${target.po_number} beserta seluruh data terkait berhasil dihapus.`
+        : `PO ${target.po_number} berhasil dihapus.`,
+    )
     await loadAll(true)
     markSynced()
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : 'Gagal menghapus PO.')
+    const linked = !cascade ? extractCascadeDeleteItems(err) : null
+    if (linked && linked.length > 0) {
+      deleteTargetPo.value = null
+      cascadeDeleteState.value = { target, linkedItems: linked }
+    } else {
+      toast.error(err instanceof Error ? err.message : 'Gagal menghapus PO.')
+    }
   } finally {
     deletingPo.value = false
   }
@@ -1268,8 +1285,18 @@ onMounted(() => loadAll(false))
       confirm-text="Ya, Hapus PO"
       variant="danger"
       :loading="deletingPo"
-      @confirm="runDeletePO"
+      @confirm="runDeletePO(false)"
       @close="deleteTargetPo = null"
+    />
+
+    <CascadeDeleteModal
+      :open="Boolean(cascadeDeleteState)"
+      title="Hapus PO & Data Terkait?"
+      :target-label="cascadeDeleteState ? `${cascadeDeleteState.target.po_number} (${cascadeDeleteState.target.customer_name})` : ''"
+      :linked-items="cascadeDeleteState?.linkedItems || []"
+      :loading="deletingPo"
+      @confirm="runDeletePO(true)"
+      @close="cascadeDeleteState = null"
     />
   </div>
 </template>

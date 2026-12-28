@@ -15,8 +15,8 @@ import {
   Search,
   Trash2,
 } from 'lucide-vue-next'
-import type { AppSettings, DeliveryNoteRecord, SalesInvoiceRecord, SalesInvoiceStatus } from '@shared/types'
-import { api } from '@/lib/api'
+import type { AppSettings, DeliveryNoteRecord, LinkedDeleteItem, SalesInvoiceRecord, SalesInvoiceStatus } from '@shared/types'
+import { api, extractCascadeDeleteItems } from '@/lib/api'
 import { formatDateID, formatRupiah, todayISO } from '@/lib/format'
 import { downloadSalesInvoicePdf, downloadSalesInvoiceReportPdf } from '@/lib/pdf'
 import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
@@ -24,6 +24,7 @@ import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import ModalDialog from '@/components/ModalDialog.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
+import CascadeDeleteModal from '@/components/CascadeDeleteModal.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import SearchableSelect from '@/components/SearchableSelect.vue'
 import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
@@ -72,6 +73,10 @@ const cancelTarget = ref<SalesInvoiceRecord | null>(null)
 const cancelling = ref(false)
 const deleteTarget = ref<SalesInvoiceRecord | null>(null)
 const deleting = ref(false)
+const cascadeDeleteState = ref<{
+  target: SalesInvoiceRecord
+  linkedItems: LinkedDeleteItem[]
+} | null>(null)
 const downloadingId = ref<string | null>(null)
 
 const billableDNs = computed(() =>
@@ -276,14 +281,19 @@ async function runCancelInvoice() {
   }
 }
 
-async function runDeleteInvoice() {
-  if (!deleteTarget.value) return
+async function runDeleteInvoice(cascade = false) {
+  const target = cascade ? cascadeDeleteState.value?.target : deleteTarget.value
+  if (!target) return
   deleting.value = true
-  const target = deleteTarget.value
   try {
-    await api.salesInvoices.delete(target.id)
-    toast.success(`Faktur Penjualan ${target.invoice_number} berhasil dihapus.`)
+    await api.salesInvoices.delete(target.id, cascade)
+    toast.success(
+      cascade
+        ? `Faktur Penjualan ${target.invoice_number} beserta pembayaran terkait berhasil dihapus.`
+        : `Faktur Penjualan ${target.invoice_number} berhasil dihapus.`,
+    )
     deleteTarget.value = null
+    cascadeDeleteState.value = null
     if (activeInvoice.value?.id === target.id) {
       activeInvoice.value = null
       detailModalOpen.value = false
@@ -291,7 +301,13 @@ async function runDeleteInvoice() {
     await loadAll(true)
     markSynced()
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : 'Gagal menghapus Faktur Penjualan.')
+    const linked = !cascade ? extractCascadeDeleteItems(err) : null
+    if (linked && linked.length > 0) {
+      deleteTarget.value = null
+      cascadeDeleteState.value = { target, linkedItems: linked }
+    } else {
+      toast.error(err instanceof Error ? err.message : 'Gagal menghapus Faktur Penjualan.')
+    }
   } finally {
     deleting.value = false
   }
@@ -737,8 +753,18 @@ onMounted(() => loadAll(false))
       confirm-text="Ya, Hapus Faktur"
       variant="danger"
       :loading="deleting"
-      @confirm="runDeleteInvoice"
+      @confirm="runDeleteInvoice(false)"
       @close="deleteTarget = null"
+    />
+
+    <CascadeDeleteModal
+      :open="Boolean(cascadeDeleteState)"
+      title="Hapus Faktur & Pembayaran Terkait?"
+      :target-label="cascadeDeleteState ? `${cascadeDeleteState.target.invoice_number} (${cascadeDeleteState.target.customer_name})` : ''"
+      :linked-items="cascadeDeleteState?.linkedItems || []"
+      :loading="deleting"
+      @confirm="runDeleteInvoice(true)"
+      @close="cascadeDeleteState = null"
     />
   </div>
 </template>

@@ -30,9 +30,11 @@ import { isSupabaseConfigured, normalizeRole, type AuthUser, type Bindings } fro
 
 export class AppError extends Error {
   status: number
-  constructor(message: string, status = 400) {
+  details?: Record<string, unknown>
+  constructor(message: string, status = 400, details?: Record<string, unknown>) {
     super(message)
     this.status = status
+    this.details = details
   }
 }
 
