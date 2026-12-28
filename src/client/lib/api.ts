@@ -945,6 +945,12 @@ export const api = {
         { method: 'POST', body: JSON.stringify({}) },
         ['customer-payments', 'sales-invoices', 'delivery-notes', 'pos', 'dashboard', 'activities'],
       ),
+    delete: (id: string) =>
+      mutate<{ ok: boolean }>(
+        `/api/customer-payments/${id}`,
+        { method: 'DELETE' },
+        ['customer-payments', 'sales-invoices', 'delivery-notes', 'pos', 'dashboard', 'activities'],
+      ),
   },
 
   returns: {
@@ -967,6 +973,12 @@ export const api = {
       mutate<{ record: GoodsReturnRecord }>(
         `/api/returns/${id}/cancel`,
         { method: 'POST', body: JSON.stringify({}) },
+        ['returns', 'delivery-notes', 'sales-invoices', 'items', 'stock-in', 'pos', 'dashboard', 'activities'],
+      ),
+    delete: (id: string) =>
+      mutate<{ ok: boolean }>(
+        `/api/returns/${id}`,
+        { method: 'DELETE' },
         ['returns', 'delivery-notes', 'sales-invoices', 'items', 'stock-in', 'pos', 'dashboard', 'activities'],
       ),
   },

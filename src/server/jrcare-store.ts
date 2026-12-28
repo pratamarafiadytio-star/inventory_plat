@@ -3755,6 +3755,26 @@ export class JRCareService {
     return state.customer_payments[idx]
   }
 
+  async deleteCustomerPayment(id: string, actor: ActivityActor): Promise<void> {
+    const state = await this.loadState(true)
+    const idx = state.customer_payments.findIndex((p) => p.id === id)
+    if (idx === -1) throw new AppError('Data pembayaran tidak ditemukan.', 404)
+    const pay = state.customer_payments[idx]
+
+    state.customer_payments.splice(idx, 1)
+    await this.saveState(state, ['customer-payments', 'sales-invoices', 'delivery-notes', 'pos', 'dashboard'])
+    await this.tryMirrorNativeTable('customer_payments', 'delete', {}, 'id', id)
+
+    await this.logActivity(
+      actor,
+      'CUSTOMER_PAYMENT_DELETE',
+      'Pembayaran Customer',
+      id,
+      pay.payment_number,
+      `Menghapus pembayaran ${pay.payment_number} (${pay.customer_name}, Rp${pay.amount.toLocaleString('id-ID')})`,
+    )
+  }
+
   async listStockMovements(itemId?: string, limit = 150): Promise<StockMovementRecord[]> {
     const state = await this.loadState()
     const filtered = itemId ? state.stock_movements.filter((m) => m.item_id === itemId) : state.stock_movements
@@ -4203,5 +4223,77 @@ export class JRCareService {
       `Membatalkan Retur Barang ${ret.return_number} & mengembalikan penyesuaian stok`,
     )
     return ret
+  }
+
+  async deleteGoodsReturn(id: string, actor: ActivityActor): Promise<void> {
+    const state = await this.loadState(true)
+    const idx = state.goods_returns.findIndex((r) => r.id === id)
+    if (idx === -1) throw new AppError('Data Retur Barang tidak ditemukan.', 404)
+    const ret = state.goods_returns[idx]
+    const wasCancelled = ret.status === 'cancelled'
+
+    if (!wasCancelled) {
+      const allItems = await this.listEnrichedItems(true)
+      const itemMap = new Map(allItems.map((it) => [it.id, it]))
+
+      for (const line of ret.items) {
+        if (!line.item_id) continue
+        const item = itemMap.get(line.item_id)
+        if (!item) continue
+        if (item.stok < line.qty) {
+          throw new AppError(
+            `Stok "${item.nama}" (${item.stok}) lebih kecil dari jumlah retur (${line.qty}), tidak dapat dihapus.`,
+            400,
+          )
+        }
+      }
+
+      for (const line of ret.items) {
+        if (!line.item_id) continue
+        const item = itemMap.get(line.item_id)
+        if (!item) continue
+        const nextOnHand = Math.max(0, item.stok - line.qty)
+        await this.adjustItemStockDirect(item.id, nextOnHand)
+        item.stok = nextOnHand
+        const resv = toNum(item.reserved_stock)
+
+        this.pushMovement(state, {
+          item_id: item.id,
+          kode_barang: item.kode,
+          code_jr_care: item.code_jr_care || '',
+          nama_barang: item.nama,
+          ukuran: item.ukuran,
+          movement_type: 'reversal',
+          qty_change: -line.qty,
+          reserved_change: 0,
+          on_hand_after: nextOnHand,
+          reserved_after: resv,
+          available_after: Math.max(0, nextOnHand - resv),
+          reference_type: 'return',
+          reference_id: ret.id,
+          reference_number: ret.return_number,
+          notes: `Hapus Retur Barang ${ret.return_number}`,
+          actor_id: actor.id,
+          actor_name: actor.name,
+        })
+      }
+
+      if (this.sb) {
+        await this.sb.from('stock_in').delete().eq('batch_code', ret.return_number)
+      }
+    }
+
+    state.goods_returns.splice(idx, 1)
+    await this.saveState(state, ['returns', 'delivery-notes', 'items', 'stock-in', 'pos', 'dashboard'])
+    await this.reallocateActivePOs(actor).catch(() => {})
+
+    await this.logActivity(
+      actor,
+      'RETURN_DELETE',
+      'Retur Barang',
+      ret.id,
+      ret.return_number,
+      `Menghapus Retur Barang ${ret.return_number} (${ret.customer_name})${wasCancelled ? '' : ' & mengembalikan penyesuaian stok'}`,
+    )
   }
 }

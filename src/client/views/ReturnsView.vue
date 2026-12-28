@@ -11,6 +11,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Trash2,
 } from 'lucide-vue-next'
 import type {
   AppSettings,
@@ -73,6 +74,8 @@ const detailModalOpen = ref(false)
 const activeReturn = ref<GoodsReturnRecord | null>(null)
 const cancelTarget = ref<GoodsReturnRecord | null>(null)
 const cancelling = ref(false)
+const deleteTarget = ref<GoodsReturnRecord | null>(null)
+const deleting = ref(false)
 const downloadingId = ref<string | null>(null)
 
 const returnableDNs = computed(() =>
@@ -333,6 +336,27 @@ async function runCancelReturn() {
   }
 }
 
+async function runDeleteReturn() {
+  if (!deleteTarget.value) return
+  deleting.value = true
+  const target = deleteTarget.value
+  try {
+    await api.returns.delete(target.id)
+    toast.success(`Retur ${target.return_number} berhasil dihapus.`)
+    deleteTarget.value = null
+    if (activeReturn.value?.id === target.id) {
+      activeReturn.value = null
+      detailModalOpen.value = false
+    }
+    await loadAll(true)
+    markSynced()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal menghapus retur barang.')
+  } finally {
+    deleting.value = false
+  }
+}
+
 async function handleDownloadPdf(ret: GoodsReturnRecord) {
   downloadingId.value = ret.id
   try {
@@ -484,6 +508,14 @@ onMounted(() => loadAll(false))
                     @click="cancelTarget = r"
                   >
                     <Ban :size="14" />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger-outline btn-sm btn-icon"
+                    :title="isEn ? 'Delete return' : 'Hapus retur barang'"
+                    @click="deleteTarget = r"
+                  >
+                    <Trash2 :size="14" />
                   </button>
                 </div>
               </td>
@@ -686,7 +718,7 @@ onMounted(() => loadAll(false))
                 <td>{{ activeReturn.patient_name || '-' }}</td>
                 <td class="col-entity font-bold">
                   {{ it.nama_barang }} {{ it.ukuran ? `(${it.ukuran})` : '' }}
-                  <span v-if="it.code_jr_care" class="text-xs text-muted"> • JR: {{ it.code_jr_care }}</span>
+                  <span v-if="activeReturn.is_jr_care && it.code_jr_care" class="text-xs text-muted"> • JR: {{ it.code_jr_care }}</span>
                 </td>
                 <td class="num font-bold text-success">+{{ it.qty }} {{ it.satuan }}</td>
                 <td class="col-entity">{{ it.reason || '-' }}</td>
@@ -702,6 +734,15 @@ onMounted(() => loadAll(false))
 
       <template #footer>
         <button type="button" class="btn btn-secondary" @click="detailModalOpen = false">{{ dict.common.close }}</button>
+        <button
+          v-if="activeReturn"
+          type="button"
+          class="btn btn-danger-outline"
+          @click="deleteTarget = activeReturn"
+        >
+          <Trash2 :size="14" />
+          {{ isEn ? 'Delete Return' : 'Hapus Retur' }}
+        </button>
         <button
           v-if="activeReturn && activeReturn.status !== 'cancelled'"
           type="button"
@@ -737,6 +778,21 @@ onMounted(() => loadAll(false))
       :loading="cancelling"
       @confirm="runCancelReturn"
       @close="cancelTarget = null"
+    />
+
+    <ConfirmModal
+      :open="Boolean(deleteTarget)"
+      :title="isEn ? 'Delete Goods Return' : 'Hapus Retur Barang'"
+      :message="
+        deleteTarget
+          ? `Anda yakin ingin menghapus permanen Nota Retur '${deleteTarget.return_number}' (${deleteTarget.customer_name})?${deleteTarget.status !== 'cancelled' ? ` Stok sejumlah ${deleteTarget.total_qty} unit akan dikurangi kembali.` : ''}`
+          : ''
+      "
+      :confirm-text="isEn ? 'Yes, Delete Return' : 'Ya, Hapus Retur'"
+      variant="danger"
+      :loading="deleting"
+      @confirm="runDeleteReturn"
+      @close="deleteTarget = null"
     />
   </div>
 </template>

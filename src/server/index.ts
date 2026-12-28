@@ -1132,6 +1132,14 @@ app.post('/api/customer-payments/:id/cancel', async (c) => {
   return c.json({ payment })
 })
 
+app.delete('/api/customer-payments/:id', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  await jrc.deleteCustomerPayment(c.req.param('id'), actor)
+  return c.json({ ok: true })
+})
+
 app.get('/api/returns', async (c) => {
   const store = createStore(c.env)
   const jrc = new JRCareService(c.env, store)
@@ -1156,6 +1164,14 @@ app.post('/api/returns/:id/cancel', async (c) => {
   const actor = actorFromAuth(c.get('user'))
   const record = await jrc.cancelGoodsReturn(c.req.param('id'), actor)
   return c.json({ record })
+})
+
+app.delete('/api/returns/:id', async (c) => {
+  const store = createStore(c.env)
+  const jrc = new JRCareService(c.env, store)
+  const actor = actorFromAuth(c.get('user'))
+  await jrc.deleteGoodsReturn(c.req.param('id'), actor)
+  return c.json({ ok: true })
 })
 
 app.get('/api/stock-movements', async (c) => {

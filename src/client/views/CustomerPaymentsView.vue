@@ -13,6 +13,7 @@ import {
   History,
   Plus,
   Search,
+  Trash2,
   Upload,
 } from 'lucide-vue-next'
 import type {
@@ -66,6 +67,8 @@ const payForm = reactive({
 const detailLedger = ref<CustomerLedgerSummary | null>(null)
 const cancelTarget = ref<CustomerPaymentRecord | null>(null)
 const cancelling = ref(false)
+const deleteTarget = ref<CustomerPaymentRecord | null>(null)
+const deleting = ref(false)
 const lightbox = ref<{ src: string; title: string; subtitle: string } | null>(null)
 
 const methodOptions = [
@@ -308,6 +311,23 @@ async function runCancelPayment() {
   }
 }
 
+async function runDeletePayment() {
+  if (!deleteTarget.value) return
+  deleting.value = true
+  const target = deleteTarget.value
+  try {
+    await api.customerPayments.delete(target.id)
+    toast.success(`Pembayaran ${target.payment_number} berhasil dihapus & alokasi piutang dikembalikan.`)
+    deleteTarget.value = null
+    await loadAll(true)
+    markSynced()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal menghapus pembayaran.')
+  } finally {
+    deleting.value = false
+  }
+}
+
 function openProof(pay: CustomerPaymentRecord) {
   if (!pay.proof_url) return
   if (pay.proof_url.toLowerCase().endsWith('.pdf')) {
@@ -515,15 +535,25 @@ onMounted(() => loadAll(false))
                 <span v-else class="text-xs text-muted">-</span>
               </td>
               <td>
-                <button
-                  v-if="p.status !== 'cancelled'"
-                  type="button"
-                  class="btn btn-danger-outline btn-sm btn-icon"
-                  title="Batalkan pembayaran & reversal alokasi"
-                  @click="cancelTarget = p"
-                >
-                  <Ban :size="14" />
-                </button>
+                <div class="precision-actions">
+                  <button
+                    v-if="p.status !== 'cancelled'"
+                    type="button"
+                    class="btn btn-danger-outline btn-sm btn-icon"
+                    title="Batalkan pembayaran & reversal alokasi"
+                    @click="cancelTarget = p"
+                  >
+                    <Ban :size="14" />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger-outline btn-sm btn-icon"
+                    title="Hapus pembayaran"
+                    @click="deleteTarget = p"
+                  >
+                    <Trash2 :size="14" />
+                  </button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -769,6 +799,21 @@ onMounted(() => loadAll(false))
       :loading="cancelling"
       @confirm="runCancelPayment"
       @close="cancelTarget = null"
+    />
+
+    <ConfirmModal
+      :open="Boolean(deleteTarget)"
+      title="Hapus Pembayaran Pelanggan"
+      :message="
+        deleteTarget
+          ? `Anda yakin ingin menghapus permanen pembayaran '${deleteTarget.payment_number}' dari ${deleteTarget.customer_name} sebesar ${formatRupiah(deleteTarget.amount)}? Alokasi ke Faktur/Surat Jalan akan dikembalikan.`
+          : ''
+      "
+      confirm-text="Ya, Hapus Pembayaran"
+      variant="danger"
+      :loading="deleting"
+      @confirm="runDeletePayment"
+      @close="deleteTarget = null"
     />
 
     <PhotoLightbox
