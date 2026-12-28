@@ -699,6 +699,7 @@ export const api = {
       customer_id?: string | null
       customer_name?: string
       patient_name?: string
+      is_jr_care?: boolean
       delivery_date?: string | null
       stock_deducted?: boolean
       catatan?: string
@@ -738,6 +739,7 @@ export const api = {
       customer_id?: string | null
       customer_name: string
       patient_name?: string
+      is_jr_care?: boolean
       order_date: string
       delivery_date?: string | null
       notes?: string
@@ -760,11 +762,13 @@ export const api = {
         customer_id?: string | null
         customer_name?: string
         patient_name?: string
+        is_jr_care?: boolean
         order_date?: string
         delivery_date?: string | null
         notes?: string
         pph_percent?: number
         items?: Array<{ id: string; qty: number; unit_price: number }>
+        deleted_item_ids?: string[]
       },
     ) =>
       mutate<{ po: PurchaseOrderDetail }>(
@@ -841,6 +845,7 @@ export const api = {
       stock_out_batch_code?: string
       delivery_date: string
       ppn_percent?: number
+      is_jr_care?: boolean
       received_by?: string
       prepared_by?: string
       approved_by?: string
@@ -857,6 +862,7 @@ export const api = {
       id: string,
       payload: {
         delivery_date?: string
+        is_jr_care?: boolean
         received_by?: string
         prepared_by?: string
         approved_by?: string
@@ -869,6 +875,12 @@ export const api = {
         { method: 'PUT', body: JSON.stringify(payload) },
         ['delivery-notes', 'pos', 'sales-invoices', 'customer-payments', 'dashboard', 'activities'],
       ),
+    delete: (id: string) =>
+      mutate<{ ok: boolean }>(
+        `/api/delivery-notes/${id}`,
+        { method: 'DELETE' },
+        ['delivery-notes', 'pos', 'items', 'stock-out', 'sales-invoices', 'customer-payments', 'dashboard', 'activities'],
+      ),
   },
 
   salesInvoices: {
@@ -878,6 +890,7 @@ export const api = {
       invoice_date?: string
       ppn_percent?: number
       pph_percent?: number
+      is_jr_care?: boolean
       notes?: string
       items?: Array<{ delivery_note_item_id: string; qty: number }>
     }) =>
@@ -890,6 +903,12 @@ export const api = {
       mutate<{ invoice: SalesInvoiceRecord }>(
         `/api/sales-invoices/${id}/cancel`,
         { method: 'POST', body: JSON.stringify({}) },
+        ['sales-invoices', 'delivery-notes', 'customer-payments', 'pos', 'dashboard', 'activities'],
+      ),
+    delete: (id: string) =>
+      mutate<{ ok: boolean }>(
+        `/api/sales-invoices/${id}`,
+        { method: 'DELETE' },
         ['sales-invoices', 'delivery-notes', 'customer-payments', 'pos', 'dashboard', 'activities'],
       ),
   },

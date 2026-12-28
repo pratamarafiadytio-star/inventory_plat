@@ -1224,7 +1224,7 @@ onMounted(() => loadAll(false))
               <input v-model="storeForm.company_website" type="text" class="input" placeholder="https://..." />
             </div>
             <div class="form-group">
-              <label class="form-label">SIUP No. (Kanan Atas PDF)</label>
+              <label class="form-label">SIUP No. (Opsional — tidak dicetak di PDF)</label>
               <input v-model="storeForm.company_siup" type="text" class="input" placeholder="8120319100766" />
             </div>
             <div class="form-group">
@@ -1232,7 +1232,7 @@ onMounted(() => loadAll(false))
               <input v-model="storeForm.company_npwp" type="text" class="input" placeholder="31.277.490.4-517.000" />
             </div>
             <div class="form-group">
-              <label class="form-label">IPAK No. (Kanan Atas PDF)</label>
+              <label class="form-label">IDAK No. (Kanan Atas PDF)</label>
               <input v-model="storeForm.company_ipak" type="text" class="input" placeholder="FK.01.01/VI/065-e/2019" />
             </div>
             <div class="form-group">

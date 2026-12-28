@@ -15,6 +15,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Trash2,
   Truck,
 } from 'lucide-vue-next'
 import type {
@@ -68,6 +69,7 @@ const createForm = reactive({
   stock_out_batch_code: '',
   delivery_date: todayISO(),
   ppn_percent: 11,
+  is_jr_care: false,
   prepared_by: '',
   approved_by: '',
   received_by: '',
@@ -103,6 +105,7 @@ const editMetaModalOpen = ref(false)
 const editMetaSaving = ref(false)
 const editMetaForm = reactive({
   delivery_date: todayISO(),
+  is_jr_care: false,
   prepared_by: '',
   approved_by: '',
   received_by: '',
@@ -111,6 +114,8 @@ const editMetaForm = reactive({
 })
 const cancelTarget = ref<DeliveryNoteRecord | null>(null)
 const cancelling = ref(false)
+const deleteTarget = ref<DeliveryNoteRecord | null>(null)
+const deleting = ref(false)
 const downloadingId = ref<string | null>(null)
 
 const eligiblePOs = computed(() =>
@@ -139,6 +144,7 @@ const eligibleNonPOBatches = computed(() => {
     batch,
     customer_name: rows[0]?.customer_name || 'Non-PO',
     patient_name: rows[0]?.patient_name || '',
+    is_jr_care: Boolean(rows[0]?.is_jr_care),
     transaction_type: rows[0]?.transaction_type || 'sale',
     rows,
     total: rows.reduce((s, x) => s + (x.subtotal || x.jumlah * (x.unit_price || 0)), 0),
@@ -218,6 +224,7 @@ async function loadPOIntoForm(poId: string) {
     const freshMap = new Map(items.value.map((it) => [it.id, it]))
     selectedPoDetail.value = res.po
     createForm.delivery_date = res.po.delivery_date || todayISO()
+    createForm.is_jr_care = Boolean(res.po.is_jr_care)
     createForm.poLines = res.po.items
       .map((l) => {
         const rem = Math.max(0, l.qty - (l.dispatched_qty || 0))
@@ -268,6 +275,15 @@ watch(
   },
 )
 
+watch(
+  () => createForm.stock_out_batch_code,
+  () => {
+    if (createModalOpen.value && createForm.source_type === 'stock_out') {
+      createForm.is_jr_care = Boolean(selectedNonPOBatch.value?.is_jr_care)
+    }
+  },
+)
+
 function checkRoutePrefill() {
   const poQuery = String(route.query.po || '')
   const batchQuery = String(route.query.batch || '')
@@ -310,6 +326,7 @@ async function openCreateModal(source: 'po' | 'stock_out' = 'po', refId = '') {
   createForm.source_type = source
   createForm.delivery_date = todayISO()
   createForm.ppn_percent = settings.value?.default_ppn_percent ?? 11
+  createForm.is_jr_care = false
   createForm.prepared_by = authState.user?.name || ''
   createForm.approved_by = ''
   createForm.received_by = ''
@@ -320,6 +337,8 @@ async function openCreateModal(source: 'po' | 'stock_out' = 'po', refId = '') {
   createModalOpen.value = true
   if (source === 'po' && createForm.po_id) {
     await loadPOIntoForm(createForm.po_id)
+  } else if (source === 'stock_out') {
+    createForm.is_jr_care = Boolean(selectedNonPOBatch.value?.is_jr_care)
   }
 }
 
@@ -352,6 +371,7 @@ async function submitCreateDN() {
       stock_out_batch_code: createForm.source_type === 'stock_out' ? createForm.stock_out_batch_code : undefined,
       delivery_date: createForm.delivery_date,
       ppn_percent: Number(createForm.ppn_percent) || 0,
+      is_jr_care: createForm.is_jr_care,
       prepared_by: createForm.prepared_by,
       approved_by: createForm.approved_by,
       received_by: createForm.received_by,
@@ -382,6 +402,7 @@ function openDetail(dn: DeliveryNoteRecord) {
 function openEditMeta(dn: DeliveryNoteRecord) {
   activeDn.value = dn
   editMetaForm.delivery_date = dn.delivery_date
+  editMetaForm.is_jr_care = Boolean(dn.is_jr_care)
   editMetaForm.prepared_by = dn.prepared_by
   editMetaForm.approved_by = dn.approved_by
   editMetaForm.received_by = dn.received_by
@@ -421,6 +442,27 @@ async function runCancelDN() {
     toast.error(err instanceof Error ? err.message : 'Gagal membatalkan Delivery Note.')
   } finally {
     cancelling.value = false
+  }
+}
+
+async function runDeleteDN() {
+  if (!deleteTarget.value) return
+  deleting.value = true
+  const target = deleteTarget.value
+  try {
+    await api.deliveryNotes.delete(target.id)
+    toast.success(`Surat Jalan ${target.dn_number} berhasil dihapus.`)
+    deleteTarget.value = null
+    if (activeDn.value?.id === target.id) {
+      activeDn.value = null
+      detailModalOpen.value = false
+    }
+    await loadAll(true)
+    markSynced()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal menghapus Surat Jalan.')
+  } finally {
+    deleting.value = false
   }
 }
 
@@ -560,6 +602,13 @@ onMounted(() => loadAll(false))
                 <div class="font-bold">{{ dn.customer_name }}</div>
                 <div class="text-xs text-muted">
                   {{ dn.patient_name ? `Pasien: ${dn.patient_name}` : dn.customer_address || '-' }}
+                  <span
+                    v-if="dn.is_jr_care"
+                    class="badge badge-info"
+                    style="margin-left: 6px; padding: 1px 6px; font-size: 10px"
+                  >
+                    JR Care
+                  </span>
                 </div>
               </td>
               <td class="text-xs num font-semibold">{{ formatDateID(dn.delivery_date) }}</td>
@@ -615,6 +664,14 @@ onMounted(() => loadAll(false))
                     @click="openEditMeta(dn)"
                   >
                     <Pencil :size="14" />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger-outline btn-sm btn-icon"
+                    title="Hapus Surat Jalan"
+                    @click="deleteTarget = dn"
+                  >
+                    <Trash2 :size="14" />
                   </button>
                 </div>
               </td>
@@ -724,13 +781,21 @@ onMounted(() => loadAll(false))
             <label class="form-label">{{ dict.common.notes }}</label>
             <input v-model="createForm.notes" type="text" class="input" />
           </div>
+          <div class="form-group full">
+            <label
+              style="display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text-primary); cursor: pointer"
+            >
+              <input v-model="createForm.is_jr_care" type="checkbox" style="width: 16px; height: 16px" />
+              <span>{{ isEn ? 'JR Care Patient — show JR Care code on Delivery Note & PDF' : 'Pasien JR Care — tampilkan Kode JR Care di Surat Jalan & PDF' }}</span>
+            </label>
+          </div>
         </div>
 
         <div v-if="createForm.source_type === 'po' && createForm.poLines.length > 0" class="table-wrap" style="border: 1px solid var(--border); border-radius: 11px; margin-bottom: 14px">
           <table class="table">
             <thead>
               <tr>
-                <th>Kode / JR Care</th>
+                <th>{{ createForm.is_jr_care ? 'Kode / JR Care' : 'Kode Barang' }}</th>
                 <th class="col-entity">Nama Barang</th>
                 <th>Sisa PO</th>
                 <th>Stok Gudang</th>
@@ -743,7 +808,7 @@ onMounted(() => loadAll(false))
               <tr v-for="l in createForm.poLines" :key="l.po_item_id">
                 <td>
                   <code>{{ l.kode_barang }}</code>
-                  <div v-if="l.code_jr_care" class="text-xs text-muted">{{ l.code_jr_care }}</div>
+                  <div v-if="createForm.is_jr_care && l.code_jr_care" class="text-xs text-muted">{{ l.code_jr_care }}</div>
                 </td>
                 <td class="col-entity">
                   <div class="font-bold">{{ l.nama_barang }} ({{ l.ukuran }})</div>
@@ -781,7 +846,7 @@ onMounted(() => loadAll(false))
           <table class="table">
             <thead>
               <tr>
-                <th>Kode / JR Care</th>
+                <th>{{ createForm.is_jr_care ? 'Kode / JR Care' : 'Kode Barang' }}</th>
                 <th class="col-entity">Nama Barang</th>
                 <th>Qty</th>
                 <th>Harga</th>
@@ -792,7 +857,7 @@ onMounted(() => loadAll(false))
               <tr v-for="r in selectedNonPOBatch.rows" :key="r.id">
                 <td>
                   <code>{{ r.kode_barang }}</code>
-                  <div v-if="r.code_jr_care" class="text-xs text-muted">{{ r.code_jr_care }}</div>
+                  <div v-if="createForm.is_jr_care && r.code_jr_care" class="text-xs text-muted">{{ r.code_jr_care }}</div>
                 </td>
                 <td class="col-entity font-bold">{{ r.nama_barang }} ({{ r.ukuran }})</td>
                 <td class="num">{{ r.jumlah }} {{ r.satuan }}</td>
@@ -870,7 +935,16 @@ onMounted(() => loadAll(false))
         <div class="card" style="padding: 12px 14px; background: #f9fbfa">
           <div class="form-grid" style="gap: 8px">
             <div class="text-sm"><strong>{{ dict.common.customer }}:</strong> {{ activeDn.customer_name }}</div>
-            <div class="text-sm"><strong>{{ dict.common.patientName }}:</strong> {{ activeDn.patient_name || '-' }}</div>
+            <div class="text-sm">
+              <strong>{{ dict.common.patientName }}:</strong> {{ activeDn.patient_name || '-' }}
+              <span
+                v-if="activeDn.is_jr_care"
+                class="badge badge-info"
+                style="margin-left: 6px; padding: 1px 6px; font-size: 10.5px"
+              >
+                JR Care
+              </span>
+            </div>
             <div class="text-sm"><strong>{{ dict.po.poNumber }}:</strong> {{ activeDn.po_number || dict.common.nonPo }}</div>
             <div class="text-sm"><strong>{{ dict.dn.receivedBy }}:</strong> {{ activeDn.received_by || '-' }}</div>
             <div class="text-sm full"><strong>{{ dict.po.deliveryAddress }}:</strong> {{ activeDn.customer_address || '-' }}</div>
@@ -883,7 +957,7 @@ onMounted(() => loadAll(false))
               <tr>
                 <th>No</th>
                 <th>{{ dict.common.itemCode }}</th>
-                <th>{{ dict.common.jrCareCode }}</th>
+                <th v-if="activeDn.is_jr_care">{{ dict.common.jrCareCode }}</th>
                 <th class="col-entity">{{ dict.common.itemName }}</th>
                 <th>{{ dict.common.qty }}</th>
                 <th>{{ dict.common.price }}</th>
@@ -894,7 +968,7 @@ onMounted(() => loadAll(false))
               <tr v-for="(it, idx) in activeDn.items" :key="it.id">
                 <td class="num">{{ idx + 1 }}</td>
                 <td><code>{{ it.kode_barang }}</code></td>
-                <td><code>{{ it.code_jr_care || '-' }}</code></td>
+                <td v-if="activeDn.is_jr_care"><code>{{ it.code_jr_care || '-' }}</code></td>
                 <td class="col-entity font-bold">{{ it.nama_barang }} {{ it.ukuran ? `(${it.ukuran})` : '' }}</td>
                 <td class="num font-bold">{{ it.qty }} {{ it.satuan }}</td>
                 <td class="num text-xs">{{ formatRupiah(it.unit_price) }}/{{ it.satuan }}</td>
@@ -907,6 +981,15 @@ onMounted(() => loadAll(false))
 
       <template #footer>
         <button type="button" class="btn btn-secondary" @click="detailModalOpen = false">Tutup</button>
+        <button
+          v-if="activeDn"
+          type="button"
+          class="btn btn-danger-outline"
+          @click="deleteTarget = activeDn"
+        >
+          <Trash2 :size="14" />
+          Hapus SJ
+        </button>
         <button
           v-if="activeDn && activeDn.status !== 'cancelled'"
           type="button"
@@ -975,9 +1058,17 @@ onMounted(() => loadAll(false))
             <label class="form-label">Received By / Nama Penerima</label>
             <input v-model="editMetaForm.received_by" type="text" class="input" placeholder="Nama penerima di RS / Customer" />
           </div>
-          <div class="form-group full" style="margin-bottom: 0">
+          <div class="form-group full">
             <label class="form-label">Keterangan</label>
             <input v-model="editMetaForm.notes" type="text" class="input" />
+          </div>
+          <div class="form-group full" style="margin-bottom: 0">
+            <label
+              style="display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text-primary); cursor: pointer"
+            >
+              <input v-model="editMetaForm.is_jr_care" type="checkbox" style="width: 16px; height: 16px" />
+              <span>{{ isEn ? 'JR Care Patient — show JR Care code on Delivery Note & PDF' : 'Pasien JR Care — tampilkan Kode JR Care di Surat Jalan & PDF' }}</span>
+            </label>
           </div>
         </div>
       </form>
@@ -1002,6 +1093,21 @@ onMounted(() => loadAll(false))
       :loading="cancelling"
       @confirm="runCancelDN"
       @close="cancelTarget = null"
+    />
+
+    <ConfirmModal
+      :open="Boolean(deleteTarget)"
+      title="Hapus Surat Jalan"
+      :message="
+        deleteTarget
+          ? `Anda yakin ingin menghapus permanen Surat Jalan '${deleteTarget.dn_number}' (${deleteTarget.customer_name})? Stok fisik yang dipotong oleh Surat Jalan ini akan dikembalikan dan status PO terkait diperbarui.`
+          : ''
+      "
+      confirm-text="Ya, Hapus Surat Jalan"
+      variant="danger"
+      :loading="deleting"
+      @confirm="runDeleteDN"
+      @close="deleteTarget = null"
     />
   </div>
 </template>

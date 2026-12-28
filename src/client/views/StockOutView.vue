@@ -125,6 +125,7 @@ const manualForm = reactive({
   customer_id: '',
   customer_name: '',
   patient_name: '',
+  is_jr_care: false,
   catatan: '',
   stock_deducted: true,
   lines: [{ item_id: '', jumlah: '', unit_price: 0 }] as StockOutLineDraft[],
@@ -381,6 +382,7 @@ function openModal(mode: 'manual' | 'recipe' = 'manual', recipeId = '') {
   manualForm.customer_id = customers.value.find((c) => c.is_active !== false)?.id || ''
   manualForm.customer_name = ''
   manualForm.patient_name = ''
+  manualForm.is_jr_care = false
   manualForm.catatan = ''
   manualForm.stock_deducted = true
   manualForm.lines = [{ item_id: '', jumlah: '', unit_price: 0 }]
@@ -448,6 +450,7 @@ async function handleSubmit() {
                 ? customers.value.find((c) => c.id === manualForm.customer_id)?.name || ''
                 : manualForm.customer_name,
             patient_name: manualForm.patient_name,
+            is_jr_care: manualForm.is_jr_care,
             delivery_date: manualForm.delivery_date || null,
             stock_deducted: manualForm.stock_deducted,
             catatan: manualForm.catatan,
@@ -1163,6 +1166,12 @@ onMounted(loadData)
             <div class="form-group">
               <label class="form-label">Nama Pasien (opsional)</label>
               <input v-model="manualForm.patient_name" type="text" class="input" placeholder="Mis. Tn. Parjito" />
+              <label
+                style="display: inline-flex; align-items: center; gap: 7px; margin-top: 7px; font-size: 12.5px; font-weight: 600; color: var(--text-primary); cursor: pointer"
+              >
+                <input v-model="manualForm.is_jr_care" type="checkbox" style="width: 15px; height: 15px" />
+                <span>{{ isEn ? 'JR Care Patient (show JR Care code)' : 'JR Care (tampilkan Kode JR Care)' }}</span>
+              </label>
             </div>
             <div class="form-group">
               <label class="form-label">Keterangan</label>

@@ -46,6 +46,7 @@ export interface POItemMetaEntry {
 export interface POMetaEntry {
   customer_id: string | null
   patient_name: string
+  is_jr_care?: boolean
   delivery_date: string | null
   subtotal_amount: number
   pph_percent: number
@@ -63,6 +64,7 @@ export interface StockOutMetaEntry {
   customer_name: string
   code_jr_care: string
   patient_name: string
+  is_jr_care?: boolean
   delivery_date: string | null
   transaction_type: StockOutTransactionType
   unit_price: number
@@ -1227,6 +1229,7 @@ export class JRCareService {
       customer_id?: string | null
       customer_name?: string
       patient_name?: string
+      is_jr_care?: boolean
       order_date: string
       delivery_date?: string | null
       notes?: string
@@ -1447,6 +1450,7 @@ export class JRCareService {
     const poMeta: POMetaEntry = {
       customer_id: customer?.id || null,
       patient_name: (input.patient_name || '').trim(),
+      is_jr_care: Boolean(input.is_jr_care),
       delivery_date: (input.delivery_date || '').trim() || null,
       subtotal_amount: subtotalAmount,
       pph_percent: pphPercent,
@@ -1717,11 +1721,13 @@ export class JRCareService {
       customer_id?: string | null
       customer_name?: string
       patient_name?: string
+      is_jr_care?: boolean
       order_date?: string
       delivery_date?: string | null
       notes?: string
       pph_percent?: number
       items?: Array<{ id: string; qty: number; unit_price: number }>
+      deleted_item_ids?: string[]
     },
     actor: ActivityActor,
   ): Promise<PurchaseOrderDetail> {
@@ -1742,6 +1748,94 @@ export class JRCareService {
       }
     }
 
+    const dnShippedMap = this.computeShippedQtyByPOItem(state, poId)
+    const stockOutPOIds = await this.getStockOutPOIdSet([poId])
+    const poHasStockOut = this.hasPOStockDeductionEvidence(poId, state, stockOutPOIds)
+    const nextItemMeta: Record<string, POItemMetaEntry> = { ...(meta?.item_meta || {}) }
+
+    const deletedIds = Array.from(
+      new Set((input.deleted_item_ids || []).map((x) => String(x || '').trim()).filter(Boolean)),
+    ).filter((delId) => detail.items.some((l) => l.id === delId))
+
+    if (deletedIds.length > 0) {
+      const remainingCount = detail.items.length - deletedIds.length
+      if (remainingCount < 1) {
+        throw new AppError(
+          'Minimal harus tersisa 1 barang pada PO. Gunakan tombol Hapus PO jika ingin menghapus seluruh pesanan.',
+          400,
+        )
+      }
+      for (const delId of deletedIds) {
+        const line = detail.items.find((l) => l.id === delId)
+        if (!line) continue
+        const shipped = dnShippedMap.get(line.id) || 0
+        if (shipped > 0) {
+          throw new AppError(
+            `Barang "${line.nama_barang} (${line.ukuran})" tidak dapat dihapus karena sudah dikirim (${shipped} ${line.satuan}) pada Surat Jalan.`,
+            400,
+          )
+        }
+      }
+
+      const allItems = await this.listEnrichedItems(true)
+      const itemMap = new Map(allItems.map((it) => [it.id, it]))
+      for (const delId of deletedIds) {
+        const line = detail.items.find((l) => l.id === delId)
+        if (!line) continue
+        const deductedQty = meta
+          ? this.getEffectiveLineStockDeductedQty(line, meta, 0, poHasStockOut)
+          : poHasStockOut
+            ? line.qty
+            : 0
+
+        if (deductedQty > 0 && line.item_id) {
+          const item = itemMap.get(line.item_id)
+          if (item) {
+            const nextOnHand = item.stok + deductedQty
+            await this.adjustItemStockDirect(item.id, nextOnHand)
+            item.stok = nextOnHand
+            const resv = toNum(item.reserved_stock)
+            this.pushMovement(state, {
+              item_id: item.id,
+              kode_barang: item.kode,
+              code_jr_care: item.code_jr_care || '',
+              nama_barang: item.nama,
+              ukuran: item.ukuran,
+              movement_type: 'reversal',
+              qty_change: deductedQty,
+              reserved_change: 0,
+              on_hand_after: nextOnHand,
+              reserved_after: resv,
+              available_after: Math.max(0, nextOnHand - resv),
+              reference_type: 'po',
+              reference_id: poId,
+              reference_number: detail.po_number,
+              notes: `Hapus barang "${line.nama_barang}" dari ${detail.po_number} — stok fisik dikembalikan`,
+              actor_id: actor.id,
+              actor_name: actor.name,
+            })
+          }
+          if (this.sb) {
+            await this.sb.from('stock_out').delete().eq('po_id', poId).eq('item_id', line.item_id)
+          }
+        }
+
+        if (this.sb) {
+          const { error: delLineErr } = await this.sb
+            .from('po_items')
+            .delete()
+            .eq('id', line.id)
+            .eq('po_id', poId)
+          if (delLineErr) {
+            throw new AppError(`Gagal menghapus barang "${line.nama_barang}" dari PO: ${delLineErr.message}`, 500)
+          }
+        }
+        delete nextItemMeta[line.id]
+      }
+    }
+
+    const deletedSet = new Set(deletedIds)
+
     if (this.sb) {
       await this.sb
         .from('purchase_orders')
@@ -1754,11 +1848,15 @@ export class JRCareService {
 
       if (Array.isArray(input.items) && input.items.length > 0) {
         for (const patch of input.items) {
+          if (deletedSet.has(patch.id)) continue
           const existing = detail.items.find((l) => l.id === patch.id)
           if (!existing) continue
-          const dispatched = toNum(meta?.item_meta[patch.id]?.dispatched_qty)
+          const dispatched = Math.max(dnShippedMap.get(patch.id) || 0, toNum(meta?.item_meta[patch.id]?.dispatched_qty))
           const nextQty = Math.floor(toNum(patch.qty))
           const nextPrice = Math.max(0, toNum(patch.unit_price))
+          if (nextQty < 1) {
+            throw new AppError(`Qty "${existing.nama_barang}" minimal 1.`, 400)
+          }
           if (nextQty < dispatched) {
             throw new AppError(
               `Qty "${existing.nama_barang}" tidak boleh lebih kecil dari jumlah yang sudah dikirim (${dispatched} ${existing.satuan}).`,
@@ -1785,6 +1883,7 @@ export class JRCareService {
     const nextMeta: POMetaEntry = {
       customer_id: nextCustomerId,
       patient_name: input.patient_name !== undefined ? input.patient_name.trim() : meta?.patient_name || '',
+      is_jr_care: input.is_jr_care !== undefined ? Boolean(input.is_jr_care) : Boolean(meta?.is_jr_care),
       delivery_date:
         input.delivery_date !== undefined ? (input.delivery_date || '').trim() || null : meta?.delivery_date || null,
       subtotal_amount: subtotalAmount,
@@ -1795,10 +1894,10 @@ export class JRCareService {
       stock_deducted: Boolean(meta?.stock_deducted),
       stock_deducted_at: meta?.stock_deducted_at || null,
       stock_deducted_by_name: meta?.stock_deducted_by_name || '',
-      item_meta: { ...(meta?.item_meta || {}) },
+      item_meta: nextItemMeta,
     }
     state.po_meta[poId] = nextMeta
-    await this.saveState(state, ['pos', 'items', 'dashboard'])
+    await this.saveState(state, ['pos', 'items', 'stock-out', 'dashboard'])
     await this.reallocateActivePOs(actor)
 
     await this.logActivity(
@@ -1807,10 +1906,116 @@ export class JRCareService {
       'Pesanan / PO',
       poId,
       detail.po_number,
-      `Memperbarui ${detail.po_number} (${nextCustomerName}, Total Rp${grandTotal.toLocaleString('id-ID')})`,
+      `Memperbarui ${detail.po_number} (${nextCustomerName}${deletedIds.length > 0 ? `, hapus ${deletedIds.length} barang` : ''}, Total Rp${grandTotal.toLocaleString('id-ID')})`,
     )
 
     return this.getEnrichedPODetail(poId)
+  }
+
+  async deleteJRCarePO(poId: string, actor: ActivityActor): Promise<void> {
+    const state = await this.loadState(true)
+    const detail = await this.baseStore.getPODetail(poId)
+    const meta = state.po_meta[poId]
+
+    const activeDNs = state.delivery_notes.filter((dn) => dn.po_id === poId && dn.status !== 'cancelled')
+    if (activeDNs.length > 0) {
+      const dnNos = activeDNs.map((d) => d.dn_number).join(', ')
+      throw new AppError(
+        `PO ${detail.po_number} masih memiliki Surat Jalan aktif (${dnNos}). Hapus atau batalkan Surat Jalan terkait terlebih dahulu.`,
+        409,
+      )
+    }
+
+    const activeInvoices = state.sales_invoices.filter((inv) => inv.po_id === poId && inv.status !== 'cancelled')
+    if (activeInvoices.length > 0) {
+      const invNos = activeInvoices.map((i) => i.invoice_number).join(', ')
+      throw new AppError(
+        `PO ${detail.po_number} masih memiliki Faktur Penjualan aktif (${invNos}). Hapus Faktur terkait terlebih dahulu.`,
+        409,
+      )
+    }
+
+    // Kembalikan stok fisik HANYA sebesar qty yang benar-benar pernah dipotong untuk PO ini
+    const stockOutPOIds = await this.getStockOutPOIdSet([poId])
+    const poHasStockOut = this.hasPOStockDeductionEvidence(poId, state, stockOutPOIds)
+    const restoreMap = new Map<string, number>()
+
+    if (this.sb) {
+      const { data: poStockOuts } = await this.sb
+        .from('stock_out')
+        .select('item_id, jumlah')
+        .eq('po_id', poId)
+      for (const row of poStockOuts || []) {
+        const qty = Math.max(0, toNum(row.jumlah))
+        if (row.item_id && qty > 0) {
+          restoreMap.set(String(row.item_id), (restoreMap.get(String(row.item_id)) || 0) + qty)
+        }
+      }
+    }
+
+    if (restoreMap.size === 0 && poHasStockOut) {
+      for (const line of detail.items) {
+        const deducted = meta
+          ? this.getEffectiveLineStockDeductedQty(line, meta, 0, true)
+          : line.qty
+        if (line.item_id && deducted > 0) {
+          restoreMap.set(line.item_id, (restoreMap.get(line.item_id) || 0) + deducted)
+        }
+      }
+    }
+
+    if (restoreMap.size > 0) {
+      const allItems = await this.listEnrichedItems(true)
+      const itemMap = new Map(allItems.map((it) => [it.id, it]))
+      for (const [itemId, restoreQty] of restoreMap.entries()) {
+        const item = itemMap.get(itemId)
+        if (!item || restoreQty <= 0) continue
+        const nextOnHand = item.stok + restoreQty
+        await this.adjustItemStockDirect(item.id, nextOnHand)
+        item.stok = nextOnHand
+        const resv = toNum(item.reserved_stock)
+        this.pushMovement(state, {
+          item_id: item.id,
+          kode_barang: item.kode,
+          code_jr_care: item.code_jr_care || '',
+          nama_barang: item.nama,
+          ukuran: item.ukuran,
+          movement_type: 'reversal',
+          qty_change: restoreQty,
+          reserved_change: 0,
+          on_hand_after: nextOnHand,
+          reserved_after: resv,
+          available_after: Math.max(0, nextOnHand - resv),
+          reference_type: 'po',
+          reference_id: poId,
+          reference_number: detail.po_number,
+          notes: `Hapus PO ${detail.po_number} (${detail.customer_name}) — stok fisik dikembalikan`,
+          actor_id: actor.id,
+          actor_name: actor.name,
+        })
+      }
+    }
+
+    if (this.sb) {
+      await this.sb.from('stock_out').delete().eq('po_id', poId)
+      const { error: delErr } = await this.sb.from('purchase_orders').delete().eq('id', poId)
+      if (delErr) throw new AppError(`Gagal menghapus PO ${detail.po_number}: ${delErr.message}`, 500)
+    } else {
+      await this.baseStore.deletePO(poId, actor)
+    }
+
+    delete state.po_meta[poId]
+    await this.saveState(state, ['pos', 'items', 'stock-out', 'delivery-notes', 'dashboard'])
+    await this.reallocateActivePOs(actor)
+
+    await this.logActivity(
+      actor,
+      'PO_DELETE',
+      'Pesanan / PO',
+      poId,
+      detail.po_number,
+      `Menghapus ${detail.po_number} (${detail.customer_name})${restoreMap.size > 0 ? ' dan mengembalikan stok fisik yang sudah dipotong' : ' serta melepas reservasi stok'}`,
+    )
   }
 
   async listEnrichedPOs(): Promise<PurchaseOrderSummary[]> {
@@ -1891,6 +2096,7 @@ export class JRCareService {
         ...po,
         customer_id: meta.customer_id,
         patient_name: meta.patient_name,
+        is_jr_care: Boolean(meta.is_jr_care),
         delivery_date: meta.delivery_date,
         subtotal_amount: subtotalAmount,
         pph_percent: meta.pph_percent,
@@ -1987,6 +2193,7 @@ export class JRCareService {
       ...detail,
       customer_id: meta?.customer_id ?? null,
       patient_name: meta?.patient_name || '',
+      is_jr_care: Boolean(meta?.is_jr_care),
       delivery_date: meta?.delivery_date || null,
       subtotal_amount: subtotalAmount,
       pph_percent: pphPercent,
@@ -2026,6 +2233,7 @@ export class JRCareService {
         customer_name: meta.customer_name || r.customer_name || null,
         code_jr_care: meta.code_jr_care || itemMeta?.code_jr_care || '',
         patient_name: meta.patient_name || null,
+        is_jr_care: Boolean(meta.is_jr_care),
         delivery_date: meta.delivery_date || null,
         transaction_type: meta.transaction_type,
         unit_price: meta.unit_price,
@@ -2046,6 +2254,7 @@ export class JRCareService {
       customer_id?: string | null
       customer_name?: string
       patient_name?: string
+      is_jr_care?: boolean
       delivery_date?: string | null
       catatan?: string
       stock_deducted?: boolean
@@ -2177,6 +2386,7 @@ export class JRCareService {
         customer_name: customerName,
         code_jr_care: pl.item.code_jr_care || '',
         patient_name: (input.patient_name || '').trim(),
+        is_jr_care: Boolean(input.is_jr_care),
         delivery_date: (input.delivery_date || '').trim() || null,
         transaction_type: txType,
         unit_price: pl.unit_price,
@@ -2352,6 +2562,7 @@ export class JRCareService {
       stock_out_batch_code?: string
       delivery_date: string
       ppn_percent?: number
+      is_jr_care?: boolean
       received_by?: string
       prepared_by?: string
       approved_by?: string
@@ -2389,6 +2600,7 @@ export class JRCareService {
     let customerName = ''
     let customerAddress = ''
     let patientName = ''
+    let isJrCare = false
     let isBillable = true
     let stockDeductedFlag = false
 
@@ -2434,6 +2646,7 @@ export class JRCareService {
       const cust = customerId ? state.customers.find((c) => c.id === customerId) : null
       customerAddress = po.delivery_address || cust?.address || ''
       patientName = poMeta.patient_name || ''
+      isJrCare = input.is_jr_care !== undefined ? Boolean(input.is_jr_care) : Boolean(poMeta.is_jr_care)
       isBillable = true
 
       const requestedByPoItem = new Map<string, number>()
@@ -2604,6 +2817,7 @@ export class JRCareService {
       const cust = customerId ? state.customers.find((c) => c.id === customerId) : null
       customerAddress = cust?.address || ''
       patientName = first.patient_name || ''
+      isJrCare = input.is_jr_care !== undefined ? Boolean(input.is_jr_care) : Boolean(first.is_jr_care)
       isBillable = (first.transaction_type || 'sale') === 'sale'
 
       for (const row of batchRows) {
@@ -2686,6 +2900,7 @@ export class JRCareService {
       customer_name: customerName,
       customer_address: customerAddress,
       patient_name: patientName,
+      is_jr_care: isJrCare,
       delivery_date: deliveryDate,
       subtotal,
       ppn_percent: ppnPercent,
@@ -2739,6 +2954,7 @@ export class JRCareService {
     id: string,
     input: {
       delivery_date?: string
+      is_jr_care?: boolean
       received_by?: string
       prepared_by?: string
       approved_by?: string
@@ -2768,6 +2984,7 @@ export class JRCareService {
     const updated: DeliveryNoteRecord = {
       ...dn,
       delivery_date: input.delivery_date ? input.delivery_date.trim() : dn.delivery_date,
+      is_jr_care: input.is_jr_care !== undefined ? Boolean(input.is_jr_care) : Boolean(dn.is_jr_care),
       received_by: input.received_by !== undefined ? input.received_by.trim() : dn.received_by,
       prepared_by: input.prepared_by !== undefined ? input.prepared_by.trim() : dn.prepared_by,
       approved_by: input.approved_by !== undefined ? input.approved_by.trim() : dn.approved_by,
@@ -2886,6 +3103,149 @@ export class JRCareService {
     return (await this.listDeliveryNotes()).find((x) => x.id === id) || updated
   }
 
+  async deleteDeliveryNote(id: string, actor: ActivityActor): Promise<void> {
+    const state = await this.loadState(true)
+    const idx = state.delivery_notes.findIndex((d) => d.id === id)
+    if (idx === -1) throw new AppError('Surat Jalan tidak ditemukan.', 404)
+    const dn = state.delivery_notes[idx]
+
+    const linkedInvoices = state.sales_invoices.filter((inv) => inv.delivery_note_id === id)
+    if (linkedInvoices.length > 0) {
+      const invNos = linkedInvoices.map((i) => i.invoice_number).join(', ')
+      throw new AppError(
+        `Surat Jalan ${dn.dn_number} masih memiliki Faktur Penjualan (${invNos}). Hapus Faktur Penjualan terkait terlebih dahulu.`,
+        409,
+      )
+    }
+
+    const activeReturns = state.goods_returns.filter((r) => r.delivery_note_id === id && r.status !== 'cancelled')
+    if (activeReturns.length > 0) {
+      throw new AppError(
+        `Surat Jalan ${dn.dn_number} masih memiliki Retur Barang aktif. Batalkan retur terkait terlebih dahulu.`,
+        409,
+      )
+    }
+
+    const dnDirectPaid = this.computeDNDirectPaidMap(state).get(id) || 0
+    if (dnDirectPaid > 0) {
+      throw new AppError(
+        `Surat Jalan ${dn.dn_number} sudah memiliki alokasi pembayaran pelanggan. Batalkan pembayaran terkait terlebih dahulu.`,
+        409,
+      )
+    }
+
+    const wasCancelled = dn.status === 'cancelled'
+    const deductedByItemId = new Map<string, number>()
+
+    if (!wasCancelled) {
+      const dnDeductMovements = state.stock_movements.filter(
+        (m) => m.reference_type === 'delivery_note' && m.reference_id === dn.id && m.movement_type === 'dn_dispatch',
+      )
+      for (const mv of dnDeductMovements) {
+        const qtyRestored = Math.abs(Math.min(0, toNum(mv.qty_change)))
+        if (qtyRestored > 0) {
+          deductedByItemId.set(mv.item_id, (deductedByItemId.get(mv.item_id) || 0) + qtyRestored)
+        }
+      }
+
+      if (deductedByItemId.size > 0) {
+        const allItems = await this.listEnrichedItems(true)
+        const itemMap = new Map(allItems.map((it) => [it.id, it]))
+        for (const [itemId, restoreQty] of deductedByItemId.entries()) {
+          const item = itemMap.get(itemId)
+          if (!item || restoreQty <= 0) continue
+          const nextOnHand = item.stok + restoreQty
+          await this.adjustItemStockDirect(item.id, nextOnHand)
+          item.stok = nextOnHand
+          const resv = toNum(item.reserved_stock)
+          this.pushMovement(state, {
+            item_id: item.id,
+            kode_barang: item.kode,
+            code_jr_care: item.code_jr_care || '',
+            nama_barang: item.nama,
+            ukuran: item.ukuran,
+            movement_type: 'reversal',
+            qty_change: restoreQty,
+            reserved_change: 0,
+            on_hand_after: nextOnHand,
+            reserved_after: resv,
+            available_after: Math.max(0, nextOnHand - resv),
+            reference_type: 'delivery_note',
+            reference_id: dn.id,
+            reference_number: dn.dn_number,
+            notes: `Hapus Surat Jalan ${dn.dn_number} — stok fisik dikembalikan`,
+            actor_id: actor.id,
+            actor_name: actor.name,
+          })
+        }
+      }
+    }
+
+    state.delivery_notes.splice(idx, 1)
+
+    if (dn.source_type === 'po' && dn.po_id) {
+      if (this.sb && !wasCancelled && deductedByItemId.size > 0) {
+        await this.sb.from('stock_out').delete().eq('batch_code', dn.dn_number).eq('po_id', dn.po_id)
+      }
+      const poMeta = state.po_meta[dn.po_id]
+      if (poMeta) {
+        const poDetail = await this.baseStore.getPODetail(dn.po_id).catch(() => null)
+        const nextDnShippedMap = this.computeShippedQtyByPOItem(state, dn.po_id)
+        for (const dnLine of dn.items) {
+          if (!dnLine.po_item_id) continue
+          const lm = poMeta.item_meta[dnLine.po_item_id]
+          if (!lm) continue
+          lm.dispatched_qty = nextDnShippedMap.get(dnLine.po_item_id) || 0
+          if (!wasCancelled && deductedByItemId.size > 0 && dnLine.item_id && deductedByItemId.has(dnLine.item_id)) {
+            const prevDed = lm.stock_deducted_qty !== undefined ? toNum(lm.stock_deducted_qty) : dnLine.qty
+            lm.stock_deducted_qty = Math.max(0, prevDed - dnLine.qty)
+          }
+        }
+        if (poDetail) {
+          const stockOutPOIds = await this.getStockOutPOIdSet([dn.po_id])
+          const poHasStockOut = this.hasPOStockDeductionEvidence(dn.po_id, state, stockOutPOIds)
+          if (!wasCancelled && deductedByItemId.size > 0) {
+            poMeta.stock_deducted = false
+          }
+          const calc = this.computePOOperationalStatus(poDetail.items, poMeta, nextDnShippedMap, poHasStockOut)
+          poMeta.po_status = calc.poStatus
+          poMeta.stock_deducted = calc.effectiveStockDeducted
+        }
+      }
+    } else if (dn.source_type === 'stock_out') {
+      for (const dnLine of dn.items) {
+        if (dnLine.stock_out_id && state.stock_out_meta[dnLine.stock_out_id]) {
+          state.stock_out_meta[dnLine.stock_out_id].delivery_note_id = null
+          if (!wasCancelled && deductedByItemId.size > 0) {
+            state.stock_out_meta[dnLine.stock_out_id].stock_deducted = false
+            state.stock_out_meta[dnLine.stock_out_id].stock_deducted_at = null
+          }
+        }
+      }
+    }
+
+    await this.saveState(state, [
+      'delivery-notes',
+      'pos',
+      'items',
+      'stock-out',
+      'sales-invoices',
+      'customer-payments',
+      'dashboard',
+    ])
+    await this.tryMirrorNativeTable('delivery_notes', 'delete', {}, 'id', id)
+    await this.reallocateActivePOs(actor)
+
+    await this.logActivity(
+      actor,
+      'DN_DELETE',
+      'Delivery Note',
+      id,
+      dn.dn_number,
+      `Menghapus Surat Jalan ${dn.dn_number} (${dn.customer_name})${deductedByItemId.size > 0 ? ' dan mengembalikan stok fisik' : ''}`,
+    )
+  }
+
   private computeSalesInvoicesPaidMap(state: V4StateBlob): Map<string, number> {
     const map = new Map<string, number>()
     for (const pay of state.customer_payments) {
@@ -2935,6 +3295,7 @@ export class JRCareService {
       invoice_date?: string
       ppn_percent?: number
       pph_percent?: number
+      is_jr_care?: boolean
       notes?: string
       items?: Array<{ delivery_note_item_id: string; qty: number }>
     },
@@ -3025,6 +3386,7 @@ export class JRCareService {
       customer_name: dn.customer_name,
       customer_address: dn.customer_address,
       patient_name: dn.patient_name,
+      is_jr_care: input.is_jr_care !== undefined ? Boolean(input.is_jr_care) : Boolean(dn.is_jr_care),
       invoice_date: (input.invoice_date || '').trim() || new Date().toISOString().slice(0, 10),
       subtotal,
       ppn_percent: ppnPercent,
@@ -3093,6 +3455,34 @@ export class JRCareService {
       `Membatalkan Faktur Penjualan ${inv.invoice_number}`,
     )
     return state.sales_invoices[idx]
+  }
+
+  async deleteSalesInvoice(id: string, actor: ActivityActor): Promise<void> {
+    const state = await this.loadState(true)
+    const idx = state.sales_invoices.findIndex((x) => x.id === id)
+    if (idx === -1) throw new AppError('Faktur Penjualan tidak ditemukan.', 404)
+    const inv = state.sales_invoices[idx]
+
+    const paidMap = this.computeSalesInvoicesPaidMap(state)
+    if ((paidMap.get(id) || 0) > 0) {
+      throw new AppError(
+        `Faktur ${inv.invoice_number} sudah memiliki alokasi pembayaran aktif. Batalkan pembayaran terkait terlebih dahulu.`,
+        409,
+      )
+    }
+
+    state.sales_invoices.splice(idx, 1)
+    await this.saveState(state, ['sales-invoices', 'delivery-notes', 'customer-payments', 'pos', 'dashboard'])
+    await this.tryMirrorNativeTable('sales_invoices', 'delete', {}, 'id', id)
+
+    await this.logActivity(
+      actor,
+      'INVOICE_DELETE',
+      'Faktur Penjualan',
+      id,
+      inv.invoice_number,
+      `Menghapus Faktur Penjualan ${inv.invoice_number} (${inv.customer_name})`,
+    )
   }
 
   private buildCustomerLedgers(state: V4StateBlob): CustomerLedgerSummary[] {
@@ -3717,6 +4107,7 @@ export class JRCareService {
       customer_address: dn.customer_address || cust?.address || '',
       customer_phone: cust?.phone || '',
       patient_name: dn.patient_name || '',
+      is_jr_care: Boolean(dn.is_jr_care),
       return_date: returnDate,
       terms,
       notes: (input.notes || '').trim(),

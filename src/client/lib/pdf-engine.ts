@@ -1893,6 +1893,7 @@ async function renderOfficialSalesDocumentPdf(params: {
   customerName: string
   customerAddress: string
   patientName: string
+  showJrCare?: boolean
   items: Array<{
     kode_barang: string
     code_jr_care: string
@@ -1995,9 +1996,8 @@ async function renderOfficialSalesDocumentPdf(params: {
   }
 
   const legalLines: string[] = []
-  if (s?.company_siup) legalLines.push(`SIUP. No. ${s.company_siup}`)
   if (s?.company_npwp) legalLines.push(`NPWP. No. ${s.company_npwp}`)
-  if (s?.company_ipak) legalLines.push(`IPAK. No. ${s.company_ipak}`)
+  if (s?.company_ipak) legalLines.push(`IDAK. No. ${s.company_ipak}`)
 
   doc.setFont('helvetica', 'normal')
   doc.setFontSize(8.5)
@@ -2059,12 +2059,25 @@ async function renderOfficialSalesDocumentPdf(params: {
   doc.setLineWidth(0.25)
   doc.line(leftX, titleY + 3.2, rightEdge, titleY + 3.2)
 
+  const showJrCare = Boolean(params.showJrCare)
+  const labelColSpan = showJrCare ? 6 : 5
+
   const tableRows: Array<Array<string | Record<string, unknown>>> = params.items.map((it, idx) => {
     const namaFull = it.ukuran ? `${it.nama_barang} (${it.ukuran})` : it.nama_barang
+    if (showJrCare) {
+      return [
+        String(idx + 1),
+        it.kode_barang || '-',
+        it.code_jr_care || '-',
+        namaFull,
+        `${it.qty} ${it.satuan}`,
+        `${formatRupiah(it.unit_price)}/${it.satuan}`,
+        formatRupiah(it.subtotal),
+      ]
+    }
     return [
       String(idx + 1),
       it.kode_barang || '-',
-      it.code_jr_care || '-',
       namaFull,
       `${it.qty} ${it.satuan}`,
       `${formatRupiah(it.unit_price)}/${it.satuan}`,
@@ -2075,7 +2088,7 @@ async function renderOfficialSalesDocumentPdf(params: {
   tableRows.push([
     {
       content: p.subtotal,
-      colSpan: 6,
+      colSpan: labelColSpan,
       styles: { halign: 'right', fontStyle: 'bold', fillColor: WHITE, textColor: BLACK },
     },
     {
@@ -2087,7 +2100,7 @@ async function renderOfficialSalesDocumentPdf(params: {
   tableRows.push([
     {
       content: `PPN ${params.ppnPercent}%`,
-      colSpan: 6,
+      colSpan: labelColSpan,
       styles: { halign: 'right', fontStyle: 'bold', fillColor: WHITE, textColor: BLACK },
     },
     {
@@ -2100,7 +2113,7 @@ async function renderOfficialSalesDocumentPdf(params: {
     tableRows.push([
       {
         content: `PPh ${params.pphPercent}%`,
-        colSpan: 6,
+        colSpan: labelColSpan,
         styles: { halign: 'right', fontStyle: 'bold', fillColor: WHITE, textColor: BLACK },
       },
       {
@@ -2113,7 +2126,7 @@ async function renderOfficialSalesDocumentPdf(params: {
   tableRows.push([
     {
       content: p.grandTotal,
-      colSpan: 6,
+      colSpan: labelColSpan,
       styles: {
         halign: 'right',
         fontStyle: 'bold',
@@ -2134,9 +2147,32 @@ async function renderOfficialSalesDocumentPdf(params: {
     },
   ])
 
+  const tableHead = showJrCare
+    ? [[p.colNo, p.colCode, p.colJrCare, p.colName, p.colQty, p.colPrice, p.colTotal]]
+    : [[p.colNo, p.colCode, p.colName, p.colQty, p.colPrice, p.colTotal]]
+
+  const tableColumnStyles: UserOptions['columnStyles'] = showJrCare
+    ? {
+        0: { cellWidth: 10, halign: 'center' },
+        1: { cellWidth: 24, halign: 'center' },
+        2: { cellWidth: 26, halign: 'center' },
+        3: { cellWidth: 52, halign: 'left' },
+        4: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+        5: { cellWidth: 26, halign: 'right' },
+        6: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
+      }
+    : {
+        0: { cellWidth: 10, halign: 'center' },
+        1: { cellWidth: 24, halign: 'center' },
+        2: { cellWidth: 78, halign: 'left' },
+        3: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+        4: { cellWidth: 26, halign: 'right' },
+        5: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
+      }
+
   safeAutoTable(doc, {
     startY: titleY + 6.5,
-    head: [[p.colNo, p.colCode, p.colJrCare, p.colName, p.colQty, p.colPrice, p.colTotal]],
+    head: tableHead,
     body: tableRows,
     theme: 'grid',
     alternateRowStyles: {
@@ -2163,15 +2199,7 @@ async function renderOfficialSalesDocumentPdf(params: {
       lineColor: BLACK,
       lineWidth: 0.28,
     },
-    columnStyles: {
-      0: { cellWidth: 10, halign: 'center' },
-      1: { cellWidth: 24, halign: 'center' },
-      2: { cellWidth: 26, halign: 'center' },
-      3: { cellWidth: 52, halign: 'left' },
-      4: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
-      5: { cellWidth: 26, halign: 'right' },
-      6: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
-    },
+    columnStyles: tableColumnStyles,
   })
 
   let y = (doc.lastAutoTable?.finalY ?? titleY + 60) + 8
@@ -2414,7 +2442,7 @@ export async function downloadGoodsReturnPdf(
     body: ret.items.map((it) => [
       ret.invoice_number || ret.dn_number || '-',
       ret.patient_name || '-',
-      `${it.nama_barang}${it.ukuran ? ` (${it.ukuran})` : ''}${it.code_jr_care ? ` [JR: ${it.code_jr_care}]` : ''}`,
+      `${it.nama_barang}${it.ukuran ? ` (${it.ukuran})` : ''}${ret.is_jr_care && it.code_jr_care ? ` [JR: ${it.code_jr_care}]` : ''}`,
       `${it.qty} ${it.satuan}`,
       it.reason || '-',
     ]),
@@ -2616,7 +2644,7 @@ export function downloadGoodsReturnReportPdf(
         formatDateID(r.return_date),
         r.invoice_number || r.dn_number,
         `${r.customer_name}${r.patient_name ? `\nPasien: ${r.patient_name}` : ''}`,
-        `${it.nama_barang}${it.ukuran ? ` (${it.ukuran})` : ''}${it.code_jr_care ? ` [${it.code_jr_care}]` : ''}`,
+        `${it.nama_barang}${it.ukuran ? ` (${it.ukuran})` : ''}${r.is_jr_care && it.code_jr_care ? ` [${it.code_jr_care}]` : ''}`,
         `+${it.qty} ${it.satuan}`,
         it.reason || '-',
         r.status === 'cancelled' ? 'Batal' : 'Masuk Stok',
@@ -2664,6 +2692,7 @@ export async function downloadDeliveryNotePdf(
     customerName: dn.customer_name,
     customerAddress: dn.customer_address,
     patientName: dn.patient_name,
+    showJrCare: Boolean(dn.is_jr_care),
     items: dn.items,
     subtotal: dn.subtotal,
     ppnPercent: dn.ppn_percent,
@@ -2694,6 +2723,7 @@ export async function downloadSalesInvoicePdf(
     customerName: inv.customer_name,
     customerAddress: inv.customer_address,
     patientName: inv.patient_name,
+    showJrCare: Boolean(inv.is_jr_care),
     items: inv.items,
     subtotal: inv.subtotal,
     ppnPercent: inv.ppn_percent,

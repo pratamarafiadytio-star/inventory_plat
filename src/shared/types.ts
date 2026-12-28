@@ -227,6 +227,7 @@ export interface StockOutRecord {
   customer_id?: string | null
   customer_name?: string | null
   patient_name?: string | null
+  is_jr_care?: boolean
   delivery_date?: string | null
   unit_price?: number
   subtotal?: number
@@ -320,6 +321,7 @@ export interface PurchaseOrderSummary {
   customer_id?: string | null
   customer_name: string
   patient_name?: string
+  is_jr_care?: boolean
   order_date: string
   delivery_date?: string | null
   notes: string
@@ -390,6 +392,7 @@ export interface DeliveryNoteRecord {
   customer_name: string
   customer_address: string
   patient_name: string
+  is_jr_care?: boolean
   delivery_date: string
   subtotal: number
   ppn_percent: number
@@ -439,6 +442,7 @@ export interface SalesInvoiceRecord {
   customer_name: string
   customer_address: string
   patient_name: string
+  is_jr_care?: boolean
   invoice_date: string
   subtotal: number
   ppn_percent: number
@@ -547,6 +551,7 @@ export interface GoodsReturnRecord {
   customer_address: string
   customer_phone: string
   patient_name: string
+  is_jr_care?: boolean
   return_date: string
   terms: string
   notes: string

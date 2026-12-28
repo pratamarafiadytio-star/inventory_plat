@@ -65,6 +65,7 @@ const highlightedLineIdx = ref<number | null>(null)
 const createForm = reactive({
   customer_id: '',
   patient_name: '',
+  is_jr_care: false,
   order_date: todayISO(),
   delivery_date: todayISO(),
   delivery_address: '',
@@ -85,10 +86,12 @@ const editTargetPo = ref<PurchaseOrderDetail | null>(null)
 const editForm = reactive({
   customer_id: '',
   patient_name: '',
+  is_jr_care: false,
   order_date: todayISO(),
   delivery_date: '',
   pph_percent: 2,
   notes: '',
+  deleted_item_ids: [] as string[],
   items: [] as Array<{
     id: string
     item_id: string
@@ -103,8 +106,18 @@ const editForm = reactive({
   }>,
 })
 
+const editSubtotal = computed(() =>
+  editForm.items.reduce((s, l) => s + Math.max(0, Number(l.qty) || 0) * Math.max(0, Number(l.unit_price) || 0), 0),
+)
+const editPphAmount = computed(() =>
+  Math.round((editSubtotal.value * Math.max(0, Number(editForm.pph_percent) || 0)) / 100),
+)
+const editGrandTotal = computed(() => editSubtotal.value + editPphAmount.value)
+
 const cancelTargetPo = ref<PurchaseOrderSummary | PurchaseOrderDetail | null>(null)
 const cancellingPo = ref(false)
+const deleteTargetPo = ref<PurchaseOrderSummary | PurchaseOrderDetail | null>(null)
+const deletingPo = ref(false)
 const confirmDispatchPo = ref<PurchaseOrderDetail | null>(null)
 const dispatchingPo = ref(false)
 
@@ -290,6 +303,7 @@ function openCreateModal() {
   createForm.customer_id = firstCust?.id || ''
   createForm.delivery_address = firstCust?.address || ''
   createForm.patient_name = ''
+  createForm.is_jr_care = false
   createForm.order_date = todayISO()
   createForm.delivery_date = todayISO()
   createForm.pph_percent = settings.value?.default_pph_percent ?? 2
@@ -338,6 +352,7 @@ async function submitCreatePO() {
       customer_id: createForm.customer_id,
       customer_name: cust?.name || '',
       patient_name: createForm.patient_name,
+      is_jr_care: createForm.is_jr_care,
       order_date: createForm.order_date,
       delivery_date: createForm.delivery_date || null,
       delivery_address: createForm.delivery_address,
@@ -393,10 +408,12 @@ async function openEditModal(poId: string) {
     editTargetPo.value = po
     editForm.customer_id = po.customer_id || ''
     editForm.patient_name = po.patient_name || ''
+    editForm.is_jr_care = Boolean(po.is_jr_care)
     editForm.order_date = po.order_date
     editForm.delivery_date = po.delivery_date || ''
     editForm.pph_percent = po.pph_percent ?? 0
     editForm.notes = po.notes || ''
+    editForm.deleted_item_ids = []
     editForm.items = po.items.map((l) => ({
       id: l.id,
       item_id: l.item_id,
@@ -416,13 +433,33 @@ async function openEditModal(poId: string) {
   }
 }
 
+function removeEditItem(idx: number) {
+  const line = editForm.items[idx]
+  if (!line) return
+  if (editForm.items.length <= 1) {
+    toast.error('Minimal harus tersisa 1 barang dalam PO. Gunakan tombol Hapus PO jika ingin menghapus seluruh pesanan.')
+    return
+  }
+  if ((line.dispatched_qty || 0) > 0) {
+    toast.error(`Barang "${line.nama_barang}" sudah dikirim melalui Surat Jalan sehingga tidak dapat dihapus.`)
+    return
+  }
+  editForm.deleted_item_ids.push(line.id)
+  editForm.items.splice(idx, 1)
+}
+
 async function submitEditPO() {
   if (!editTargetPo.value) return
+  if (editForm.items.length === 0) {
+    toast.error('Minimal harus tersisa 1 barang dalam PO.')
+    return
+  }
   editSaving.value = true
   try {
     const res = await api.pos.update(editTargetPo.value.id, {
       customer_id: editForm.customer_id || null,
       patient_name: editForm.patient_name,
+      is_jr_care: editForm.is_jr_care,
       order_date: editForm.order_date,
       delivery_date: editForm.delivery_date || null,
       pph_percent: Number(editForm.pph_percent) || 0,
@@ -432,6 +469,7 @@ async function submitEditPO() {
         qty: Math.max(1, Math.floor(Number(l.qty) || 1)),
         unit_price: Math.max(0, Number(l.unit_price) || 0),
       })),
+      deleted_item_ids: editForm.deleted_item_ids,
     })
     editModalOpen.value = false
     activePo.value = res.po
@@ -477,6 +515,27 @@ async function runCancelPO() {
     toast.error(err instanceof Error ? err.message : 'Gagal membatalkan PO.')
   } finally {
     cancellingPo.value = false
+  }
+}
+
+async function runDeletePO() {
+  if (!deleteTargetPo.value) return
+  deletingPo.value = true
+  const target = deleteTargetPo.value
+  try {
+    await api.pos.delete(target.id)
+    if (activePo.value?.id === target.id) {
+      activePo.value = null
+      detailModalOpen.value = false
+    }
+    deleteTargetPo.value = null
+    toast.success(`PO ${target.po_number} berhasil dihapus.`)
+    await loadAll(true)
+    markSynced()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Gagal menghapus PO.')
+  } finally {
+    deletingPo.value = false
   }
 }
 
@@ -577,6 +636,13 @@ onMounted(() => loadAll(false))
                 <div class="text-xs text-muted">
                   <span v-if="po.patient_name">Pasien: <strong>{{ po.patient_name }}</strong></span>
                   <span v-else>{{ po.delivery_address || '-' }}</span>
+                  <span
+                    v-if="po.is_jr_care"
+                    class="badge badge-info"
+                    style="margin-left: 6px; padding: 1px 6px; font-size: 10px"
+                  >
+                    JR Care
+                  </span>
                 </div>
               </td>
               <td class="text-xs num">
@@ -651,6 +717,14 @@ onMounted(() => loadAll(false))
                   >
                     <Ban :size="14" />
                   </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger-outline btn-sm btn-icon"
+                    title="Hapus PO"
+                    @click="deleteTargetPo = po"
+                  >
+                    <Trash2 :size="14" />
+                  </button>
                 </div>
               </td>
             </tr>
@@ -698,6 +772,12 @@ onMounted(() => loadAll(false))
           <div class="form-group">
             <label class="form-label">{{ dict.common.patientName }}</label>
             <input v-model="createForm.patient_name" type="text" class="input" :placeholder="isEn ? 'e.g. Mr. Parjito' : 'Mis. Tn. Parjito'" />
+            <label
+              style="display: inline-flex; align-items: center; gap: 7px; margin-top: 7px; font-size: 12.5px; font-weight: 600; color: var(--text-primary); cursor: pointer"
+            >
+              <input v-model="createForm.is_jr_care" type="checkbox" style="width: 15px; height: 15px" />
+              <span>{{ isEn ? 'JR Care Patient (show JR Care code)' : 'JR Care (tampilkan Kode JR Care)' }}</span>
+            </label>
           </div>
           <div class="form-group">
             <label class="form-label">{{ dict.po.poDate }} <span class="req">*</span></label>
@@ -924,7 +1004,16 @@ onMounted(() => loadAll(false))
           <div class="form-grid" style="gap: 8px">
             <div class="text-sm"><strong>Tanggal PO:</strong> {{ formatDateID(activePo.order_date) }}</div>
             <div class="text-sm"><strong>Jadwal Kirim:</strong> {{ activePo.delivery_date ? formatDateID(activePo.delivery_date) : '-' }}</div>
-            <div class="text-sm"><strong>Pasien:</strong> {{ activePo.patient_name || '-' }}</div>
+            <div class="text-sm">
+              <strong>Pasien:</strong> {{ activePo.patient_name || '-' }}
+              <span
+                v-if="activePo.is_jr_care"
+                class="badge badge-info"
+                style="margin-left: 6px; padding: 1px 6px; font-size: 10.5px"
+              >
+                JR Care
+              </span>
+            </div>
             <div class="text-sm">
               <strong>Pemotongan Stok:</strong>
               <span class="badge" :class="activePo.stock_deducted ? 'badge-success' : 'badge-warning'" style="margin-left: 5px">
@@ -939,7 +1028,7 @@ onMounted(() => loadAll(false))
             <thead>
               <tr>
                 <th class="col-entity">{{ dict.common.itemName }}</th>
-                <th>{{ dict.common.jrCareCode }}</th>
+                <th v-if="activePo.is_jr_care">{{ dict.common.jrCareCode }}</th>
                 <th>{{ dict.common.itemCode }}</th>
                 <th>{{ isEn ? 'Ordered' : 'Pesan' }}</th>
                 <th>{{ dict.common.reserved }}</th>
@@ -955,7 +1044,7 @@ onMounted(() => loadAll(false))
                   <div class="font-bold">{{ l.nama_barang }}</div>
                   <div class="text-xs text-muted">{{ l.ukuran }} &bull; {{ l.satuan }}</div>
                 </td>
-                <td>
+                <td v-if="activePo.is_jr_care">
                   <code v-if="l.code_jr_care" style="background: #eef6ff; color: #1d4ed8">{{ l.code_jr_care }}</code>
                   <span v-else class="text-xs text-muted">-</span>
                 </td>
@@ -993,6 +1082,15 @@ onMounted(() => loadAll(false))
 
       <template #footer>
         <button type="button" class="btn btn-secondary" @click="detailModalOpen = false">Tutup</button>
+        <button
+          v-if="activePo"
+          type="button"
+          class="btn btn-danger-outline"
+          @click="deleteTargetPo = activePo"
+        >
+          <Trash2 :size="14" />
+          Hapus PO
+        </button>
         <button
           v-if="activePo && !activePo.stock_deducted && activePo.po_status !== 'cancelled'"
           type="button"
@@ -1033,6 +1131,12 @@ onMounted(() => loadAll(false))
           <div class="form-group">
             <label class="form-label">Nama Pasien</label>
             <input v-model="editForm.patient_name" type="text" class="input" />
+            <label
+              style="display: inline-flex; align-items: center; gap: 7px; margin-top: 7px; font-size: 12.5px; font-weight: 600; color: var(--text-primary); cursor: pointer"
+            >
+              <input v-model="editForm.is_jr_care" type="checkbox" style="width: 15px; height: 15px" />
+              <span>{{ isEn ? 'JR Care Patient (show JR Care code)' : 'JR Care (tampilkan Kode JR Care)' }}</span>
+            </label>
           </div>
           <div class="form-group">
             <label class="form-label">Tanggal PO</label>
@@ -1052,18 +1156,19 @@ onMounted(() => loadAll(false))
           </div>
         </div>
 
-        <div class="table-wrap" style="border: 1px solid var(--border); border-radius: 11px">
+        <div class="table-wrap" style="border: 1px solid var(--border); border-radius: 11px; margin-bottom: 14px">
           <table class="table">
             <thead>
               <tr>
                 <th class="col-entity">Barang</th>
-                <th style="width: 120px">Qty</th>
-                <th style="width: 170px">Harga Satuan</th>
+                <th style="width: 115px">Qty</th>
+                <th style="width: 165px">Harga Satuan</th>
                 <th>Subtotal</th>
+                <th style="width: 64px">Hapus</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="l in editForm.items" :key="l.id">
+              <tr v-for="(l, idx) in editForm.items" :key="l.id">
                 <td class="col-entity">
                   <div class="font-bold">{{ l.nama_barang }} ({{ l.ukuran }})</div>
                   <div class="text-xs text-muted">
@@ -1077,9 +1182,41 @@ onMounted(() => loadAll(false))
                   <FormattedNumberInput v-model="l.unit_price" :min="0" class="input input-sm num" />
                 </td>
                 <td class="num font-bold">{{ formatRupiah((Number(l.qty) || 0) * (Number(l.unit_price) || 0)) }}</td>
+                <td style="text-align: center">
+                  <button
+                    type="button"
+                    class="btn btn-danger-outline btn-sm btn-icon"
+                    :disabled="editForm.items.length <= 1 || l.dispatched_qty > 0"
+                    :title="
+                      l.dispatched_qty > 0
+                        ? 'Tidak dapat dihapus karena sudah dikirim via Surat Jalan'
+                        : editForm.items.length <= 1
+                          ? 'Minimal harus tersisa 1 barang dalam PO'
+                          : 'Hapus barang dari PO'
+                    "
+                    @click="removeEditItem(idx)"
+                  >
+                    <Trash2 :size="14" />
+                  </button>
+                </td>
               </tr>
             </tbody>
           </table>
+        </div>
+
+        <div class="summary-strip" style="grid-template-columns: repeat(3, minmax(0, 1fr))">
+          <div>
+            <div class="summary-cell-label">{{ dict.common.subtotal }}</div>
+            <div class="summary-cell-val num" style="font-size: 14px">{{ formatRupiah(editSubtotal) }}</div>
+          </div>
+          <div>
+            <div class="summary-cell-label">{{ dict.po.pphValue }} ({{ editForm.pph_percent }}%)</div>
+            <div class="summary-cell-val num" style="font-size: 14px">{{ formatRupiah(editPphAmount) }}</div>
+          </div>
+          <div>
+            <div class="summary-cell-label">{{ dict.po.totalPay }}</div>
+            <div class="summary-cell-val num" style="color: var(--brand)">{{ formatRupiah(editGrandTotal) }}</div>
+          </div>
         </div>
       </form>
       <template #footer>
@@ -1118,6 +1255,21 @@ onMounted(() => loadAll(false))
       :loading="cancellingPo"
       @confirm="runCancelPO"
       @close="cancelTargetPo = null"
+    />
+
+    <ConfirmModal
+      :open="Boolean(deleteTargetPo)"
+      title="Hapus Data PO"
+      :message="
+        deleteTargetPo
+          ? `Anda yakin ingin menghapus permanen ${deleteTargetPo.po_number} (${deleteTargetPo.customer_name})? Reservasi stok akan dilepas dan stok fisik yang sudah terpotong (jika ada) akan dikembalikan.`
+          : ''
+      "
+      confirm-text="Ya, Hapus PO"
+      variant="danger"
+      :loading="deletingPo"
+      @confirm="runDeletePO"
+      @close="deleteTargetPo = null"
     />
   </div>
 </template>
