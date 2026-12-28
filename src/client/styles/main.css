@@ -6529,3 +6529,55 @@ code,
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
 }
+
+.date-input-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.date-input-field {
+  width: 100%;
+  padding-right: 34px !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.date-input-trigger {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.date-input-trigger:hover:not(:disabled) {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.date-input-trigger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.date-input-native {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  width: 1px;
+  height: 1px;
+}

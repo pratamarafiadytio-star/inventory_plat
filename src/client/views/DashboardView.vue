@@ -20,6 +20,7 @@ import { useSyncOnActivate } from '@/composables/useSyncOnActivate'
 import { useToast } from '@/composables/useToast'
 import StockFlowChart from '@/components/StockFlowChart.vue'
 import SearchableSelect from '@/components/SearchableSelect.vue'
+import DateInput from '@/components/DateInput.vue'
 import { useI18n } from '@/composables/useI18n'
 
 const router = useRouter()
@@ -125,11 +126,11 @@ onMounted(() => loadDashboard(false))
       <div style="display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap">
         <div class="form-group" style="margin: 0; min-width: 155px">
           <label class="form-label text-xs">{{ dict.common.fromDate }}</label>
-          <input v-model="filters.date_from" type="date" class="input input-sm" />
+          <DateInput v-model="filters.date_from" input-class="input input-sm" />
         </div>
         <div class="form-group" style="margin: 0; min-width: 155px">
           <label class="form-label text-xs">{{ dict.common.toDate }}</label>
-          <input v-model="filters.date_to" type="date" class="input input-sm" />
+          <DateInput v-model="filters.date_to" input-class="input input-sm" />
         </div>
         <div class="form-group" style="margin: 0; min-width: 240px; flex: 1; max-width: 340px">
           <label class="form-label text-xs">{{ dict.common.customer }}</label>

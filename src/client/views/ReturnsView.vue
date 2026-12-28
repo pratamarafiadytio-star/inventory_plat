@@ -30,6 +30,7 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import SearchableSelect from '@/components/SearchableSelect.vue'
 import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
+import DateInput from '@/components/DateInput.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -576,7 +577,7 @@ onMounted(() => loadAll(false))
           </div>
           <div class="form-group">
             <label class="form-label">{{ isEn ? 'Return Date' : 'Tanggal Retur' }} <span class="req">*</span></label>
-            <input v-model="createForm.return_date" type="date" class="input" required />
+            <DateInput v-model="createForm.return_date" required />
           </div>
           <div class="form-group full">
             <label class="form-label">{{ isEn ? 'Return Terms' : 'Ketentuan Retur (Tampil di PDF Nota Retur)' }}</label>
@@ -617,7 +618,7 @@ onMounted(() => loadAll(false))
                     :min="0"
                     allow-empty
                     plain
-                    placeholder="0"
+                    :placeholder="isEn ? 'Enter qty' : 'Isi qty'"
                     class="input input-sm num"
                     :style="Math.floor(Number(l.qty) || 0) > l.max_return_qty ? 'border-color: #dc2626; background: #fef2f2; color: #b91c1c' : ''"
                   />

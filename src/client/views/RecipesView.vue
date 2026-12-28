@@ -32,6 +32,7 @@ import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import SearchableSelect from '@/components/SearchableSelect.vue'
 import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
+import DateInput from '@/components/DateInput.vue'
 
 interface RecipeLineDraft {
   item_id: string
@@ -722,7 +723,7 @@ onMounted(loadAll)
           </div>
           <div class="form-group">
             <label class="form-label">Tanggal Pesan / Instruksi <span class="req">*</span></label>
-            <input v-model="createForm.order_date" type="date" class="input" required />
+            <DateInput v-model="createForm.order_date" required />
           </div>
           <div class="form-group">
             <label class="form-label">
@@ -848,7 +849,7 @@ onMounted(loadAll)
                   :min="1"
                   allow-empty
                   plain
-                  placeholder="0"
+                  placeholder="Isi jumlah"
                   class="input input-sm num"
                   required
                 />
@@ -956,7 +957,7 @@ onMounted(loadAll)
           </div>
           <div class="form-group">
             <label class="form-label">Tanggal Pesan / Instruksi <span class="req">*</span></label>
-            <input v-model="editForm.order_date" type="date" class="input" required />
+            <DateInput v-model="editForm.order_date" required />
           </div>
           <div class="form-group">
             <label class="form-label">Catatan Resep</label>
@@ -1009,7 +1010,7 @@ onMounted(loadAll)
                   :min="1"
                   allow-empty
                   plain
-                  placeholder="0"
+                  placeholder="Isi jumlah"
                   class="input input-sm num"
                   required
                 />

@@ -187,16 +187,7 @@ const currentRoleLabel = computed(() =>
   isMaster.value ? dict.value.nav.roleMaster : dict.value.nav.roleAdmin,
 )
 
-const todayFormatted = computed(() => {
-  if (isEn.value) {
-    return new Date().toLocaleDateString('en-US', {
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric',
-    })
-  }
-  return formatDateID(todayISO())
-})
+const todayFormatted = computed(() => formatDateID(todayISO()))
 
 const userInitials = computed(() => {
   const n = (authState.user?.name || 'SR').trim()

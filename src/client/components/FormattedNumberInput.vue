@@ -11,13 +11,15 @@ const props = withDefaults(
     disabled?: boolean
     allowEmpty?: boolean
     plain?: boolean
+    showZero?: boolean
   }>(),
   {
-    placeholder: '',
+    placeholder: '0',
     required: false,
     disabled: false,
     allowEmpty: false,
     plain: false,
+    showZero: false,
   },
 )
 
@@ -29,25 +31,27 @@ const inputRef = ref<HTMLInputElement | null>(null)
 const displayValue = ref('')
 const isFocused = ref(false)
 const userCleared = ref(false)
+const explicitZero = ref(false)
 
 function formatNumberDots(val: number | '' | null | undefined): string {
   if (val === '' || val === null || val === undefined) return ''
   const num = Math.floor(Number(val))
   if (!Number.isFinite(num)) return ''
+  if (num === 0 && !props.showZero && !explicitZero.value) return ''
   if (props.plain) return String(num)
   if (num < 0) return `-${Math.abs(num).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')}`
   return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')
 }
 
-function formatDigitsString(digits: string): string {
-  if (!digits) return ''
-  const normalized = digits.replace(/^0+(?=\d)/, '')
-  return normalized.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
-}
-
 watch(
   () => props.modelValue,
   (val) => {
+    if (val !== 0) {
+      explicitZero.value = false
+    } else if (!isFocused.value) {
+      // Saat nilai direset ke 0 dari luar (mis. buka modal baru / ganti barang), tampilkan placeholder tipis
+      explicitZero.value = false
+    }
     if (isFocused.value && userCleared.value && (val === 0 || val === '')) {
       displayValue.value = ''
       return
@@ -77,6 +81,7 @@ function applyFormattedInput(raw: string, caretPos: number) {
 
   if (!digits) {
     userCleared.value = true
+    explicitZero.value = false
     displayValue.value = ''
     emit('update:modelValue', (props.allowEmpty ? '' : 0) as T)
     return
@@ -87,7 +92,8 @@ function applyFormattedInput(raw: string, caretPos: number) {
   if (props.max !== undefined && Number.isFinite(props.max) && numericVal > props.max) {
     numericVal = Math.floor(props.max)
   }
-  const formatted = formatNumberDots(numericVal)
+  explicitZero.value = numericVal === 0
+  const formatted = numericVal === 0 ? '0' : formatNumberDots(numericVal)
   displayValue.value = formatted
   emit('update:modelValue', numericVal as T)
 
@@ -122,32 +128,25 @@ function handleInput(ev: Event) {
 
 function handleFocus() {
   isFocused.value = true
-  if (!props.allowEmpty && props.modelValue === 0) {
-    void nextTick(() => {
-      try {
-        inputRef.value?.select()
-      } catch {}
-    })
-  }
 }
 
 function handleBlur() {
   isFocused.value = false
   if (displayValue.value === '') {
     userCleared.value = false
+    explicitZero.value = false
     if (props.allowEmpty) {
       emit('update:modelValue', '' as T)
       displayValue.value = ''
     } else {
-      const fallback = props.min !== undefined && props.min > 0 ? props.min : 0
-      emit('update:modelValue', fallback as T)
-      displayValue.value = formatNumberDots(fallback)
+      emit('update:modelValue', 0 as T)
+      displayValue.value = props.showZero ? '0' : ''
     }
     return
   }
   const num = Number(displayValue.value.replace(/\D/g, ''))
   if (Number.isFinite(num)) {
-    displayValue.value = formatNumberDots(num)
+    displayValue.value = num === 0 && explicitZero.value ? '0' : formatNumberDots(num)
   }
 }
 </script>

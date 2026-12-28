@@ -33,6 +33,7 @@ import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import SearchableSelect from '@/components/SearchableSelect.vue'
 import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
+import DateInput from '@/components/DateInput.vue'
 
 interface StockInLineDraft {
   item_id: string
@@ -895,7 +896,7 @@ onMounted(loadData)
           <div class="form-grid" style="margin-bottom: 14px">
             <div class="form-group">
               <label class="form-label">Tanggal Penerimaan <span class="req">*</span></label>
-              <input v-model="manualForm.tanggal" type="date" class="input" required />
+              <DateInput v-model="manualForm.tanggal" required />
             </div>
             <div class="form-group">
               <label class="form-label">Catatan Penerimaan (opsional)</label>
@@ -939,7 +940,7 @@ onMounted(loadData)
                     :min="1"
                     allow-empty
                     plain
-                    placeholder="0"
+                    placeholder="Isi jumlah"
                     class="input input-sm num"
                     required
                   />
@@ -1100,7 +1101,7 @@ onMounted(loadData)
         <div class="form-grid" style="margin-bottom: 14px">
           <div class="form-group">
             <label class="form-label">Tanggal Pesan <span class="req">*</span></label>
-            <input v-model="editRecipeForm.order_date" type="date" class="input" required />
+            <DateInput v-model="editRecipeForm.order_date" required />
           </div>
           <div class="form-group">
             <label class="form-label">Catatan Resep</label>
@@ -1148,7 +1149,7 @@ onMounted(loadData)
             <div class="form-group">
               <label v-if="idx === 0" class="form-label">Jumlah *</label>
               <div class="input-addon-group">
-                <FormattedNumberInput v-model="line.qty" :min="1" plain class="input input-sm num" required />
+                <FormattedNumberInput v-model="line.qty" :min="1" plain placeholder="Isi jumlah" class="input input-sm num" required />
                 <span class="input-addon-suffix">{{ itemMap.get(line.item_id)?.satuan || 'pcs' }}</span>
               </div>
             </div>
@@ -1301,12 +1302,12 @@ onMounted(loadData)
         </div>
         <div class="form-group">
           <label class="form-label">Tanggal Masuk <span class="req">*</span></label>
-          <input v-model="editRecordForm.tanggal" type="date" class="input" required />
+          <DateInput v-model="editRecordForm.tanggal" required />
         </div>
         <div class="form-group">
           <label class="form-label">Jumlah Masuk <span class="req">*</span></label>
           <div class="input-addon-group">
-            <FormattedNumberInput v-model="editRecordForm.jumlah" :min="1" plain class="input num" required />
+            <FormattedNumberInput v-model="editRecordForm.jumlah" :min="1" plain placeholder="Isi jumlah" class="input num" required />
             <span class="input-addon-suffix">{{ editRecordTarget.satuan }}</span>
           </div>
         </div>

@@ -30,6 +30,7 @@ import type {
 } from '@shared/types'
 import { api, invalidateApiCache } from '@/lib/api'
 import { formatDateID, formatQtySummary, formatRupiah, todayISO } from '@/lib/format'
+import DateInput from '@/components/DateInput.vue'
 import {
   downloadActivityLogReportPdf,
   downloadAllDataReportPdf,
@@ -401,20 +402,18 @@ onMounted(loadAll)
             <div class="form-grid" style="gap: 10px">
               <div class="form-group" style="margin-bottom: 0">
                 <label class="form-label">Dari Tanggal</label>
-                <input
+                <DateInput
                   v-model="filter.dateFrom"
-                  type="date"
-                  class="input input-sm"
-                  @change="activePreset = 'custom'"
+                  input-class="input input-sm"
+                  @update:modelValue="activePreset = 'custom'"
                 />
               </div>
               <div class="form-group" style="margin-bottom: 0">
                 <label class="form-label">Sampai Tanggal</label>
-                <input
+                <DateInput
                   v-model="filter.dateTo"
-                  type="date"
-                  class="input input-sm"
-                  @change="activePreset = 'custom'"
+                  input-class="input input-sm"
+                  @update:modelValue="activePreset = 'custom'"
                 />
               </div>
             </div>

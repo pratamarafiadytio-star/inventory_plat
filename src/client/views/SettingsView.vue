@@ -1237,7 +1237,7 @@ onMounted(() => loadAll(false))
             </div>
             <div class="form-group">
               <label class="form-label">Batas Stok Menipis</label>
-              <FormattedNumberInput v-model="storeForm.low_stock_threshold" :min="0" plain class="input num" />
+              <FormattedNumberInput v-model="storeForm.low_stock_threshold" :min="0" plain placeholder="Isi batas stok" class="input num" />
             </div>
           </div>
 
@@ -1275,11 +1275,11 @@ onMounted(() => loadAll(false))
             </div>
             <div class="form-group">
               <label class="form-label">Default PPN Delivery Note (%)</label>
-              <FormattedNumberInput v-model="storeForm.default_ppn_percent" :min="0" :max="100" plain class="input num" />
+              <FormattedNumberInput v-model="storeForm.default_ppn_percent" :min="0" :max="100" plain placeholder="Isi PPN" class="input num" />
             </div>
             <div class="form-group">
               <label class="form-label">Default PPN Purchase Order (%)</label>
-              <FormattedNumberInput v-model="storeForm.default_pph_percent" :min="0" :max="100" plain class="input num" />
+              <FormattedNumberInput v-model="storeForm.default_pph_percent" :min="0" :max="100" plain placeholder="Isi PPN" class="input num" />
             </div>
           </div>
 
@@ -1468,7 +1468,7 @@ onMounted(() => loadAll(false))
               <td>
                 <div class="input-addon-wrap">
                   <span class="input-addon left">Rp.</span>
-                  <FormattedNumberInput v-model="drafts[item.id].harga" :min="0" class="num font-semibold" />
+                  <FormattedNumberInput v-model="drafts[item.id].harga" :min="0" placeholder="Isi harga satuan" class="num font-semibold" />
                 </div>
               </td>
               <td>
@@ -1666,11 +1666,11 @@ onMounted(() => loadAll(false))
           </div>
           <div class="form-group">
             <label class="form-label">Harga Satuan (Rp.)</label>
-            <FormattedNumberInput v-model="itemForm.harga" :min="0" class="input num" />
+            <FormattedNumberInput v-model="itemForm.harga" :min="0" placeholder="Isi harga satuan" class="input num" />
           </div>
           <div v-if="!itemEditingId" class="form-group">
             <label class="form-label">Stok Awal</label>
-            <FormattedNumberInput v-model="itemForm.stok_awal" :min="0" plain class="input num" />
+            <FormattedNumberInput v-model="itemForm.stok_awal" :min="0" plain placeholder="Isi stok awal" class="input num" />
           </div>
         </div>
       </form>

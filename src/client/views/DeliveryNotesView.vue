@@ -41,6 +41,7 @@ import CascadeDeleteModal from '@/components/CascadeDeleteModal.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import SearchableSelect from '@/components/SearchableSelect.vue'
 import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
+import DateInput from '@/components/DateInput.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -773,12 +774,12 @@ onMounted(() => loadAll(false))
 
           <div class="form-group">
             <label class="form-label">Tanggal Pengiriman <span class="req">*</span></label>
-            <input v-model="createForm.delivery_date" type="date" class="input" required />
+            <DateInput v-model="createForm.delivery_date" required />
           </div>
           <div class="form-group">
             <label class="form-label">PPN (%)</label>
             <div class="input-addon-wrap">
-              <FormattedNumberInput v-model="createForm.ppn_percent" :min="0" :max="100" plain class="input num" />
+              <FormattedNumberInput v-model="createForm.ppn_percent" :min="0" :max="100" plain placeholder="Isi PPN" class="input num" />
               <span class="input-addon">%</span>
             </div>
           </div>
@@ -849,6 +850,7 @@ onMounted(() => loadAll(false))
                         : l.max_ship_qty
                     "
                     plain
+                    placeholder="Isi qty"
                     class="input input-sm num"
                   />
                 </td>
@@ -1051,7 +1053,7 @@ onMounted(() => loadAll(false))
         <div class="form-grid">
           <div class="form-group">
             <label class="form-label">Tanggal Pengiriman</label>
-            <input v-model="editMetaForm.delivery_date" type="date" class="input" required />
+            <DateInput v-model="editMetaForm.delivery_date" required />
           </div>
           <div class="form-group">
             <label class="form-label">Status Pengiriman</label>

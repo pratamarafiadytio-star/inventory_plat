@@ -36,6 +36,7 @@ import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import SearchableSelect, { type SelectOption } from '@/components/SearchableSelect.vue'
 import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
+import DateInput from '@/components/DateInput.vue'
 
 const toast = useToast()
 const { dict, isEn } = useI18n()
@@ -1125,18 +1126,18 @@ onMounted(loadData)
           </div>
 
           <div class="form-group">
-            <label class="form-label">Harga Satuan <span class="req">*</span></label>
+            <label class="form-label">Harga Satuan</label>
             <div class="input-addon-wrap">
               <span class="input-addon left">Rp.</span>
-              <FormattedNumberInput v-model="form.harga" :min="0" class="num" required />
+              <FormattedNumberInput v-model="form.harga" :min="0" placeholder="Isi harga satuan" class="num" />
               <span class="input-addon">/{{ activeUnit }}</span>
             </div>
           </div>
 
           <div v-if="!editingId" class="form-group">
-            <label class="form-label">Stok Awal <span class="req">*</span></label>
+            <label class="form-label">Stok Awal</label>
             <div class="input-addon-wrap">
-              <FormattedNumberInput v-model="form.stok_awal" :min="0" plain class="num" required />
+              <FormattedNumberInput v-model="form.stok_awal" :min="0" plain placeholder="Isi stok awal" class="num" />
               <span class="input-addon">{{ activeUnit }}</span>
             </div>
           </div>
@@ -1338,11 +1339,11 @@ onMounted(loadData)
             <div class="form-grid">
               <div class="form-group">
                 <label class="form-label">Dari Tanggal</label>
-                <input v-model="pdfFilter.dateFrom" type="date" class="input" />
+                <DateInput v-model="pdfFilter.dateFrom" />
               </div>
               <div class="form-group">
                 <label class="form-label">Sampai Tanggal</label>
-                <input v-model="pdfFilter.dateTo" type="date" class="input" />
+                <DateInput v-model="pdfFilter.dateTo" />
               </div>
             </div>
             <label

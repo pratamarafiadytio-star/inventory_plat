@@ -29,6 +29,7 @@ import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import SearchableSelect from '@/components/SearchableSelect.vue'
 import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
+import DateInput from '@/components/DateInput.vue'
 
 interface OpnameDraftRow {
   stok_fisik: number
@@ -388,7 +389,7 @@ onMounted(loadData)
             <div style="display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap">
               <div class="form-group" style="margin-bottom: 0">
                 <label class="form-label">Tanggal Stock Opname <span class="req">*</span></label>
-                <input v-model="opnameDate" type="date" class="input" style="width: 185px" required />
+                <DateInput v-model="opnameDate" style="width: 185px" required />
               </div>
               <div class="form-group" style="margin-bottom: 0">
                 <label class="form-label">Filter Barang</label>
@@ -493,6 +494,7 @@ onMounted(loadData)
                       v-model="drafts[item.id].stok_fisik"
                       :min="0"
                       plain
+                      placeholder="Isi stok fisik"
                       class="num font-bold"
                     />
                     <span class="input-addon">{{ item.satuan }}</span>
@@ -546,9 +548,9 @@ onMounted(loadData)
           <p class="card-subtitle">Periode: <strong>{{ historyPeriodLabel }}</strong> • {{ archiveRecords.length }} baris arsip</p>
         </div>
         <div class="toolbar-group">
-          <input v-model="historyDateFrom" type="date" class="input input-sm" style="width: 145px" title="Dari Tanggal" />
+          <DateInput v-model="historyDateFrom" input-class="input input-sm" style="width: 145px" title="Dari Tanggal" />
           <span class="text-xs text-muted">s/d</span>
-          <input v-model="historyDateTo" type="date" class="input input-sm" style="width: 145px" title="Sampai Tanggal" />
+          <DateInput v-model="historyDateTo" input-class="input input-sm" style="width: 145px" title="Sampai Tanggal" />
           <button type="button" class="btn btn-ghost btn-sm" @click="setHistoryPreset('month')">Bulan Ini</button>
           <button type="button" class="btn btn-ghost btn-sm" @click="setHistoryPreset('all')">Semua</button>
           <div style="min-width: 200px">
@@ -690,9 +692,9 @@ onMounted(loadData)
           <p class="card-subtitle">Periode: <strong>{{ historyPeriodLabel }}</strong> • {{ filteredAllRecords.length }} baris opname</p>
         </div>
         <div class="toolbar-group">
-          <input v-model="historyDateFrom" type="date" class="input input-sm" style="width: 145px" title="Dari Tanggal" />
+          <DateInput v-model="historyDateFrom" input-class="input input-sm" style="width: 145px" title="Dari Tanggal" />
           <span class="text-xs text-muted">s/d</span>
-          <input v-model="historyDateTo" type="date" class="input input-sm" style="width: 145px" title="Sampai Tanggal" />
+          <DateInput v-model="historyDateTo" input-class="input input-sm" style="width: 145px" title="Sampai Tanggal" />
           <button type="button" class="btn btn-ghost btn-sm" @click="setHistoryPreset('7d')">7 Hari</button>
           <button type="button" class="btn btn-ghost btn-sm" @click="setHistoryPreset('month')">Bulan Ini</button>
           <button type="button" class="btn btn-ghost btn-sm" @click="setHistoryPreset('all')">Semua</button>
@@ -977,12 +979,12 @@ onMounted(loadData)
         <div class="form-grid">
           <div class="form-group">
             <label class="form-label">Tanggal Stock Opname <span class="req">*</span></label>
-            <input v-model="editForm.tanggal" type="date" class="input" required />
+            <DateInput v-model="editForm.tanggal" required />
           </div>
           <div class="form-group">
-            <label class="form-label">Stok Aktual (Fisik) <span class="req">*</span></label>
+            <label class="form-label">Stok Aktual (Fisik)</label>
             <div class="input-addon-wrap">
-              <FormattedNumberInput v-model="editForm.stok_fisik" :min="0" plain class="num font-bold" required />
+              <FormattedNumberInput v-model="editForm.stok_fisik" :min="0" plain placeholder="Isi stok fisik" class="num font-bold" />
               <span class="input-addon">{{ editTarget.satuan }}</span>
             </div>
           </div>

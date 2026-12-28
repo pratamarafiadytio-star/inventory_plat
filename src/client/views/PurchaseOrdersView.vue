@@ -37,6 +37,7 @@ import CascadeDeleteModal from '@/components/CascadeDeleteModal.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import SearchableSelect from '@/components/SearchableSelect.vue'
 import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
+import DateInput from '@/components/DateInput.vue'
 
 interface POLineDraft {
   item_id: string
@@ -798,11 +799,11 @@ onMounted(() => loadAll(false))
           </div>
           <div class="form-group">
             <label class="form-label">{{ dict.po.poDate }} <span class="req">*</span></label>
-            <input v-model="createForm.order_date" type="date" class="input" required />
+            <DateInput v-model="createForm.order_date" required />
           </div>
           <div class="form-group">
             <label class="form-label">{{ dict.po.deliveryDate }}</label>
-            <input v-model="createForm.delivery_date" type="date" class="input" />
+            <DateInput v-model="createForm.delivery_date" />
             <div class="text-xs text-muted" style="margin-top: 3px">{{ dict.po.deliveryDateHint }}</div>
           </div>
         </div>
@@ -839,14 +840,19 @@ onMounted(() => loadAll(false))
                   :min="1"
                   allow-empty
                   plain
-                  placeholder="0"
+                  placeholder="Isi qty"
                   class="input input-sm num"
                   required
                 />
               </div>
               <div class="form-group" style="margin-bottom: 0">
                 <label class="form-label">Harga Satuan (Rp.)</label>
-                <FormattedNumberInput v-model="line.unit_price" :min="0" class="input input-sm num" required />
+                <FormattedNumberInput
+                  v-model="line.unit_price"
+                  :min="0"
+                  placeholder="Isi harga satuan"
+                  class="input input-sm num"
+                />
               </div>
               <div style="padding-top: 22px">
                 <button
@@ -919,7 +925,7 @@ onMounted(() => loadAll(false))
           <div class="form-group">
             <label class="form-label">{{ dict.po.pphLabel }}</label>
             <div class="input-addon-wrap">
-              <FormattedNumberInput v-model="createForm.pph_percent" :min="0" :max="100" plain class="input num" />
+              <FormattedNumberInput v-model="createForm.pph_percent" :min="0" :max="100" plain placeholder="Isi PPN" class="input num" />
               <span class="input-addon">%</span>
             </div>
           </div>
@@ -1157,15 +1163,15 @@ onMounted(() => loadAll(false))
           </div>
           <div class="form-group">
             <label class="form-label">Tanggal PO</label>
-            <input v-model="editForm.order_date" type="date" class="input" required />
+            <DateInput v-model="editForm.order_date" required />
           </div>
           <div class="form-group">
             <label class="form-label">Tanggal Kirim</label>
-            <input v-model="editForm.delivery_date" type="date" class="input" />
+            <DateInput v-model="editForm.delivery_date" />
           </div>
           <div class="form-group">
             <label class="form-label">PPN (%)</label>
-            <FormattedNumberInput v-model="editForm.pph_percent" :min="0" :max="100" plain class="input num" />
+            <FormattedNumberInput v-model="editForm.pph_percent" :min="0" :max="100" plain placeholder="Isi PPN" class="input num" />
           </div>
           <div class="form-group">
             <label class="form-label">Catatan</label>
@@ -1193,10 +1199,10 @@ onMounted(() => loadAll(false))
                   </div>
                 </td>
                 <td>
-                  <FormattedNumberInput v-model="l.qty" :min="Math.max(1, l.dispatched_qty)" plain class="input input-sm num" />
+                  <FormattedNumberInput v-model="l.qty" :min="Math.max(1, l.dispatched_qty)" plain placeholder="Isi qty" class="input input-sm num" />
                 </td>
                 <td>
-                  <FormattedNumberInput v-model="l.unit_price" :min="0" class="input input-sm num" />
+                  <FormattedNumberInput v-model="l.unit_price" :min="0" placeholder="Isi harga satuan" class="input input-sm num" />
                 </td>
                 <td class="num font-bold">{{ formatRupiah((Number(l.qty) || 0) * (Number(l.unit_price) || 0)) }}</td>
                 <td style="text-align: center">

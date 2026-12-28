@@ -32,6 +32,7 @@ import ConfirmModal from '@/components/ConfirmModal.vue'
 import PhotoLightbox from '@/components/PhotoLightbox.vue'
 import SearchableSelect from '@/components/SearchableSelect.vue'
 import FormattedNumberInput from '@/components/FormattedNumberInput.vue'
+import DateInput from '@/components/DateInput.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -587,7 +588,7 @@ onMounted(() => loadAll(false))
           </div>
           <div class="form-group">
             <label class="form-label">{{ dict.payments.payDate }} <span class="req">*</span></label>
-            <input v-model="payForm.payment_date" type="date" class="input" required />
+            <DateInput v-model="payForm.payment_date" required />
           </div>
           <div class="form-group">
             <label class="form-label">{{ dict.payments.method }} <span class="req">*</span></label>
@@ -696,6 +697,7 @@ onMounted(() => loadAll(false))
                       v-model="payForm.manualAllocations[doc.id]"
                       :min="0"
                       :max="doc.remaining_amount"
+                      :placeholder="isEn ? 'Enter amount' : 'Isi nominal'"
                       class="input input-sm num"
                     />
                   </td>
