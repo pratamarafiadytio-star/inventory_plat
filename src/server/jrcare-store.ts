@@ -2063,7 +2063,44 @@ export class JRCareService {
       item_meta: nextItemMeta,
     }
     state.po_meta[poId] = nextMeta
-    await this.saveState(state, ['pos', 'items', 'stock-out', 'dashboard'])
+
+    // Sinkronkan status JR Care & nama pasien ke seluruh Surat Jalan, Faktur Penjualan, dan Retur terkait PO ini
+    const syncedDnIds = new Set<string>()
+    for (const dn of state.delivery_notes) {
+      if (dn.po_id === poId) {
+        dn.is_jr_care = Boolean(nextMeta.is_jr_care)
+        dn.patient_name = nextMeta.patient_name
+        dn.customer_id = nextMeta.customer_id
+        dn.customer_name = nextCustomerName
+        syncedDnIds.add(dn.id)
+      }
+    }
+    for (const inv of state.sales_invoices) {
+      if (inv.po_id === poId || syncedDnIds.has(inv.delivery_note_id)) {
+        inv.is_jr_care = Boolean(nextMeta.is_jr_care)
+        inv.patient_name = nextMeta.patient_name
+        inv.customer_id = nextMeta.customer_id
+        inv.customer_name = nextCustomerName
+      }
+    }
+    for (const ret of state.goods_returns) {
+      if (syncedDnIds.has(ret.delivery_note_id)) {
+        ret.is_jr_care = Boolean(nextMeta.is_jr_care)
+        ret.patient_name = nextMeta.patient_name
+        ret.customer_id = nextMeta.customer_id
+        ret.customer_name = nextCustomerName
+      }
+    }
+
+    await this.saveState(state, [
+      'pos',
+      'items',
+      'stock-out',
+      'delivery-notes',
+      'sales-invoices',
+      'returns',
+      'dashboard',
+    ])
     await this.reallocateActivePOs(actor)
 
     await this.logActivity(
@@ -2781,8 +2818,13 @@ export class JRCareService {
         )
         const invoicedAmount = activeInvs.reduce((s, inv) => s + inv.grand_total, 0)
         const totalRemainingQty = items.reduce((s, it) => s + (it.remaining_billable_qty || 0), 0)
+        const poMeta = dn.po_id ? state.po_meta[dn.po_id] : undefined
+        const resolvedIsJrCare = poMeta ? Boolean(poMeta.is_jr_care) : Boolean(dn.is_jr_care)
+        const resolvedPatientName = poMeta ? poMeta.patient_name : dn.patient_name
         return {
           ...dn,
+          is_jr_care: resolvedIsJrCare,
+          patient_name: resolvedPatientName,
           items,
           invoiced_amount: invoicedAmount,
           has_invoice: activeInvs.length > 0,
@@ -3229,6 +3271,37 @@ export class JRCareService {
     }
     state.delivery_notes[idx] = updated
 
+    if (input.is_jr_care !== undefined) {
+      const nextJr = Boolean(input.is_jr_care)
+      if (dn.po_id && state.po_meta[dn.po_id]) {
+        state.po_meta[dn.po_id].is_jr_care = nextJr
+        const siblingDnIds = new Set<string>()
+        for (const otherDn of state.delivery_notes) {
+          if (otherDn.po_id === dn.po_id) {
+            otherDn.is_jr_care = nextJr
+            siblingDnIds.add(otherDn.id)
+          }
+        }
+        for (const inv of state.sales_invoices) {
+          if (inv.po_id === dn.po_id || siblingDnIds.has(inv.delivery_note_id)) {
+            inv.is_jr_care = nextJr
+          }
+        }
+        for (const ret of state.goods_returns) {
+          if (siblingDnIds.has(ret.delivery_note_id)) {
+            ret.is_jr_care = nextJr
+          }
+        }
+      } else {
+        for (const inv of state.sales_invoices) {
+          if (inv.delivery_note_id === dn.id) inv.is_jr_care = nextJr
+        }
+        for (const ret of state.goods_returns) {
+          if (ret.delivery_note_id === dn.id) ret.is_jr_care = nextJr
+        }
+      }
+    }
+
     if (isCancelling) {
       // Cek item mana saja yang stoknya benar-benar dipotong saat DN ini dibuat
       const dnDeductMovements = state.stock_movements.filter(
@@ -3320,8 +3393,10 @@ export class JRCareService {
     await this.saveState(
       state,
       isCancelling
-        ? ['delivery-notes', 'pos', 'items', 'stock-out', 'dashboard']
-        : ['delivery-notes', 'dashboard'],
+        ? ['delivery-notes', 'pos', 'items', 'stock-out', 'sales-invoices', 'returns', 'dashboard']
+        : input.is_jr_care !== undefined
+          ? ['delivery-notes', 'pos', 'sales-invoices', 'returns', 'dashboard']
+          : ['delivery-notes', 'dashboard'],
     )
     if (isCancelling) {
       await this.reallocateActivePOs(actor)
@@ -3495,17 +3570,40 @@ export class JRCareService {
   async listSalesInvoices(): Promise<SalesInvoiceRecord[]> {
     const state = await this.loadState()
     const paidMap = this.computeSalesInvoicesPaidMap(state)
+    const dnById = new Map(state.delivery_notes.map((d) => [d.id, d]))
     return [...state.sales_invoices]
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
       .map((inv) => {
+        const linkedDn = dnById.get(inv.delivery_note_id)
+        const poId = inv.po_id || linkedDn?.po_id || null
+        const poMeta = poId ? state.po_meta[poId] : undefined
+        const resolvedIsJrCare = poMeta
+          ? Boolean(poMeta.is_jr_care)
+          : linkedDn
+            ? Boolean(linkedDn.is_jr_care)
+            : Boolean(inv.is_jr_care)
+        const resolvedPatientName = poMeta ? poMeta.patient_name : linkedDn?.patient_name ?? inv.patient_name
         if (inv.status === 'cancelled') {
-          return { ...inv, paid_amount: 0, remaining_amount: 0 }
+          return {
+            ...inv,
+            is_jr_care: resolvedIsJrCare,
+            patient_name: resolvedPatientName,
+            paid_amount: 0,
+            remaining_amount: 0,
+          }
         }
         const paid = Math.min(inv.grand_total, paidMap.get(inv.id) || 0)
         const remaining = Math.max(0, inv.grand_total - paid)
         const status: SalesInvoiceStatus =
           remaining <= 0 && inv.grand_total > 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid'
-        return { ...inv, paid_amount: paid, remaining_amount: remaining, status }
+        return {
+          ...inv,
+          is_jr_care: resolvedIsJrCare,
+          patient_name: resolvedPatientName,
+          paid_amount: paid,
+          remaining_amount: remaining,
+          status,
+        }
       })
   }
 
@@ -4196,7 +4294,24 @@ export class JRCareService {
 
   async listGoodsReturns(): Promise<GoodsReturnRecord[]> {
     const state = await this.loadState()
-    return [...state.goods_returns].sort((a, b) => b.created_at.localeCompare(a.created_at))
+    const dnById = new Map(state.delivery_notes.map((d) => [d.id, d]))
+    return [...state.goods_returns]
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((ret) => {
+        const linkedDn = dnById.get(ret.delivery_note_id)
+        const poMeta = linkedDn?.po_id ? state.po_meta[linkedDn.po_id] : undefined
+        const resolvedIsJrCare = poMeta
+          ? Boolean(poMeta.is_jr_care)
+          : linkedDn
+            ? Boolean(linkedDn.is_jr_care)
+            : Boolean(ret.is_jr_care)
+        const resolvedPatientName = poMeta ? poMeta.patient_name : linkedDn?.patient_name ?? ret.patient_name
+        return {
+          ...ret,
+          is_jr_care: resolvedIsJrCare,
+          patient_name: resolvedPatientName,
+        }
+      })
   }
 
   async createGoodsReturn(

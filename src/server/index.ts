@@ -86,7 +86,7 @@ function resolveMutationModules(path: string): SyncModule[] {
   if (path.startsWith('/api/customer-payments')) return ['customer-payments', 'sales-invoices', 'delivery-notes', 'pos', 'dashboard', 'activities']
   if (path.startsWith('/api/returns')) return ['returns', 'delivery-notes', 'sales-invoices', 'items', 'stock-in', 'pos', 'dashboard', 'activities']
   if (/^\/api\/pos\/[^/]+\/payments/.test(path)) return ['pos', 'customer-payments', 'dashboard', 'activities']
-  if (path.startsWith('/api/pos')) return ['pos', 'items', 'stock-out', 'delivery-notes', 'dashboard', 'activities']
+  if (path.startsWith('/api/pos')) return ['pos', 'items', 'stock-out', 'delivery-notes', 'sales-invoices', 'returns', 'dashboard', 'activities']
   if (path.startsWith('/api/stock-opnames')) return ['stock-opnames', 'items', 'pos', 'dashboard', 'activities']
   if (path.startsWith('/api/settings')) return ['settings', 'dashboard', 'activities']
   return [

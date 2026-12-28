@@ -784,7 +784,7 @@ export const api = {
       mutate<{ po: PurchaseOrderDetail }>(
         `/api/pos/${poId}`,
         { method: 'PUT', body: JSON.stringify(payload) },
-        ['pos', 'items', 'stock-out', 'dashboard', 'activities'],
+        ['pos', 'items', 'stock-out', 'delivery-notes', 'sales-invoices', 'returns', 'dashboard', 'activities'],
       ),
     confirmDispatch: (poId: string) =>
       mutate<{ po: PurchaseOrderDetail }>(
@@ -894,7 +894,7 @@ export const api = {
       mutate<{ delivery_note: DeliveryNoteRecord }>(
         `/api/delivery-notes/${id}`,
         { method: 'PUT', body: JSON.stringify(payload) },
-        ['delivery-notes', 'pos', 'sales-invoices', 'customer-payments', 'dashboard', 'activities'],
+        ['delivery-notes', 'pos', 'sales-invoices', 'returns', 'customer-payments', 'dashboard', 'activities'],
       ),
     delete: (id: string, cascade = false) =>
       mutate<{ ok: boolean }>(
