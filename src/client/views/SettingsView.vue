@@ -1278,7 +1278,7 @@ onMounted(() => loadAll(false))
               <FormattedNumberInput v-model="storeForm.default_ppn_percent" :min="0" :max="100" plain class="input num" />
             </div>
             <div class="form-group">
-              <label class="form-label">Default PPh Purchase Order (%)</label>
+              <label class="form-label">Default PPN Purchase Order (%)</label>
               <FormattedNumberInput v-model="storeForm.default_pph_percent" :min="0" :max="100" plain class="input num" />
             </div>
           </div>

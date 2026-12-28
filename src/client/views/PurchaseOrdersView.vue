@@ -615,7 +615,7 @@ onMounted(() => loadAll(false))
                 </span>
               </th>
               <th>{{ isEn ? 'Stock & Dispatch' : 'Stok & Pengiriman' }}</th>
-              <th>{{ dict.common.subtotal }} / PPh</th>
+              <th>{{ dict.common.subtotal }} / PPN</th>
               <th>{{ isEn ? 'PO Total' : 'Total PO' }}</th>
               <th>{{ dict.common.status }}</th>
               <th>{{ dict.common.actions }}</th>
@@ -670,7 +670,7 @@ onMounted(() => loadAll(false))
               <td class="text-xs num">
                 <div>{{ formatRupiah(po.subtotal_amount ?? po.total_amount) }}</div>
                 <div v-if="(po.pph_percent || 0) > 0" class="text-muted">
-                  PPh {{ po.pph_percent }}%: {{ formatRupiah(po.pph_amount || 0) }}
+                  PPN {{ po.pph_percent }}%: {{ formatRupiah(po.pph_amount || 0) }}
                 </div>
               </td>
               <td class="num font-bold">{{ formatRupiah(po.grand_total ?? po.total_amount) }}</td>
@@ -989,7 +989,7 @@ onMounted(() => loadAll(false))
             <div class="summary-cell-val num" style="font-size: 14px">{{ formatRupiah(activePo.subtotal_amount ?? activePo.total_amount) }}</div>
           </div>
           <div>
-            <div class="summary-cell-label">PPh ({{ activePo.pph_percent || 0 }}%)</div>
+            <div class="summary-cell-label">PPN ({{ activePo.pph_percent || 0 }}%)</div>
             <div class="summary-cell-val num" style="font-size: 14px">{{ formatRupiah(activePo.pph_amount || 0) }}</div>
           </div>
           <div>
@@ -1116,7 +1116,7 @@ onMounted(() => loadAll(false))
     <ModalDialog
       :open="editModalOpen"
       :title="editTargetPo ? `Edit ${editTargetPo.po_number}` : 'Edit PO'"
-      subtitle="Perubahan qty dan PPh otomatis menghitung ulang reservasi dan total pembayaran"
+      subtitle="Perubahan qty dan PPN otomatis menghitung ulang reservasi dan total pembayaran"
       size="lg"
       accent="amber"
       @close="editModalOpen = false"
@@ -1147,7 +1147,7 @@ onMounted(() => loadAll(false))
             <input v-model="editForm.delivery_date" type="date" class="input" />
           </div>
           <div class="form-group">
-            <label class="form-label">PPh (%)</label>
+            <label class="form-label">PPN (%)</label>
             <FormattedNumberInput v-model="editForm.pph_percent" :min="0" :max="100" plain class="input num" />
           </div>
           <div class="form-group">

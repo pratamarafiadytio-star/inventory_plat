@@ -1496,7 +1496,7 @@ export class JRCareService {
       'Pesanan / PO',
       poId,
       poNumber,
-      `Membuat ${poNumber} untuk ${customerName} (${parsedLines.length} item, Subtotal Rp${subtotalAmount.toLocaleString('id-ID')}, PPh ${pphPercent}%, Total Rp${grandTotal.toLocaleString('id-ID')})`,
+      `Membuat ${poNumber} untuk ${customerName} (${parsedLines.length} item, Subtotal Rp${subtotalAmount.toLocaleString('id-ID')}, PPN ${pphPercent}%, Total Rp${grandTotal.toLocaleString('id-ID')})`,
     )
 
     return this.getEnrichedPODetail(poId)

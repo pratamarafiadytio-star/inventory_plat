@@ -431,8 +431,6 @@ onMounted(() => loadAll(false))
                 {{ formatRupiah(inv.grand_total) }}
                 <div class="text-xs text-muted">
                   <span v-if="inv.ppn_percent > 0">PPN {{ inv.ppn_percent }}%</span>
-                  <span v-if="inv.ppn_percent > 0 && inv.pph_percent > 0"> • </span>
-                  <span v-if="inv.pph_percent > 0">PPh {{ inv.pph_percent }}%</span>
                 </div>
               </td>
               <td class="text-xs num">
@@ -534,13 +532,6 @@ onMounted(() => loadAll(false))
               <span class="input-addon">%</span>
             </div>
           </div>
-          <div class="form-group">
-            <label class="form-label">PPh (% — terpisah dari PPN)</label>
-            <div class="input-addon-wrap">
-              <FormattedNumberInput v-model="createForm.pph_percent" :min="0" :max="100" plain class="input num" />
-              <span class="input-addon">%</span>
-            </div>
-          </div>
           <div class="form-group full">
             <label
               style="display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text-primary); cursor: pointer"
@@ -587,7 +578,7 @@ onMounted(() => loadAll(false))
           </table>
         </div>
 
-        <div class="summary-strip" style="grid-template-columns: repeat(4, minmax(0, 1fr))">
+        <div class="summary-strip" style="grid-template-columns: repeat(3, minmax(0, 1fr))">
           <div>
             <div class="summary-cell-label">Subtotal</div>
             <div class="summary-cell-val num" style="font-size: 14px">{{ formatRupiah(createSubtotal) }}</div>
@@ -595,10 +586,6 @@ onMounted(() => loadAll(false))
           <div>
             <div class="summary-cell-label">PPN ({{ createForm.ppn_percent }}%)</div>
             <div class="summary-cell-val num" style="font-size: 14px">{{ formatRupiah(createPpnAmount) }}</div>
-          </div>
-          <div>
-            <div class="summary-cell-label">PPh ({{ createForm.pph_percent }}%)</div>
-            <div class="summary-cell-val num" style="font-size: 14px">{{ formatRupiah(createPphAmount) }}</div>
           </div>
           <div>
             <div class="summary-cell-label">Total Tagihan</div>
@@ -630,7 +617,7 @@ onMounted(() => loadAll(false))
       <template #icon><FileText :size="19" /></template>
 
       <div v-if="activeInvoice" style="display: flex; flex-direction: column; gap: 14px">
-        <div class="summary-strip" style="grid-template-columns: repeat(4, minmax(0, 1fr))">
+        <div class="summary-strip" style="grid-template-columns: repeat(3, minmax(0, 1fr))">
           <div>
             <div class="summary-cell-label">Subtotal</div>
             <div class="summary-cell-val num" style="font-size: 14px">{{ formatRupiah(activeInvoice.subtotal) }}</div>
@@ -638,10 +625,6 @@ onMounted(() => loadAll(false))
           <div>
             <div class="summary-cell-label">PPN ({{ activeInvoice.ppn_percent }}%)</div>
             <div class="summary-cell-val num" style="font-size: 14px">{{ formatRupiah(activeInvoice.ppn_amount) }}</div>
-          </div>
-          <div>
-            <div class="summary-cell-label">PPh ({{ activeInvoice.pph_percent }}%)</div>
-            <div class="summary-cell-val num" style="font-size: 14px">{{ formatRupiah(activeInvoice.pph_amount) }}</div>
           </div>
           <div>
             <div class="summary-cell-label">Grand Total</div>
